@@ -3,6 +3,7 @@ mod ai_drawer;
 pub mod assets;
 mod controls;
 mod highlight;
+mod html_preview;
 mod media_actions;
 mod navigation;
 mod panels;
