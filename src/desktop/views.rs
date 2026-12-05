@@ -255,6 +255,12 @@ impl Workbench {
         let actions_right_pad = platform::titlebar_right_padding(has_right_controls);
 
         let show_inline_tabs = multi_tab && !self.focus_mode;
+        let viewport_w = f32::from(window.viewport_size().width);
+        let bar_w = if has_right_controls {
+            (viewport_w - 102.0).max(320.0)
+        } else {
+            viewport_w.max(320.0)
+        };
 
         TitleBar::new()
             .h(px(platform::TITLEBAR_HEIGHT))
@@ -271,12 +277,12 @@ impl Workbench {
                     .relative()
                     .flex()
                     .items_center()
-                    .flex_1()
-                    .w_full()
+                    .w(px(bar_w))
+                    .max_w(px(bar_w))
+                    .flex_shrink_0()
                     .h_full()
                     .overflow_hidden()
                     .opacity(chrome_opacity)
-                    .min_w_0()
                     .when(sidebar_w > 0.5, |d| {
                         d.child(
                             div()
