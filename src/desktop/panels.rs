@@ -1028,12 +1028,17 @@ impl Workbench {
                 .compact()
                 .on_key_down(make_menu_keys(true))
                 .on_right_click_outside(cx.listener(|s, ev: &MouseDownEvent, w, c| {
-                    s.panel_anchor = ev.position;
-                    s.panel_epoch = s.panel_epoch.wrapping_add(1);
-                    s.panel_highlight = None;
-                    s.panel = Some(Panel::ContextMenu);
-                    w.focus(&s.panel_focus, c);
-                    c.notify();
+                    let editor_bounds = s.writer().read(c).scroll.bounds();
+                    if editor_bounds.contains(&ev.position) {
+                        s.panel_anchor = ev.position;
+                        s.panel_epoch = s.panel_epoch.wrapping_add(1);
+                        s.panel_highlight = None;
+                        s.panel = Some(Panel::ContextMenu);
+                        w.focus(&s.panel_focus, c);
+                        c.notify();
+                    } else {
+                        s.dismiss(w, c);
+                    }
                 }))
                 .child(
                     UiMenuRow::new("ctx-bold", "加粗", p)

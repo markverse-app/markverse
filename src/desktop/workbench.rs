@@ -927,6 +927,7 @@ impl Workbench {
                 super::writer::Changed::ContextMenu(pos) => {
                     s.cancel_input(w, c);
                     s.panel_anchor = *pos;
+                    s.panel_epoch = s.panel_epoch.wrapping_add(1);
                     s.panel = Some(Panel::ContextMenu);
                     w.focus(&s.panel_focus, c);
                     c.notify();
