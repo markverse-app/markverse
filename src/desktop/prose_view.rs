@@ -4948,19 +4948,21 @@ fn render_inline_ai_panel(
                 // Unified morphing single-row pill:
                 // t = 0.0 -> compact 1-click spell bar; t = 1.0 -> Spotlight input pill.
                 // Left spell chips slide leftward behind the glowing wand badge while input glides in.
-                let preset_track_w: f32 = if session.is_draft() { 326.0 } else { 408.0 };
+                let preset_track_w: f32 = if session.is_draft() { 284.0 } else { 362.0 };
                 let preset_capsule_w = 40.0 + preset_track_w;
                 let input_capsule_w: f32 = 568.0;
                 let capsule_w = preset_capsule_w + (input_capsule_w - preset_capsule_w) * t;
                 let preset_t = (1.0 - t * 1.45).clamp(0.0, 1.0);
                 let input_t = ((t - 0.10) / 0.90).clamp(0.0, 1.0);
+                let is_morphing = t > 0.001 && t < 0.999;
 
                 let mut shell = div()
-                    .w(px(capsule_w))
+                    .when(is_morphing, |d| d.w(px(capsule_w)))
+                    .when(t >= 0.999, |d| d.w_full().max_w(px(input_capsule_w)))
                     .max_w_full()
                     .min_h(px(40.))
                     .pl(px(6.))
-                    .pr(px(5.))
+                    .pr(px(6.))
                     .py(px(4.))
                     .rounded(px(20.))
                     .bg(rgb(fp.paper))
@@ -5117,7 +5119,7 @@ fn render_inline_ai_panel(
                         div()
                             .overflow_hidden()
                             .flex_shrink_0()
-                            .w(px(preset_track_w * preset_t))
+                            .when(is_morphing, |d| d.w(px(preset_track_w * preset_t)))
                             .opacity(preset_t)
                             .flex()
                             .items_center()
@@ -5374,17 +5376,19 @@ fn render_inline_ai_panel(
                     )
                     .into_any_element()
             } else {
-                let actions_w: f32 = if session.is_draft() { 268.0 } else { 316.0 };
+                let actions_w: f32 = if session.is_draft() { 242.0 } else { 290.0 };
                 let refine_w: f32 = 560.0;
                 let capsule_w = actions_w + (refine_w - actions_w) * rt;
                 let act_t = (1.0 - rt * 1.45).clamp(0.0, 1.0);
                 let ref_t = ((rt - 0.10) / 0.90).clamp(0.0, 1.0);
+                let is_morphing = rt > 0.001 && rt < 0.999;
 
                 let mut shell = div()
-                    .w(px(capsule_w))
+                    .when(is_morphing, |d| d.w(px(capsule_w)))
+                    .when(rt >= 0.999, |d| d.w_full().max_w(px(refine_w)))
                     .max_w_full()
                     .min_h(px(40.))
-                    .px(px(5.))
+                    .px(px(6.))
                     .py(px(4.))
                     .rounded(px(20.))
                     .bg(rgb(fp.paper))
@@ -5535,7 +5539,7 @@ fn render_inline_ai_panel(
                         div()
                             .overflow_hidden()
                             .flex_shrink_0()
-                            .w(px((actions_w - 10.0) * act_t))
+                            .when(is_morphing, |d| d.w(px((actions_w - 12.0) * act_t)))
                             .opacity(act_t)
                             .flex()
                             .items_center()
