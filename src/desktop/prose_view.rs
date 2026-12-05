@@ -2616,6 +2616,33 @@ fn render_block_node(
     }
 }
 
+fn cached_image_dimensions(writer: &Writer, path: &std::path::Path) -> Option<(u32, u32)> {
+    let mut cache = writer.image_dims.borrow_mut();
+    if let Some(&dims) = cache.get(path) {
+        return dims;
+    }
+    let probed = image::image_dimensions(path)
+        .ok()
+        .filter(|&(w, h)| w > 0 && h > 0);
+    cache.insert(path.to_path_buf(), probed);
+    probed
+}
+
+fn fit_image_size(nat: (u32, u32), max_w: f32, max_h: f32, custom_w: Option<f32>) -> (f32, f32) {
+    let (nw, nh) = (nat.0 as f32, nat.1 as f32);
+    if let Some(cw) = custom_w {
+        let w = cw.min(max_w).max(64.);
+        let h = w * (nh / nw);
+        if h > max_h {
+            let s = max_h / h;
+            return ((w * s).round(), max_h.round());
+        }
+        return (w.round(), h.round());
+    }
+    let scale = (max_w / nw).min(max_h / nh).min(1.0);
+    ((nw * scale).round().max(1.), (nh * scale).round().max(1.))
+}
+
 fn resolve_local_image_path(
     src: &str,
     base_dir: Option<&std::path::Path>,
@@ -2873,12 +2900,32 @@ fn render_image_card(
                 },
             );
 
-        let img_el = img(ImageSource::from(path))
-            .max_h(px(480.))
-            .max_w_full()
-            .when_some(custom_width, |el, w| el.w(px(w)))
-            .rounded(px(6.))
-            .object_fit(ObjectFit::Contain);
+        let avail_col = {
+            let scroll_w = f32::from(writer.scroll.bounds().size.width);
+            if scroll_w > 1.0 {
+                writer.column.min((scroll_w - 172.).max(180.))
+            } else {
+                writer.column
+            }
+        };
+        let max_w = (avail_col - 4.).max(180.);
+        let max_h = 480.0_f32;
+        let fitted = cached_image_dimensions(writer, &path)
+            .map(|nat| fit_image_size(nat, max_w, max_h, custom_width));
+
+        let img_el = match fitted {
+            Some((w, h)) => img(ImageSource::from(path))
+                .w(px(w))
+                .h(px(h))
+                .rounded(px(6.))
+                .object_fit(ObjectFit::Fill),
+            None => img(ImageSource::from(path))
+                .max_h(px(max_h))
+                .max_w_full()
+                .when_some(custom_width, |el, w| el.w(px(w)))
+                .rounded(px(6.))
+                .object_fit(ObjectFit::Contain),
+        };
 
         let mut container = div()
             .id(("pm-img", node_pos))
@@ -2897,67 +2944,51 @@ fn render_image_card(
             .when(is_selected, |d| d.child(actions_bar))
             .child(
                 div()
-                    .id(("pm-img-halo", node_pos))
-                    .p(px(2.))
+                    .id(("pm-img-frame", node_pos))
+                    .relative()
                     .max_w_full()
-                    .rounded(px(9.))
-                    .bg(if highlighted {
-                        p.accent_soft(if p.dark { 0.24 } else { 0.14 })
+                    .rounded(px(8.))
+                    .border_2()
+                    .border_color(if highlighted {
+                        rgb(p.accent).into()
                     } else {
                         transparent_black()
                     })
                     .child(
                         div()
-                            .id(("pm-img-frame", node_pos))
-                            .relative()
-                            .max_w_full()
-                            .rounded(px(7.))
-                            .border(px(if highlighted { 2. } else { 1. }))
-                            .border_color(if highlighted {
-                                rgb(p.accent).into()
-                            } else {
-                                Hsla {
-                                    a: 0.36,
-                                    ..rgb(p.edge).into()
-                                }
-                            })
-                            .child(
-                                div()
-                                    .id(("pm-img-hit", node_pos))
-                                    .cursor_pointer()
-                                    .max_w_full()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |s, ev: &MouseDownEvent, w, c| {
-                                            c.stop_propagation();
-                                            s.slash = None;
-                                            if s.read_only || ev.click_count >= 2 {
-                                                c.emit(Changed::Lightbox {
-                                                    path: lb_path.clone(),
-                                                    caption: lb_alt.clone(),
-                                                    url: lb_url.clone(),
-                                                });
-                                            } else {
-                                                s.selected_image = Some(select_key);
-                                                let h = s.prose.selection().head();
-                                                s.prose.set_text_selection(h, h);
-                                                s.focus(w, c);
-                                                c.notify();
-                                            }
-                                        }),
-                                    )
-                                    .child(img_el),
+                            .id(("pm-img-hit", node_pos))
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |s, ev: &MouseDownEvent, w, c| {
+                                    c.stop_propagation();
+                                    s.slash = None;
+                                    if s.read_only || ev.click_count >= 2 {
+                                        c.emit(Changed::Lightbox {
+                                            path: lb_path.clone(),
+                                            caption: lb_alt.clone(),
+                                            url: lb_url.clone(),
+                                        });
+                                    } else {
+                                        s.selected_image = Some(select_key);
+                                        let h = s.prose.selection().head();
+                                        s.prose.set_text_selection(h, h);
+                                        s.focus(w, c);
+                                        c.notify();
+                                    }
+                                }),
                             )
-                            .when(in_range_selection, |d| {
-                                d.child(
-                                    div()
-                                        .absolute()
-                                        .inset_0()
-                                        .rounded(px(6.))
-                                        .bg(p.selection_bg()),
-                                )
-                            }),
-                    ),
+                            .child(img_el),
+                    )
+                    .when(in_range_selection, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .rounded(px(5.5))
+                                .bg(p.selection_bg()),
+                        )
+                    }),
             )
             .when(show_caption, |d| {
                 d.child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(alt))

@@ -238,6 +238,8 @@ pub struct Writer {
     pub(super) prose_layout: Rc<RefCell<super::prose_view::ProseLayout>>,
     pub(super) hovered_block: Option<usize>,
     pub(super) selected_image: Option<usize>,
+    pub(super) image_dims:
+        RefCell<std::collections::HashMap<std::path::PathBuf, Option<(u32, u32)>>>,
     pub(super) block_drag: Option<super::prose_view::BlockDrag>,
     pub(super) prose_overlay_dirty: bool,
     bounds: Bounds<Pixels>,
@@ -490,6 +492,7 @@ impl Writer {
             prose_layout: Rc::new(RefCell::new(super::prose_view::ProseLayout::default())),
             hovered_block: None,
             selected_image: None,
+            image_dims: RefCell::new(std::collections::HashMap::new()),
             block_drag: None,
             prose_overlay_dirty: false,
             bounds: Bounds::default(),
