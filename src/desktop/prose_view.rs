@@ -2678,6 +2678,9 @@ fn render_image_card(
         let copy_url = src.clone();
         let select_key = delete_pos.unwrap_or(node_pos);
         let is_selected = !writer.read_only && writer.selected_image == Some(select_key);
+        let sel = writer.prose.selection();
+        let in_range_selection = !sel.empty() && sel.from() <= node_pos && node_pos < sel.to();
+        let highlighted = is_selected || in_range_selection;
 
         let actions_bar = div()
             .id(("pm-img-actions", node_pos))
@@ -2768,7 +2771,7 @@ fn render_image_card(
                     .p(px(3.))
                     .max_w_full()
                     .rounded(px(11.))
-                    .bg(if is_selected {
+                    .bg(if highlighted {
                         p.accent_soft(if p.dark { 0.24 } else { 0.14 })
                     } else {
                         transparent_black()
@@ -2779,8 +2782,8 @@ fn render_image_card(
                             .relative()
                             .max_w_full()
                             .rounded(px(8.))
-                            .border(px(if is_selected { 2. } else { 1. }))
-                            .border_color(if is_selected {
+                            .border(px(if highlighted { 2. } else { 1. }))
+                            .border_color(if highlighted {
                                 rgb(p.accent).into()
                             } else {
                                 Hsla {
@@ -2822,6 +2825,15 @@ fn render_image_card(
                                             .object_fit(ObjectFit::Contain),
                                     ),
                             )
+                            .when(in_range_selection, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .inset_0()
+                                        .rounded(px(6.5))
+                                        .bg(p.selection_bg()),
+                                )
+                            })
                             .when(is_selected, |d| d.child(actions_bar)),
                     ),
             )

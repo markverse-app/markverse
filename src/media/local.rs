@@ -191,7 +191,7 @@ impl MediaStore for LocalMediaStore {
         let markdown_url = if let Some(rel) = relative_prefix {
             format!("{}/{}", rel.trim_end_matches('/'), file_name)
         } else {
-            full_path.to_string_lossy().replace('\\', "/")
+            crate::storage::display_path(&full_path).replace('\\', "/")
         };
 
         Ok(StoredImage {

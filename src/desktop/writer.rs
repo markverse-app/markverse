@@ -1739,7 +1739,8 @@ impl Render for Writer {
             )
             .on_action(cx.listener(|s, _: &DocumentEnd, w, c| s.line_edge(true, false, true, w, c)))
             .on_action(cx.listener(|s, _: &SelectAll, w, c| {
-                if s.is_prose_mode() {
+                s.selected_image = None;
+                if s.uses_prose_canvas() {
                     s.prose.select_all();
                     s.prose_overlay_dirty = true;
                     s.changed(w, c);

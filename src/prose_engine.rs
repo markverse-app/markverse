@@ -316,12 +316,18 @@ impl ProseEngine {
             && let Ok(parsed) = self.markdown.parse(self.state.schema(), &normalized)
             && parsed.child_count() > 0
         {
-            // Case 1: Empty document — replace whole doc content directly for 100% lossless paste
-            if self.is_empty() {
-                let end = self.state.doc().content().size();
+            let doc_size = self.state.doc().content().size();
+            let all_selected =
+                self.state.selection().from() == 0 && self.state.selection().to() >= doc_size;
+
+            // Case 1: Empty document or full-document selection (Ctrl+A) — replace whole doc cleanly
+            if self.is_empty() || all_selected {
                 let mut tr = self.state.tr();
                 tr.set_origin(TransactionOrigin::Paste);
-                if tr.replace_with(0, end, parsed.content().clone()).is_ok() {
+                if tr
+                    .replace_with(0, doc_size, parsed.content().clone())
+                    .is_ok()
+                {
                     let doc_end = tr.doc().content().size();
                     if let Ok(r) = tr
                         .doc()
@@ -332,6 +338,20 @@ impl ProseEngine {
                     if self.apply(tr) {
                         return true;
                     }
+                }
+            }
+
+            // Case 1b: Single standalone image block — insert cleanly via `insert_image`
+            if parsed.child_count() == 1 && Self::is_standalone_image_block(parsed.child(0)) {
+                let img = if parsed.child(0).ty().name() == "image" {
+                    parsed.child(0)
+                } else {
+                    parsed.child(0).child(0)
+                };
+                let src = img.attrs().get("src").and_then(Value::as_str).unwrap_or("");
+                let alt = img.attrs().get("alt").and_then(Value::as_str).unwrap_or("");
+                if !src.is_empty() && self.insert_image(src, alt) {
+                    return true;
                 }
             }
 
@@ -2276,6 +2296,55 @@ mod tests {
             !doc.to_markdown().contains("pic.png"),
             "delete before image should delete it: {:?}",
             doc.to_markdown()
+        );
+
+        // 5. Select All (Ctrl+A) + Copy (Ctrl+C) + Paste (Ctrl+V) preserves images cleanly
+        let mut img_doc = ProseEngine::from_markdown("# 封面\n");
+        assert!(img_doc.insert_image("C:/Users/demo/images/test.png", "示例图"));
+        assert!(img_doc.select_all());
+        let copied = img_doc.selected_markdown();
+        assert!(
+            copied.contains("![示例图](C:/Users/demo/images/test.png)"),
+            "Ctrl+A copy must include image markdown: {copied:?}"
+        );
+        // Paste into an empty document
+        let mut target_empty = ProseEngine::from_markdown("");
+        assert!(target_empty.paste_text(&copied));
+        assert!(
+            target_empty
+                .to_markdown()
+                .contains("![示例图](C:/Users/demo/images/test.png)"),
+            "paste into empty doc lost image: {:?}",
+            target_empty.to_markdown()
+        );
+        // Paste over an AllSelection in a non-empty document
+        let mut target_all = ProseEngine::from_markdown("旧内容\n");
+        assert!(target_all.select_all());
+        assert!(target_all.paste_text(&copied));
+        assert!(
+            target_all
+                .to_markdown()
+                .contains("![示例图](C:/Users/demo/images/test.png)"),
+            "paste over Ctrl+A lost image: {:?}",
+            target_all.to_markdown()
+        );
+        // Copy & paste a document containing ONLY an image
+        let mut solo = ProseEngine::from_markdown("");
+        assert!(solo.insert_image("./assets/only.png", ""));
+        assert!(solo.select_all());
+        let solo_md = solo.selected_markdown();
+        assert!(
+            solo_md.contains("![](./assets/only.png)"),
+            "solo image Ctrl+A copy failed: {solo_md:?}"
+        );
+        let mut solo_dest = ProseEngine::from_markdown("段落文字\n");
+        let end = solo_dest.textblock_end(1);
+        solo_dest.set_text_selection(end, end);
+        assert!(solo_dest.paste_text(&solo_md));
+        assert!(
+            solo_dest.to_markdown().contains("![](./assets/only.png)"),
+            "pasting solo image markdown into text doc failed: {:?}",
+            solo_dest.to_markdown()
         );
     }
 }
