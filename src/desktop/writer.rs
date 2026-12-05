@@ -1169,7 +1169,7 @@ impl Writer {
             self.prose.cancel_preedit();
             self.slash = None;
             self.focus(window, cx);
-            self.dragging = true;
+            self.dragging = event.click_count == 1;
             let hit = self.prose_layout.borrow().pos_at(event.position);
             if let Some(pos) = hit {
                 if event.click_count == 2 {
@@ -1201,7 +1201,7 @@ impl Writer {
         self.editor.cancel_composition();
         self.slash = None;
         self.focus(window, cx);
-        self.dragging = true;
+        self.dragging = event.click_count == 1;
         let selection = self.editor.selection();
         let mut next = Selection {
             anchor: if event.modifiers.shift {
@@ -1213,32 +1213,10 @@ impl Writer {
         };
         if event.click_count == 2 {
             let text = self.editor.text();
-            // Select the whole run of the character's class: a run of Chinese
-            // as one word, not a single character.
-            if let Some((at, ch)) = text
-                .char_indices()
-                .find(|(i, ch)| *i <= index && index < i + ch.len_utf8())
-            {
-                let class = crate::editing::char_class(ch);
-                let mut start = at;
-                while start > 0 {
-                    let (previous, ch) = text[..start].char_indices().next_back().unwrap();
-                    if crate::editing::char_class(ch) != class {
-                        break;
-                    }
-                    start = previous;
-                }
-                let mut end = at + ch.len_utf8();
-                while end < text.len() {
-                    let ch = text[end..].chars().next().unwrap();
-                    if crate::editing::char_class(ch) != class {
-                        break;
-                    }
-                    end += ch.len_utf8();
-                }
+            if let Some(range) = crate::editing::word_range_at(&text, index) {
                 next = Selection {
-                    anchor: start,
-                    head: end,
+                    anchor: range.start,
+                    head: range.end,
                 };
             }
         } else if event.click_count >= 3 {

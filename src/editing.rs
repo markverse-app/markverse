@@ -1098,26 +1098,78 @@ fn continuation(line: &str) -> Option<(String, &str)> {
     Some((format!("{indent}{marker}{task}"), body))
 }
 
-/// Word classes for selection and word-wise moves: CJK characters group with
-/// their own run, alphanumerics with theirs, so 双击选中整段中文而不是单个字。
+/// Word classes for selection and word-wise moves:
+/// - `0`: whitespace (including fullwidth `\u{3000}`)
+/// - `1`: CJK ideographs, Hiragana, Katakana, Hangul (excluding CJK punctuation)
+/// - `2`: Latin/alphanumeric letters, digits, and `_` identifiers
+/// - `3`: ASCII and CJK/fullwidth punctuation & symbols (`，。、；：！？（）【】《》“”` etc.)
 pub fn char_class(ch: char) -> u8 {
     if ch.is_whitespace() {
         0
     } else if matches!(
         ch,
-        '\u{3000}'..='\u{303F}'
-            | '\u{FF00}'..='\u{FFEF}'
-            | '\u{3400}'..='\u{4DBF}'
+        '\u{3400}'..='\u{4DBF}'
             | '\u{4E00}'..='\u{9FFF}'
-            | '\u{3040}'..='\u{30FF}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{20000}'..='\u{2CEAF}'
+            | '\u{3040}'..='\u{309F}'
+            | '\u{30A0}'..='\u{30FF}'
             | '\u{AC00}'..='\u{D7AF}'
     ) {
         1
-    } else if ch.is_alphanumeric() {
+    } else if ch.is_alphanumeric() || ch == '_' {
         2
     } else {
         3
     }
+}
+
+/// Byte range of the word or symbol run at `byte_idx` for double-click selection.
+///
+/// Punctuation (`char_class == 3`) groups only identical consecutive symbols (so
+/// `...` or `——` select together while `），` or `”。` select only the clicked mark).
+pub fn word_range_at(text: &str, byte_idx: usize) -> Option<Range<usize>> {
+    if text.is_empty() {
+        return None;
+    }
+    let clamped = byte_idx.min(text.len());
+    let probe = if clamped == text.len() {
+        text.char_indices().next_back().map_or(0, |(i, _)| i)
+    } else {
+        let mut p = clamped;
+        while p > 0 && !text.is_char_boundary(p) {
+            p -= 1;
+        }
+        p
+    };
+    let (at, ch) = text
+        .char_indices()
+        .find(|(i, c)| *i <= probe && probe < i + c.len_utf8())?;
+    let cls = char_class(ch);
+    let matches_run = |other: char| -> bool {
+        if cls == 3 {
+            other == ch
+        } else {
+            char_class(other) == cls
+        }
+    };
+    let mut start = at;
+    while start > 0 {
+        let (prev, c) = text[..start].char_indices().next_back().unwrap();
+        if !matches_run(c) {
+            break;
+        }
+        start = prev;
+    }
+    let mut end = at + ch.len_utf8();
+    while end < text.len() {
+        let c = text[end..].chars().next().unwrap();
+        if !matches_run(c) {
+            break;
+        }
+        end += c.len_utf8();
+    }
+    Some(start..end)
 }
 
 /// The caret position a word-wise move lands on: past the current run and
@@ -1229,4 +1281,46 @@ fn splice_columns<T: Clone>(
         replacement.push_str(ending);
     }
     replacement
+}
+
+#[cfg(test)]
+mod word_selection_tests {
+    use super::*;
+
+    #[test]
+    fn cjk_punctuation_splits_clauses_cleanly() {
+        let s = "DynamicClass对象，用于后续处理。";
+        // Clicking after the fullwidth comma selects only the clause after it,
+        // never crossing `，` or `。`.
+        let after_comma = s.find("用于").unwrap();
+        let range = word_range_at(s, after_comma).unwrap();
+        assert_eq!(&s[range], "用于后续处理");
+
+        // Clicking on `对象` stops at Latin `DynamicClass` and fullwidth `，`.
+        let on_obj = s.find("对象").unwrap();
+        assert_eq!(&s[word_range_at(s, on_obj).unwrap()], "对象");
+
+        // Clicking on `DynamicClass` selects only the English identifier.
+        assert_eq!(&s[word_range_at(s, 3).unwrap()], "DynamicClass");
+
+        // Clicking on `，` selects only `，`.
+        let on_comma = s.find('，').unwrap();
+        assert_eq!(&s[word_range_at(s, on_comma).unwrap()], "，");
+
+        // Clicking at end of line selects only `。`, never the whole sentence.
+        assert_eq!(&s[word_range_at(s, s.len()).unwrap()], "。");
+    }
+
+    #[test]
+    fn adjacent_punctuation_and_identifiers() {
+        let s = "测试（my_var_name）。。。";
+        let on_var = s.find("var").unwrap();
+        assert_eq!(&s[word_range_at(s, on_var).unwrap()], "my_var_name");
+
+        let on_paren = s.find('）').unwrap();
+        assert_eq!(&s[word_range_at(s, on_paren).unwrap()], "）");
+
+        let on_dots = s.find('。').unwrap();
+        assert_eq!(&s[word_range_at(s, on_dots).unwrap()], "。。。");
+    }
 }

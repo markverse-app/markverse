@@ -1155,37 +1155,12 @@ impl ProseEngine {
             return self.set_text_selection(block_start, block_start);
         }
         let byte_idx = u16_offset_to_byte(&text, rpos.parent_offset).min(text.len());
-        let probe = if byte_idx == text.len() {
-            text.char_indices().next_back().map_or(0, |(i, _)| i)
-        } else {
-            byte_idx
-        };
-        let Some((at, ch)) = text
-            .char_indices()
-            .find(|(i, c)| *i <= probe && probe < i + c.len_utf8())
-        else {
+        let Some(range) = crate::editing::word_range_at(&text, byte_idx) else {
             return false;
         };
-        let cls = crate::editing::char_class(ch);
-        let mut start = at;
-        while start > 0 {
-            let (prev, c) = text[..start].char_indices().next_back().unwrap();
-            if crate::editing::char_class(c) != cls {
-                break;
-            }
-            start = prev;
-        }
-        let mut end = at + ch.len_utf8();
-        while end < text.len() {
-            let c = text[end..].chars().next().unwrap();
-            if crate::editing::char_class(c) != cls {
-                break;
-            }
-            end += c.len_utf8();
-        }
         self.set_text_selection(
-            block_start + utf16_len(&text[..start]),
-            block_start + utf16_len(&text[..end]),
+            block_start + utf16_len(&text[..range.start]),
+            block_start + utf16_len(&text[..range.end]),
         )
     }
 
