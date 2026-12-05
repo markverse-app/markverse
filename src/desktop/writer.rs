@@ -214,6 +214,7 @@ pub enum Changed {
     Text,
     Code(usize),
     Link,
+    OpenTarget(String),
     ContextMenu(Point<Pixels>),
     PasteImage(crate::media::ImagePayload),
     PasteImageFiles(Vec<std::path::PathBuf>),
@@ -1711,11 +1712,18 @@ impl Writer {
                         pos
                     };
                     self.prose.set_text_selection(anchor, pos);
-                    if (self.read_only || event.modifiers.control || event.modifiers.platform)
-                        && let Some(href) = self.prose.active_link_href()
-                        && (href.starts_with("https://") || href.starts_with("http://"))
-                    {
-                        cx.open_url(&href);
+                    if self.read_only || event.modifiers.control || event.modifiers.platform {
+                        if let Some(href) = self.prose.active_link_href() {
+                            if href.starts_with("https://") || href.starts_with("http://") {
+                                cx.open_url(&href);
+                            } else if !href.trim().is_empty()
+                                && !href.to_ascii_lowercase().starts_with("javascript:")
+                            {
+                                cx.emit(Changed::OpenTarget(href));
+                            }
+                        } else if let Some(wiki_target) = self.prose.wikilink_at(pos) {
+                            cx.emit(Changed::OpenTarget(wiki_target));
+                        }
                     }
                 }
             }

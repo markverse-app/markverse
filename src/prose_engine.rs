@@ -570,7 +570,13 @@ impl ProseEngine {
         }
 
         let looks_html = looks_like_html_fragment(trimmed);
+        let tsv_table_md = if !looks_html {
+            tsv_to_markdown_table(&normalized)
+        } else {
+            None
+        };
         let looks_markdown = !looks_html
+            && tsv_table_md.is_none()
             && (normalized.contains('\n')
                 || normalized.contains("**")
                 || normalized.contains("~~")
@@ -590,6 +596,11 @@ impl ProseEngine {
             let doc = DomParser::from_schema(self.state.schema())
                 .parse(&normalized, &ParseOptions::default());
             (doc.child_count() > 0).then_some(doc)
+        } else if let Some(ref table_md) = tsv_table_md {
+            self.markdown
+                .parse(self.state.schema(), table_md)
+                .ok()
+                .filter(|d| d.child_count() > 0)
         } else if looks_markdown {
             self.markdown
                 .parse(self.state.schema(), &normalized)
@@ -2484,6 +2495,43 @@ impl ProseEngine {
             .and_then(|v| v.as_str().map(str::to_owned))
     }
 
+    /// If `pos` sits inside an Obsidian-style `[[target]]` or `[[target|alias]]`
+    /// wikilink token within the current textblock, return the resolved target
+    /// (without alias or brackets).
+    pub fn wikilink_at(&self, pos: usize) -> Option<String> {
+        let rpos = self.state.doc().resolve(pos).ok()?;
+        if !rpos.parent().inline_content() || rpos.parent().ty().name() == "codeBlock" {
+            return None;
+        }
+        let text = rpos.parent().text_content();
+        let rel_utf16 = pos.saturating_sub(rpos.start(rpos.depth));
+        let mut utf16_acc = 0usize;
+        let mut byte_idx = text.len();
+        for (b, ch) in text.char_indices() {
+            if utf16_acc >= rel_utf16 {
+                byte_idx = b;
+                break;
+            }
+            utf16_acc += ch.len_utf16();
+        }
+        let before = &text[..byte_idx.min(text.len())];
+        let open = before.rfind("[[")?;
+        if before[open + 2..].contains("]]") {
+            return None;
+        }
+        let after = &text[open + 2..];
+        let close = after.find("]]")?;
+        if byte_idx > open + 2 + close + 2 {
+            return None;
+        }
+        let inner = after[..close].trim();
+        if inner.is_empty() {
+            return None;
+        }
+        let target = inner.split('|').next().unwrap_or(inner).trim();
+        (!target.is_empty()).then(|| target.to_owned())
+    }
+
     /// Character count across all text nodes (for footer statistics).
     pub fn char_count(&self) -> usize {
         self.state.doc().text_content().chars().count()
@@ -2698,6 +2746,45 @@ fn looks_like_html_fragment(trimmed: &str) -> bool {
         "</span>",
     ];
     TAGS.iter().any(|tag| lower.contains(tag))
+}
+
+/// Detect spreadsheet / TSV clipboard data (Excel, Numbers, Google Sheets) and
+/// convert it to a clean GFM Markdown table.
+fn tsv_to_markdown_table(text: &str) -> Option<String> {
+    let rows: Vec<Vec<&str>> = text
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.split('\t').collect())
+        .collect();
+    if rows.len() < 2 || rows.len() > 200 {
+        return None;
+    }
+    let cols = rows[0].len();
+    if !(2..=20).contains(&cols) {
+        return None;
+    }
+    if !rows.iter().all(|r| r.len() == cols) {
+        return None;
+    }
+    let mut out = String::new();
+    for (r_idx, row) in rows.iter().enumerate() {
+        out.push('|');
+        for cell in row {
+            let clean = cell.trim().replace('|', "\\|");
+            out.push(' ');
+            out.push_str(&clean);
+            out.push_str(" |");
+        }
+        out.push('\n');
+        if r_idx == 0 {
+            out.push('|');
+            for _ in 0..cols {
+                out.push_str(" --- |");
+            }
+            out.push('\n');
+        }
+    }
+    Some(out)
 }
 
 #[cfg(test)]

@@ -302,3 +302,28 @@ fn copy_as_html_and_smart_html_paste() {
     assert!(!raw_html.contains("language-html"), "got: {raw_html}");
     assert!(!raw_html.contains("title: demo"), "got: {raw_html}");
 }
+
+#[test]
+fn pasting_tsv_from_spreadsheet_creates_gfm_table() {
+    let mut engine = ProseEngine::from_markdown("");
+    assert!(engine.paste_text(
+        "功能\t快捷键\t状态\n命令面板\tCtrl+P\t已完成\n全文搜索\tCtrl+Shift+F\t已完成\n"
+    ));
+    let md = engine.to_markdown();
+    assert!(md.contains("| 功能 | 快捷键 | 状态 |"), "got: {md}");
+    assert!(md.contains("| 命令面板 | Ctrl+P | 已完成 |"), "got: {md}");
+    assert!(engine.undo());
+    assert!(engine.is_empty());
+}
+
+#[test]
+fn wikilink_detection_handles_plain_alias_and_heading_targets() {
+    let mut engine = ProseEngine::from_markdown("参考 [[架构说明|Architecture]] 与 [[#概述]]。\n");
+    assert!(engine.select_text_match("架构说明", 0));
+    let pos = engine.selection().from();
+    assert_eq!(engine.wikilink_at(pos).as_deref(), Some("架构说明"));
+
+    assert!(engine.select_text_match("#概述", 0));
+    let pos2 = engine.selection().from();
+    assert_eq!(engine.wikilink_at(pos2).as_deref(), Some("#概述"));
+}

@@ -409,9 +409,13 @@ figure img {{ max-width: 100%; border-radius: 10px; border: 1px solid var(--edge
   aside.toc {{ display: none; }}
 }}
 @media print {{
+  @page {{ margin: 18mm; }}
+  body {{ background: #ffffff; }}
   aside.toc {{ display: none; }}
   .layout {{ padding: 0; }}
   article {{ max-width: 100%; }}
+  h1, h2, h3, h4 {{ break-after: avoid; page-break-after: avoid; }}
+  pre, blockquote, table, figure, img {{ break-inside: avoid; page-break-inside: avoid; }}
 }}
 </style>
 </head>

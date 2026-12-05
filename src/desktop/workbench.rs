@@ -924,6 +924,10 @@ impl Workbench {
                     s.open_link(w, c);
                     return;
                 }
+                super::writer::Changed::OpenTarget(target) => {
+                    s.open_link_target(target, w, c);
+                    return;
+                }
                 super::writer::Changed::ContextMenu(pos) => {
                     s.cancel_input(w, c);
                     s.panel_anchor = *pos;
@@ -2396,6 +2400,139 @@ impl Workbench {
         })
         .detach();
     }
+    pub(super) fn open_link_target(&mut self, target: &str, w: &mut Window, c: &mut Context<Self>) {
+        let trimmed = target.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        // 1. Same-document heading jump (`#Heading` or `[[#Heading]]`)
+        if let Some(heading_query) = trimmed.strip_prefix('#') {
+            let needle = heading_query.trim().to_lowercase();
+            let hit = self
+                .writer()
+                .read(c)
+                .prose
+                .headings()
+                .into_iter()
+                .find(|(_, _, text)| {
+                    let lower = text.trim().to_lowercase();
+                    lower == needle || lower.replace(' ', "-") == needle
+                })
+                .map(|(pos, _, _)| pos);
+            if let Some(pos) = hit {
+                self.writer()
+                    .update(c, |writer, c| writer.jump_to_heading(pos, w, c));
+                self.focus_writer(w, c);
+            } else {
+                self.notice = Some(format!("当前文档未找到标题「{heading_query}」"));
+                c.notify();
+            }
+            return;
+        }
+        // 2. Local Markdown file or Obsidian `[[page]]` / `[[page#heading]]`
+        let file_part = trimmed.split('#').next().unwrap_or(trimmed).trim();
+        let file_part = file_part.split('?').next().unwrap_or(file_part).trim();
+        if file_part.is_empty() {
+            return;
+        }
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        if let Some(base_dir) = self.tabs[self.active]
+            .path
+            .as_ref()
+            .and_then(|p| p.parent())
+        {
+            candidates.push(base_dir.join(file_part));
+            if !file_part.ends_with(".md") && !file_part.ends_with(".markdown") {
+                candidates.push(base_dir.join(format!("{file_part}.md")));
+            }
+        }
+        if let Some(folder) = &self.folder {
+            candidates.push(folder.join(file_part));
+            if !file_part.ends_with(".md") && !file_part.ends_with(".markdown") {
+                candidates.push(folder.join(format!("{file_part}.md")));
+            }
+        }
+        let mut resolved = candidates.into_iter().find(|p| p.is_file());
+        if resolved.is_none() {
+            let want_lower = file_part
+                .trim_end_matches(".md")
+                .trim_end_matches(".markdown")
+                .to_lowercase();
+            resolved = self
+                .files
+                .iter()
+                .filter(|e| !e.directory)
+                .find(|e| {
+                    let stem = e
+                        .path
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_lowercase();
+                    let rel = self
+                        .folder
+                        .as_ref()
+                        .and_then(|root| e.path.strip_prefix(root).ok())
+                        .map(|p| p.to_string_lossy().replace('\\', "/").to_lowercase())
+                        .unwrap_or_else(|| e.name.to_lowercase());
+                    stem == want_lower || rel == want_lower || rel == format!("{want_lower}.md")
+                })
+                .map(|e| e.path.clone());
+        }
+        if let Some(path) = resolved {
+            let keep_preview = self.writer().read(c).read_only;
+            self.open_path_with_mode(path, keep_preview, w, c);
+        } else {
+            self.notice = Some(format!("未找到目标文档：{file_part}"));
+            c.notify();
+        }
+    }
+    pub(super) fn print_or_export_pdf(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        let p = self.p();
+        let tab = &self.tabs[self.active];
+        let title = tab.name.clone();
+        let source = tab.writer.read(c).editor.document.source().to_owned();
+        let mut html = crate::export::to_html(
+            &title,
+            &source,
+            crate::export::ExportTheme {
+                paper: p.paper,
+                ink: p.ink,
+                muted: p.muted,
+                accent: p.accent,
+                rail: p.rail,
+                edge: p.edge,
+                dark: p.dark,
+                serif: self.serif,
+                column: self.column.round() as u16,
+            },
+        );
+        // Trigger the browser's native Print / Save as PDF sheet automatically on load.
+        let print_script = "<script>window.addEventListener('load',function(){setTimeout(function(){window.print();},120);});</script></body>";
+        if let Some(pos) = html.rfind("</body>") {
+            html.replace_range(pos..pos + 7, print_script);
+        }
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let temp_path = std::env::temp_dir().join(format!("markverse-print-{stamp}.html"));
+        match std::fs::write(&temp_path, html) {
+            Ok(()) => {
+                if let Ok(url) = url::Url::from_file_path(&temp_path) {
+                    c.open_url(url.as_str());
+                    self.dismiss(w, c);
+                    self.notice = Some("已在浏览器打开打印 / 导出 PDF 视图".into());
+                    c.notify();
+                } else {
+                    self.show_panel(Panel::Error("无法构造本地打印预览地址".into()), w, c);
+                }
+            }
+            Err(error) => {
+                self.show_panel(Panel::Error(format!("生成打印预览失败：{error}")), w, c);
+            }
+        }
+    }
     pub(super) fn copy_as_html(&mut self, w: &mut Window, c: &mut Context<Self>) {
         let html = {
             let writer = self.writer().read(c);
@@ -2854,6 +2991,7 @@ impl Workbench {
                 CommandAction::InsertBlock(9),
             ),
             ("copy", "复制为 HTML", "", CommandAction::CopyAsHtml),
+            ("read", "打印 / 导出 PDF…", "", CommandAction::PrintPdf),
             (
                 "read",
                 "导出主题化 HTML…",
@@ -3014,6 +3152,7 @@ impl Workbench {
                 self.focus_writer(w, c);
             }
             CommandAction::CopyAsHtml => self.copy_as_html(w, c),
+            CommandAction::PrintPdf => self.print_or_export_pdf(w, c),
             CommandAction::ExportHtml => self.export_html(w, c),
             CommandAction::ToggleSidebar => {
                 self.sidebar = !self.sidebar;
@@ -3067,6 +3206,7 @@ pub(super) enum CommandAction {
     InsertImage,
     InsertBlock(usize),
     CopyAsHtml,
+    PrintPdf,
     ExportHtml,
     ToggleSidebar,
     ToggleAiDrawer,

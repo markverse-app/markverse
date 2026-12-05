@@ -2537,12 +2537,122 @@ fn render_block_node(
                     writer, &text, node_pos, dimmed, p, cx,
                 );
             }
-            if matches!(raw_kind, Some("frontmatter" | "math")) && !editing_raw {
-                let badge = if raw_kind == Some("frontmatter") {
-                    "YAML Front Matter"
+            if raw_kind == Some("frontmatter") && !editing_raw {
+                let entries = parse_frontmatter_entries(&text);
+                let mut card = div()
+                    .id(("raw-block-preview", node_pos))
+                    .w_full()
+                    .my(px(8.))
+                    .px(px(14.))
+                    .py(px(10.))
+                    .rounded(px(9.))
+                    .bg(rgb(p.rail))
+                    .border_1()
+                    .border_color(Hsla {
+                        a: 0.55,
+                        ..rgb(p.edge).into()
+                    })
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                    .on_click(cx.listener(move |s, _, w, c| {
+                        if !s.read_only && s.prose.focus_block(node_pos) {
+                            s.caret_placed = true;
+                            s.changed(w, c);
+                            s.focus(w, c);
+                        }
+                    }))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(p.muted))
+                                    .child("文档属性"),
+                            )
+                            .when(!writer.read_only, |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(Hsla {
+                                            a: 0.72,
+                                            ..rgb(p.muted).into()
+                                        })
+                                        .child("YAML"),
+                                )
+                            }),
+                    );
+                if entries.is_empty() {
+                    card = card.child(
+                        div()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_size(px(writer.code_size.clamp(12., 16.) * 0.90))
+                            .line_height(px(writer.code_size.clamp(12., 16.) * 1.48))
+                            .text_color(rgb(p.muted))
+                            .child(text),
+                    );
                 } else {
-                    "LaTeX 公式"
-                };
+                    for (key, values) in entries {
+                        let value_el: AnyElement = if values.len() > 1 {
+                            let mut pills = div().flex_1().min_w_0().flex().flex_wrap().gap(px(5.));
+                            for v in values {
+                                pills = pills.child(
+                                    div()
+                                        .px(px(7.))
+                                        .py(px(1.5))
+                                        .rounded(px(4.))
+                                        .bg(rgb(p.paper))
+                                        .border_1()
+                                        .border_color(Hsla {
+                                            a: 0.55,
+                                            ..rgb(p.edge).into()
+                                        })
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(p.ink))
+                                        .child(v),
+                                );
+                            }
+                            pills.into_any_element()
+                        } else {
+                            let single = values.into_iter().next().unwrap_or_default();
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(12.5))
+                                .text_color(rgb(p.ink))
+                                .child(single)
+                                .into_any_element()
+                        };
+                        card = card.child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_start()
+                                .gap(px(10.))
+                                .child(
+                                    div()
+                                        .w(px(96.))
+                                        .flex_shrink_0()
+                                        .text_size(px(12.))
+                                        .text_color(rgb(p.muted))
+                                        .truncate()
+                                        .child(key),
+                                )
+                                .child(value_el),
+                        );
+                    }
+                }
+                return card.into_any_element();
+            }
+            if raw_kind == Some("math") && !editing_raw {
+                let badge = "LaTeX 公式";
                 return div()
                     .id(("raw-block-preview", node_pos))
                     .w_full()
@@ -2579,11 +2689,7 @@ fn render_block_node(
                             .font_family(cx.theme().mono_font_family.clone())
                             .text_size(px(writer.code_size.clamp(12., 16.) * 0.92))
                             .line_height(px(writer.code_size.clamp(12., 16.) * 1.48))
-                            .text_color(rgb(if raw_kind == Some("math") {
-                                p.accent
-                            } else {
-                                p.muted
-                            }))
+                            .text_color(rgb(p.accent))
                             .child(text),
                     )
                     .into_any_element();
@@ -3043,6 +3149,49 @@ fn resolve_local_image_path(
         }
     }
     None
+}
+
+/// Parse simple top-level YAML/TOML front matter `key: value` / list entries
+/// for the collapsed Document Properties card (leaving the original bytes intact).
+fn parse_frontmatter_entries(raw: &str) -> Vec<(String, Vec<String>)> {
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed == "---" || trimmed == "+++" || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some(item) = trimmed.strip_prefix("- ") {
+            let clean = item.trim().trim_matches('"').trim_matches('\'').to_owned();
+            if !clean.is_empty()
+                && let Some((_, vals)) = out.last_mut()
+            {
+                vals.push(clean);
+            }
+            continue;
+        }
+        let Some((k, v)) = trimmed.split_once(':') else {
+            continue;
+        };
+        let key = k.trim();
+        if key.is_empty() || key.contains(char::is_whitespace) {
+            continue;
+        }
+        let val = v.trim();
+        let values = if val.is_empty() {
+            Vec::new()
+        } else if val.starts_with('[') && val.ends_with(']') {
+            val[1..val.len() - 1]
+                .split(',')
+                .map(|s| s.trim().trim_matches('"').trim_matches('\'').to_owned())
+                .filter(|s| !s.is_empty())
+                .collect()
+        } else {
+            vec![val.trim_matches('"').trim_matches('\'').to_owned()]
+        };
+        out.push((key.to_owned(), values));
+    }
+    out.retain(|(_, vals)| !vals.is_empty());
+    out
 }
 
 /// Compact horizontal inline image/badge renderer (e.g., GitHub shields.io
