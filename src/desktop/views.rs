@@ -641,22 +641,13 @@ impl Workbench {
                             .on_click(cx.listener(move |s, _, w, c| s.request_close(index, w, c))),
                         ),
                     )
-                    .when(active, |d| {
-                        // Erase the 1px tray bottom border directly under the active tab
-                        // so the rounded folder-tab cap connects seamlessly into the page.
-                        d.child(
-                            div()
-                                .absolute()
-                                .bottom(px(-1.))
-                                .left(px(0.))
-                                .right(px(0.))
-                                .h(px(2.))
-                                .bg(rgb(p.paper)),
-                        )
-                    })
             })
             .collect::<Vec<_>>();
 
+        let strip_edge = Hsla {
+            a: 0.48 * chrome_opacity * progress,
+            ..rgb(p.edge).into()
+        };
         div()
             .id("tab-strip")
             .relative()
@@ -667,14 +658,21 @@ impl Workbench {
             .px(px(10.))
             .bg(rgb(p.rail))
             .border_t_1()
-            .border_b_1()
-            .border_color(Hsla {
-                a: 0.48 * chrome_opacity * progress,
-                ..rgb(p.edge).into()
-            })
+            .border_color(strip_edge)
             .opacity(chrome_opacity * progress)
             .flex()
             .items_end()
+            .child(
+                // Full-width bottom hairline drawn BEHIND the tab row so the solid
+                // `p.paper` active tab seamlessly opens into the page below with zero seam.
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(1.))
+                    .bg(strip_edge),
+            )
             .child(
                 div()
                     .id("tabs")
