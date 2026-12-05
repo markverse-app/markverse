@@ -1,12 +1,12 @@
 # Architecture
 
-The root Cargo package is the only client. The default `desktop` feature uses GPUI Kit 0.9.1 with the upstream GPUI engine, Base behavior and native controls. `--no-default-features` builds the renderer-independent model. No WebView or cross-language bridge.
+The root Cargo package is the only client. The default `desktop` feature uses GPUI Kit 0.12.0 with the upstream GPUI engine, Base behavior and native controls. `--no-default-features` builds the renderer-independent model. No WebView or cross-language bridge.
 
 ## Source and presentation
 
-`document` owns UTF-8 source, selection, history and composition. `markdown` identifies parser-confirmed ranges; `projection` uses sparse hidden intervals; `editing` performs source transactions. There is no rich-text serializer. Unsupported structures stay literal.
+`document` owns UTF-8 source, selection, bounded undo history and composition. `markdown` identifies parser-confirmed ranges; `projection` and `editing` power source mode. Visual editing and preview share `prose_engine` (`rich_editor`), which keeps untouched top-level blocks byte-for-byte via block-level splicing and preserves unsupported constructs (front matter, raw HTML, footnotes, reference links, math) verbatim.
 
-`desktop/writer` owns UTF-16 text-service callbacks, grapheme movement, shaping/wrapping, selection and task/code controls. Reading uses Kit TextView and source-to-rendered anchors. Remote images are blocked; local paths resolve against the document. Native input/accessibility still require acceptance because MarkVerse owns the editor model.
+`desktop/writer` owns UTF-16 text-service callbacks, grapheme movement, shaping/wrapping, selection and task/code controls. Remote HTTPS image loading is disabled by default (opt-in in Settings with a bounded local disk cache); local paths resolve against the document. Native input/accessibility still require acceptance because MarkVerse owns the editor model.
 
 Each tab retains Writer state, original disk bytes and an optional guarded disk snapshot. Outline, search and file operations use source offsets. Search reconciles scope against an immutable baseline; cross-boundary changes invalidate scope rather than widening replacement.
 

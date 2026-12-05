@@ -56,10 +56,6 @@ impl Workbench {
                 self.sidebar_resize_hover = false;
                 self.sidebar_resize_anchor = None;
             }
-            // Pre-attach the active document transparently if no context chips exist yet.
-            if self.ai_chat.attachments.is_empty() {
-                self.attach_active_document_to_chat(c);
-            }
             w.focus(&self.ai_chat_input.focus_handle(c), c);
         } else {
             self.ai_drawer_resizing = false;

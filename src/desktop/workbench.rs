@@ -11,7 +11,34 @@ use gpui_kit::{
     component::input::{InputEvent, InputState, TextareaState},
     *,
 };
-use std::{ops::Range, path::PathBuf, sync::Arc};
+use std::{
+    ops::Range,
+    path::PathBuf,
+    sync::{Arc, Mutex, OnceLock},
+};
+
+/// Process-wide preferences store shared across all open windows so saving
+/// settings from a second window never conflicts with the first window's snapshot.
+fn shared_preferences_store() -> &'static Arc<Mutex<Option<preferences::Store>>> {
+    static STORE: OnceLock<Arc<Mutex<Option<preferences::Store>>>> = OnceLock::new();
+    STORE.get_or_init(|| Arc::new(Mutex::new(None)))
+}
+
+/// Best-effort user Documents directory (falls back to home, then current dir)
+/// so Save-As / Export dialogs on Windows never open inside System32 or the install dir.
+fn default_user_dir() -> PathBuf {
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from);
+    if let Some(ref h) = home {
+        let docs = h.join("Documents");
+        if docs.is_dir() {
+            return docs;
+        }
+        return h.clone();
+    }
+    PathBuf::from(".")
+}
 
 pub(super) struct TabState {
     pub id: usize,
@@ -60,6 +87,7 @@ pub(super) enum Panel {
         index: usize,
     },
     CommandPalette,
+    FolderSearch,
     ContextMenu,
     NewFile,
     ImageLightbox {
@@ -132,10 +160,15 @@ pub struct Workbench {
     pub(super) typing_quiet: bool,
     pub(super) last_mouse: Option<Point<Pixels>>,
     pub(super) command_query: Entity<InputState>,
+    pub(super) folder_search_query: Entity<InputState>,
+    pub(super) folder_search_results: Vec<crate::search::FolderMatch>,
+    pub(super) folder_search_loading: bool,
+    folder_search_gen: u64,
     pub(super) new_file_name: Entity<InputState>,
     pub(super) panel: Option<Panel>,
     pub(super) presented_panel: Option<Panel>,
     pub(super) panel_anchor: Point<Pixels>,
+    pub(super) panel_epoch: u64,
     pub(super) panel_highlight: Option<usize>,
     pub(super) command_scroll: ScrollHandle,
     pub(super) panel_focus: FocusHandle,
@@ -206,7 +239,6 @@ pub struct Workbench {
     pub(super) ai_chat_abort: Option<crate::ai::AbortHandle>,
     pub(super) ai_chat_active_turn: Option<u64>,
     _subscriptions: Vec<Subscription>,
-    preferences_store: Option<preferences::Store>,
     preferences_generation: u64,
     pub(super) preferences_writing: bool,
     pub(super) journal: Option<Arc<std::sync::Mutex<crate::session::OrderedJournal>>>,
@@ -246,7 +278,9 @@ impl Workbench {
             let result = job.await;
             let _ = this.update_in(c, |s, w, c| match result {
                 Ok((store, prefs)) => {
-                    s.preferences_store = Some(store);
+                    if let Ok(mut guard) = shared_preferences_store().lock() {
+                        *guard = Some(store);
+                    }
                     if s.preferences_generation == 0 {
                         s.apply_loaded_preferences(prefs, w, c);
                     } else {
@@ -270,9 +304,11 @@ impl Workbench {
         if self.preferences_writing {
             return;
         }
-        let Some(store) = self.preferences_store.take() else {
+        let shared = Arc::clone(shared_preferences_store());
+        let has_store = shared.lock().ok().is_some_and(|g| g.is_some());
+        if !has_store {
             return;
-        };
+        }
         self.preferences_writing = true;
         let generation = self.preferences_generation;
         let mut prefs = self.prefs.clone();
@@ -288,16 +324,27 @@ impl Workbench {
         prefs.paragraph_focus = self.paragraph_focus;
         prefs.typewriter = self.typewriter;
         self.prefs = prefs.clone();
-        let job = c
-            .background_executor()
-            .spawn(async move { store.write(prefs) });
+        let job = c.background_executor().spawn(async move {
+            let mut guard = shared
+                .lock()
+                .map_err(|_| std::io::Error::other("设置存储锁异常"))?;
+            let Some(store) = guard.take() else {
+                return Err(std::io::Error::other("设置尚未加载"));
+            };
+            match store.write(prefs) {
+                Ok(updated) => {
+                    *guard = Some(updated);
+                    Ok(())
+                }
+                Err(error) => Err(error),
+            }
+        });
         c.spawn(async move |this, c| {
             let result = job.await;
             let _ = this.update(c, |s, c| {
                 s.preferences_writing = false;
                 match result {
-                    Ok(store) => {
-                        s.preferences_store = Some(store);
+                    Ok(()) => {
                         if s.preferences_generation != generation {
                             s.persist_preferences(c);
                         }
@@ -310,6 +357,14 @@ impl Workbench {
         .detach();
     }
     pub fn new(preview: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::new_window(preview, true, window, cx)
+    }
+    pub fn new_window(
+        preview: bool,
+        restore_session: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("查找文档内容"));
         let replace = cx.new(|cx| InputState::new(window, cx).placeholder("替换为…"));
         let entry_label = cx.new(|cx| InputState::new(window, cx).placeholder("链接文字"));
@@ -319,6 +374,8 @@ impl Workbench {
             cx.new(|c| InputState::new(window, c).placeholder("搜索最近文件的名称或路径…"));
         let command_query =
             cx.new(|c| InputState::new(window, c).placeholder("搜索命令、文档、大纲或主题…"));
+        let folder_search_query = cx
+            .new(|c| InputState::new(window, c).placeholder("在当前文件夹的所有 Markdown 中搜索…"));
         let new_file_name = cx.new(|c| InputState::new(window, c).placeholder("例如 读书笔记.md"));
         let font_search = cx.new(|c| InputState::new(window, c).placeholder("搜索或输入自定义项…"));
         let media_custom_dir =
@@ -397,6 +454,17 @@ impl Workbench {
                 InputEvent::PressEnter { .. } => s.run_highlighted_command(w, c),
                 _ => {}
             }),
+            cx.subscribe_in(
+                &folder_search_query,
+                window,
+                |s, _, event, w, c| match event {
+                    InputEvent::Change => {
+                        s.run_folder_search(w, c);
+                    }
+                    InputEvent::PressEnter { .. } => s.open_highlighted_folder_match(w, c),
+                    _ => {}
+                },
+            ),
             cx.subscribe_in(&new_file_name, window, |s, _, event, w, c| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     s.create_folder_file(w, c);
@@ -580,10 +648,15 @@ impl Workbench {
             typing_quiet: false,
             last_mouse: None,
             command_query,
+            folder_search_query,
+            folder_search_results: Vec::new(),
+            folder_search_loading: false,
+            folder_search_gen: 0,
             new_file_name,
             panel: None,
             presented_panel: None,
             panel_anchor: point(px(0.), px(56.)),
+            panel_epoch: 0,
             panel_highlight: None,
             command_scroll: ScrollHandle::new(),
             hovered_tab: None,
@@ -655,7 +728,6 @@ impl Workbench {
             ai_chat_abort: None,
             ai_chat_active_turn: None,
             _subscriptions: subscriptions,
-            preferences_store: None,
             preferences_generation: 0,
             preferences_writing: false,
             journal: None,
@@ -709,7 +781,12 @@ impl Workbench {
         if !preview {
             s.load_preferences(window, cx);
             s.load_s3_secret(window, cx);
-            s.load_session(window, cx);
+            if restore_session {
+                s.load_session(window, cx);
+            } else {
+                s.session_loading = false;
+            }
+            s.start_external_file_watcher(window, cx);
         }
         s
     }
@@ -1163,7 +1240,6 @@ impl Workbench {
                         .to_string_lossy()
                         .into_owned();
                     let source = file.source.to_string();
-                    let parent_dir = file.path.parent().map(PathBuf::from);
                     if s.tabs.len() >= 100 {
                         s.notice = Some("已打开 100 篇文档，请先关闭部分文档".into());
                         c.notify();
@@ -1184,11 +1260,6 @@ impl Workbench {
                     if preview {
                         s.writer()
                             .update(c, |writer, c| writer.mode(false, true, w, c));
-                    }
-                    if s.folder.is_none()
-                        && let Some(dir) = parent_dir
-                    {
-                        s.load_folder_quiet(dir, w, c);
                     }
                 }
                 Err(error) => s.show_panel(Panel::Error(format!("无法打开文档：{error}")), w, c),
@@ -1292,11 +1363,7 @@ impl Workbench {
                 .and_then(|f| f.path.parent())
                 .map(PathBuf::from)
                 .or_else(|| self.folder.clone())
-                .unwrap_or_else(|| {
-                    std::env::var_os("HOME")
-                        .map(PathBuf::from)
-                        .unwrap_or_else(|| PathBuf::from("."))
-                });
+                .unwrap_or_else(default_user_dir);
             let receiver = c.prompt_for_new_path(&directory, Some(&self.tabs[index].name));
             c.spawn_in(w, async move |this, c| match receiver.await {
                 Ok(Ok(Some(path))) => {
@@ -1340,6 +1407,7 @@ impl Workbench {
         self.tabs[index].saving = true;
         c.notify();
         let snapshot = self.tabs[index].writer.read(c).editor.snapshot();
+        let snapshot_rev = snapshot.revision;
         let payload: Arc<str> = match self.prefs.line_ending {
             LineEndingPref::Auto => snapshot.source.clone(),
             LineEndingPref::Lf => Arc::from(snapshot.source.replace("\r\n", "\n")),
@@ -1347,12 +1415,15 @@ impl Workbench {
                 Arc::from(snapshot.source.replace("\r\n", "\n").replace('\n', "\r\n"))
             }
         };
+        let normalized_line_endings = payload.as_ref() != snapshot.source.as_ref();
         let file = self.tabs[index].file.clone();
         let worker = c.background_executor().spawn(async move {
             if let Some(path) = path {
                 storage::create(&path, payload)
+            } else if let Some(existing) = file {
+                storage::save(&existing, payload)
             } else {
-                storage::save(&file.expect("existing file"), payload)
+                Err(std::io::Error::other("文档尚未指定保存路径，请使用另存为"))
             }
         });
         c.spawn_in(w, async move |this, c| {
@@ -1364,6 +1435,23 @@ impl Workbench {
                 s.tabs[index].saving = false;
                 match result {
                     Ok(file) => {
+                        if normalized_line_endings {
+                            s.tabs[index].writer.update(c, |writer, _| {
+                                if writer.editor.document.revision() == snapshot_rev {
+                                    let (start, old_end, new_end) = crate::document::changed_span(
+                                        writer.editor.document.source(),
+                                        &file.source,
+                                    );
+                                    writer.editor.cancel_composition();
+                                    let _ = writer
+                                        .editor
+                                        .document
+                                        .replace(start..old_end, &file.source[start..new_end]);
+                                    writer.editor.reproject();
+                                    writer.sync_line_endings_from_source();
+                                }
+                            });
+                        }
                         s.tabs[index].saved = file.source.clone();
                         s.tabs[index].name = file.path.file_name().unwrap_or_default()
                             .to_string_lossy().into_owned();
@@ -1404,6 +1492,11 @@ impl Workbench {
         self.find_matches(c);
         self.reveal_match(w, c);
         w.focus(&self.search.focus_handle(c), c);
+        c.notify();
+    }
+    pub(super) fn open_replace(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        self.open_search(w, c);
+        self.replace_open = true;
         c.notify();
     }
     fn find_matches(&mut self, c: &mut Context<Self>) {
@@ -1468,7 +1561,7 @@ impl Workbench {
             let _ = writer.editor.document.replace(range, &replacement);
             writer.editor.reproject();
             if writer.is_prose_mode() {
-                writer.sync_from_source();
+                writer.replace_prose_from_source();
             }
             writer.select_source(writer.editor.document.selection().range(), w, c);
         });
@@ -2040,6 +2133,7 @@ impl Workbench {
             });
         }
         c.notify();
+        self.persist_preferences(c);
     }
     pub(super) fn toggle_typewriter(&mut self, w: &mut Window, c: &mut Context<Self>) {
         self.typewriter = !self.typewriter;
@@ -2050,6 +2144,7 @@ impl Workbench {
             });
         }
         c.notify();
+        self.persist_preferences(c);
     }
     pub(super) fn open_command_palette(&mut self, w: &mut Window, c: &mut Context<Self>) {
         self.cancel_input(w, c);
@@ -2158,11 +2253,7 @@ impl Workbench {
             .and_then(|p| p.parent())
             .map(PathBuf::from)
             .or_else(|| self.folder.clone())
-            .unwrap_or_else(|| {
-                std::env::var_os("HOME")
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| PathBuf::from("."))
-            });
+            .unwrap_or_else(default_user_dir);
         self.dismiss(w, c);
         let receiver = c.prompt_for_new_path(&directory, Some(&default_name));
         c.spawn_in(w, async move |this, c| {
@@ -2187,12 +2278,184 @@ impl Workbench {
         })
         .detach();
     }
+    fn start_external_file_watcher(&self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(2500))
+                    .await;
+                let targets: Vec<(usize, PathBuf, Arc<str>, u64, bool)> =
+                    match this.read_with(cx, |s, c| {
+                        s.tabs
+                            .iter()
+                            .filter_map(|t| {
+                                if t.saving {
+                                    return None;
+                                }
+                                let file = t.file.as_ref()?;
+                                let rev = t.writer.read(c).editor.document.revision();
+                                Some((
+                                    t.id,
+                                    file.path.clone(),
+                                    file.source.clone(),
+                                    rev,
+                                    t.dirty(c),
+                                ))
+                            })
+                            .collect()
+                    }) {
+                        Ok(v) => v,
+                        Err(_) => break,
+                    };
+                if targets.is_empty() {
+                    continue;
+                }
+                let changed = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let mut updates = Vec::new();
+                        for (id, path, last_disk, rev, was_dirty) in targets {
+                            if let Ok(fresh) = storage::open(&path)
+                                && fresh.source != last_disk
+                            {
+                                updates.push((id, fresh, rev, was_dirty));
+                            }
+                        }
+                        updates
+                    })
+                    .await;
+                if changed.is_empty() {
+                    continue;
+                }
+                let ok = this.update_in(cx, |s, w, c| {
+                    for (id, fresh, rev, _was_dirty) in changed {
+                        let Some(idx) = s.tabs.iter().position(|t| t.id == id) else {
+                            continue;
+                        };
+                        if s.tabs[idx].saving {
+                            continue;
+                        }
+                        let cur_rev = s.tabs[idx].writer.read(c).editor.document.revision();
+                        if !s.tabs[idx].dirty(c) && cur_rev == rev {
+                            let name = s.tabs[idx].name.clone();
+                            s.tabs[idx].writer.update(c, |writer, c| {
+                                writer.cancel_composition(w, c);
+                                let (start, old_end, new_end) = crate::document::changed_span(
+                                    writer.editor.document.source(),
+                                    &fresh.source,
+                                );
+                                let _ = writer
+                                    .editor
+                                    .document
+                                    .replace(start..old_end, &fresh.source[start..new_end]);
+                                writer.editor.reproject();
+                                writer.replace_prose_from_source();
+                                writer.changed(w, c);
+                            });
+                            s.tabs[idx].saved = fresh.source.clone();
+                            s.tabs[idx].file = Some(fresh);
+                            s.tabs[idx].conflict = false;
+                            s.notice = Some(format!("已自动同步外部修改：{name}"));
+                        } else if !s.tabs[idx].conflict {
+                            let name = s.tabs[idx].name.clone();
+                            s.tabs[idx].conflict = true;
+                            s.notice = Some(format!(
+                                "「{name}」已在外部修改，右键标签可重新载入或另存为"
+                            ));
+                        }
+                    }
+                    c.notify();
+                });
+                if ok.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+    pub(super) fn open_folder_search(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        self.cancel_input(w, c);
+        self.panel_highlight = Some(0);
+        self.command_scroll.set_offset(point(px(0.), px(0.)));
+        self.panel = Some(Panel::FolderSearch);
+        w.focus(&self.folder_search_query.focus_handle(c), c);
+        self.run_folder_search(w, c);
+        c.notify();
+    }
+    pub(super) fn run_folder_search(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        let query = self.folder_search_query.read(c).value().trim().to_string();
+        self.folder_search_gen = self.folder_search_gen.wrapping_add(1);
+        let search_gen = self.folder_search_gen;
+        self.panel_highlight = Some(0);
+        self.command_scroll.set_offset(point(px(0.), px(0.)));
+        if query.is_empty() {
+            self.folder_search_results.clear();
+            self.folder_search_loading = false;
+            c.notify();
+            return;
+        }
+        let files: Vec<PathBuf> = self
+            .files
+            .iter()
+            .filter(|e| !e.directory)
+            .map(|e| e.path.clone())
+            .collect();
+        if files.is_empty() {
+            self.folder_search_results.clear();
+            self.folder_search_loading = false;
+            c.notify();
+            return;
+        }
+        self.folder_search_loading = true;
+        c.notify();
+        let worker = c
+            .background_executor()
+            .spawn(async move { crate::search::search_folder(&files, &query, 200) });
+        c.spawn_in(w, async move |this, c| {
+            let results = worker.await;
+            let _ = this.update(c, |s, c| {
+                if s.folder_search_gen != search_gen {
+                    return;
+                }
+                s.folder_search_results = results;
+                s.folder_search_loading = false;
+                s.panel_highlight = (!s.folder_search_results.is_empty()).then_some(0);
+                c.notify();
+            });
+        })
+        .detach();
+    }
+    pub(super) fn open_highlighted_folder_match(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        let idx = self.panel_highlight.unwrap_or(0);
+        if let Some(hit) = self.folder_search_results.get(idx).cloned() {
+            self.open_folder_match(hit, w, c);
+        }
+    }
+    pub(super) fn open_folder_match(
+        &mut self,
+        hit: crate::search::FolderMatch,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        let query = self.folder_search_query.read(c).value().trim().to_string();
+        self.panel = None;
+        self.open_path(hit.path, w, c);
+        if !query.is_empty() {
+            self.search
+                .update(c, |input, c| input.set_value(&query, w, c));
+        }
+        c.notify();
+    }
     pub(super) fn command_items(&self, cx: &App) -> Vec<CommandItem> {
         let query = self.command_query.read(cx).value().trim().to_lowercase();
         let mut items = Vec::new();
+        let mut seen_paths = std::collections::HashSet::new();
 
         // 1. Open tabs
         for (idx, tab) in self.tabs.iter().enumerate() {
+            if let Some(path) = &tab.path {
+                seen_paths.insert(super::recent_path_key(&path.to_string_lossy()));
+            }
             items.push(CommandItem {
                 icon: "file",
                 category: "文档",
@@ -2205,6 +2468,57 @@ impl Workbench {
                 .into(),
                 is_shortcut: false,
                 action: CommandAction::ActivateTab(idx),
+            });
+        }
+
+        // 1b. Folder files (Quick Open)
+        for entry in &self.files {
+            if entry.directory {
+                continue;
+            }
+            let key = super::recent_path_key(&entry.path.to_string_lossy());
+            if !seen_paths.insert(key) {
+                continue;
+            }
+            let rel_parent = self
+                .folder
+                .as_ref()
+                .and_then(|root| entry.path.strip_prefix(root).ok())
+                .and_then(|rel| rel.parent())
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            items.push(CommandItem {
+                icon: "file",
+                category: "文件",
+                title: entry.name.clone(),
+                hint: rel_parent,
+                is_shortcut: false,
+                action: CommandAction::OpenFile(entry.path.clone()),
+            });
+        }
+
+        // 1c. Recent files (deduplicated)
+        for recent in &self.recent {
+            let key = super::recent_path_key(recent);
+            if !seen_paths.insert(key) {
+                continue;
+            }
+            let path = PathBuf::from(recent);
+            let title = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            if title.is_empty() {
+                continue;
+            }
+            items.push(CommandItem {
+                icon: "file",
+                category: "最近",
+                title,
+                hint: recent.clone(),
+                is_shortcut: false,
+                action: CommandAction::OpenFile(path),
             });
         }
 
@@ -2285,6 +2599,12 @@ impl Workbench {
                 "打开文件夹…",
                 if mac { "⇧⌘O" } else { "Ctrl+Shift+O" },
                 CommandAction::OpenFolder,
+            ),
+            (
+                "search",
+                "在文件夹中全局搜索…",
+                if mac { "⇧⌘F" } else { "Ctrl+Shift+F" },
+                CommandAction::OpenFolderSearch,
             ),
             (
                 "focus",
@@ -2419,12 +2739,17 @@ impl Workbench {
         if query.is_empty() {
             items
         } else {
+            let tokens: Vec<&str> = query.split_whitespace().collect();
             items
                 .into_iter()
                 .filter(|item| {
-                    item.title.to_lowercase().contains(&query)
-                        || item.category.to_lowercase().contains(&query)
-                        || item.hint.to_lowercase().contains(&query)
+                    let hay = format!(
+                        "{} {} {}",
+                        item.title.to_lowercase(),
+                        item.category.to_lowercase(),
+                        item.hint.to_lowercase()
+                    );
+                    tokens.iter().all(|tok| hay.contains(tok))
                 })
                 .collect()
         }
@@ -2448,6 +2773,8 @@ impl Workbench {
         self.panel = None;
         match action {
             CommandAction::ActivateTab(idx) => self.activate(idx, w, c),
+            CommandAction::OpenFile(path) => self.open_path(path, w, c),
+            CommandAction::OpenFolderSearch => self.open_folder_search(w, c),
             CommandAction::JumpHeading(offset) => {
                 self.writer()
                     .update(c, |writer, c| writer.jump_to_heading(offset, w, c));
@@ -2514,6 +2841,8 @@ pub(super) struct CommandItem {
 #[derive(Clone)]
 pub(super) enum CommandAction {
     ActivateTab(usize),
+    OpenFile(PathBuf),
+    OpenFolderSearch,
     JumpHeading(usize),
     TogglePreview,
     NewDoc,

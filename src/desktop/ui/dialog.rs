@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 type Callback = Rc<dyn Fn(&mut Window, &mut App)>;
 type KeyHandler = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>;
+type MouseHandler = Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>;
 
 /// Clamps an anchored popover origin inside the window bounds with safe margins.
 pub(crate) fn clamp_popover_origin(
@@ -294,6 +295,7 @@ impl RenderOnce for UiDialog {
             .relative()
             .top(px(shift))
             .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, c| c.stop_propagation())
             .on_scroll(|_, _, c| c.stop_propagation())
             .child(header)
             .child(body)
@@ -332,10 +334,17 @@ impl RenderOnce for UiDialog {
                 ..black()
             })
             .when(self.interactive, |d| {
+                let backdrop_right = backdrop_cb.clone();
                 d.on_mouse_down(MouseButton::Left, move |_, w, c| {
                     c.stop_propagation();
                     if dismiss_backdrop {
                         backdrop_cb(w, c);
+                    }
+                })
+                .on_mouse_down(MouseButton::Right, move |_, w, c| {
+                    c.stop_propagation();
+                    if dismiss_backdrop {
+                        backdrop_right(w, c);
                     }
                 })
             })
@@ -370,6 +379,7 @@ pub(crate) struct UiPopover {
     focus: FocusHandle,
     on_dismiss: Callback,
     on_key_down: Option<KeyHandler>,
+    on_right_click_outside: Option<MouseHandler>,
     children: Vec<AnyElement>,
 }
 
@@ -398,6 +408,7 @@ impl UiPopover {
             focus,
             on_dismiss: Rc::new(on_dismiss),
             on_key_down: None,
+            on_right_click_outside: None,
             children: Vec::new(),
         }
     }
@@ -417,6 +428,14 @@ impl UiPopover {
         handler: impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_key_down = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn on_right_click_outside(
+        mut self,
+        handler: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_right_click_outside = Some(Rc::new(handler));
         self
     }
 
@@ -483,6 +502,7 @@ impl RenderOnce for UiPopover {
             .shadow_lg()
             .opacity(self.progress)
             .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, c| c.stop_propagation())
             .on_scroll(|_, _, c| c.stop_propagation())
             .children(header)
             .children(self.children)
@@ -497,6 +517,8 @@ impl RenderOnce for UiPopover {
             });
 
         let dismiss_cb = self.on_dismiss.clone();
+        let dismiss_right = self.on_dismiss.clone();
+        let right_click_outside = self.on_right_click_outside.clone();
         let key_cb = self.on_key_down;
         let overlay = div()
             .id("modal")
@@ -515,6 +537,14 @@ impl RenderOnce for UiPopover {
                 d.on_mouse_down(MouseButton::Left, move |_, w, c| {
                     c.stop_propagation();
                     dismiss_cb(w, c);
+                })
+                .on_mouse_down(MouseButton::Right, move |ev, w, c| {
+                    c.stop_propagation();
+                    if let Some(ref handler) = right_click_outside {
+                        handler(ev, w, c);
+                    } else {
+                        dismiss_right(w, c);
+                    }
                 })
             })
             .child(card);

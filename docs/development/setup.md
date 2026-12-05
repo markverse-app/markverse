@@ -1,6 +1,6 @@
 # Build and package
 
-Install rustup, Git and native build tools. `rust-toolchain.toml` pins Rust 1.99.1 with rustfmt/Clippy; Cargo.lock pins dependencies.
+Install rustup, Git and native build tools. `rust-toolchain.toml` pins Rust 1.100.1 with rustfmt/Clippy; Cargo.lock pins dependencies.
 
 - macOS: Command Line Tools or licensed Xcode; Metal-capable Mac. The bundle declares macOS 13 minimum; verify actual deployment requirements before distribution.
 - Windows: Visual Studio C++ Build Tools, Windows SDK, MSVC Rust toolchain and supported GPU.

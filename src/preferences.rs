@@ -270,7 +270,7 @@ impl Default for MediaPreferences {
             local_layout: LocalImageLayout::AdjacentAssets,
             local_custom_dir: String::new(),
             naming: ImageNamingRule::DateHash,
-            load_remote_images: true,
+            load_remote_images: false,
             s3: S3Config::default(),
         }
     }
@@ -342,7 +342,7 @@ pub struct AiPreferences {
 impl Default for AiPreferences {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
             preset: AiProviderPresetId::DeepSeek,
             base_url: String::new(),
             model: String::new(),
@@ -474,7 +474,7 @@ fn normalize_legacy_theme(raw: &str) -> Option<(&'static str, bool)> {
 
 impl Preferences {
     pub fn parse(text: &str) -> io::Result<Self> {
-        if text.len() > 8192 {
+        if text.len() > 65_536 {
             return Err(io::Error::other("外观配置过大，保留原文件"));
         }
         let mut lines = text.lines();
@@ -724,7 +724,9 @@ impl Preferences {
                     result.ai.system_prompt = decode_multiline_setting(value)
                         .ok_or_else(|| io::Error::other("AI 风格提示词无效"))?;
                 }
-                _ => return Err(io::Error::other("未知外观配置，保留原文件")),
+                _ => {
+                    log::warn!("ignoring unknown preference key: {key}");
+                }
             }
         }
         if !explicit_appearance && !result.system && legacy_dark_theme {
@@ -853,7 +855,7 @@ fn sanitize_font_name(value: &str) -> String {
 }
 
 fn valid_setting_str(value: &str) -> bool {
-    value.len() <= 512 && !value.chars().any(|c| c.is_control())
+    value.chars().count() <= 512 && value.len() <= 2048 && !value.chars().any(|c| c.is_control())
 }
 
 fn sanitize_setting_str(value: &str) -> String {
@@ -887,7 +889,7 @@ fn encode_multiline_setting(value: &str) -> String {
 
 /// Decode a multi-line text setting previously written by [`encode_multiline_setting`].
 fn decode_multiline_setting(value: &str) -> Option<String> {
-    if value.len() > 8192 || value.chars().any(|c| c.is_control()) {
+    if value.len() > 16_384 || value.chars().any(|c| c.is_control()) {
         return None;
     }
     let mut out = String::with_capacity(value.len());
@@ -1131,5 +1133,21 @@ mod tests {
         // Out-of-range sidebar width must be rejected
         assert!(Preferences::parse("markverse-appearance-v2\nsidebar_width=120\n").is_err());
         assert!(Preferences::parse("markverse-appearance-v2\nsidebar_width=800\n").is_err());
+    }
+
+    #[test]
+    fn privacy_defaults_and_large_prompt_round_trip() {
+        let defaults = Preferences::default();
+        assert!(!defaults.media.load_remote_images);
+        assert!(!defaults.ai.enabled);
+
+        let mut prefs = Preferences::default();
+        prefs.ai.system_prompt = "字".repeat(2048);
+        let encoded = prefs.encode();
+        let parsed = Preferences::parse(&encoded).unwrap();
+        assert_eq!(parsed.ai.system_prompt, prefs.ai.system_prompt);
+
+        let with_future = format!("{encoded}future_flag=true\n");
+        assert_eq!(Preferences::parse(&with_future).unwrap(), prefs);
     }
 }

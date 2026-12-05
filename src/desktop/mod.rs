@@ -33,6 +33,8 @@ actions!(
         NextDocument,
         PreviousDocument,
         Search,
+        OpenReplace,
+        FolderSearch,
         Appearance,
         ToggleSidebar,
         ToggleAiDrawer,
@@ -144,7 +146,12 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-j", ToggleAiDrawer, Some("MarkVerse")),
         KeyBinding::new("cmd-l", ToggleAiDrawer, Some("MarkVerse")),
         KeyBinding::new("ctrl-l", ToggleAiDrawer, Some("MarkVerse")),
+        KeyBinding::new("ctrl-h", OpenReplace, Some("MarkVerse")),
+        KeyBinding::new("cmd-alt-f", OpenReplace, Some("MarkVerse")),
+        KeyBinding::new("ctrl-shift-f", FolderSearch, Some("MarkVerse")),
+        KeyBinding::new("cmd-shift-f", FolderSearch, Some("MarkVerse")),
         KeyBinding::new("cmd-q", Quit, Some("MarkVerse")),
+        KeyBinding::new("ctrl-q", Quit, Some("MarkVerse")),
         KeyBinding::new("escape", Dismiss, Some("MarkVerseModal")),
         KeyBinding::new("ctrl-tab", NextDocument, Some("MarkVerse")),
         KeyBinding::new("ctrl-shift-tab", PreviousDocument, Some("MarkVerse")),
@@ -303,7 +310,7 @@ pub fn run() {
                 opts.app_id = Some("dev.markverse.writing-preview".into());
             }
             let _ = gpui_kit::open_window(opts, cx, |window, cx| {
-                cx.new(|cx| Workbench::new(preview, window, cx))
+                cx.new(|cx| Workbench::new_window(preview, false, window, cx))
             });
             cx.activate(true);
         });

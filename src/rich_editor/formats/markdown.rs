@@ -72,6 +72,10 @@ pub struct MarkdownNames {
     pub task_item: String,
     /// A task item's checked attribute (`checked`).
     pub task_checked: String,
+    /// Highlights (`highlight`), written `==text==`.
+    pub highlight: String,
+    /// Markdown kept as source (`raw`), written verbatim.
+    pub raw: String,
 }
 
 impl Default for MarkdownNames {
@@ -98,6 +102,8 @@ impl Default for MarkdownNames {
             task_list: "taskList".into(),
             task_item: "taskItem".into(),
             task_checked: "checked".into(),
+            highlight: "highlight".into(),
+            raw: "raw".into(),
         }
     }
 }
@@ -120,8 +126,15 @@ impl MarkdownNames {
         ]
     }
 
-    fn mark_names(&self) -> [&str; 4] {
-        [&self.strong, &self.emphasis, &self.code, &self.link]
+    fn mark_names(&self) -> [&str; 6] {
+        [
+            &self.strong,
+            &self.emphasis,
+            &self.code,
+            &self.link,
+            &self.highlight,
+            &self.raw,
+        ]
     }
 }
 
@@ -173,7 +186,64 @@ impl MarkdownFormat {
     /// without a trailing newline: what a copied slice puts on the
     /// clipboard.
     pub fn serialize_fragment(&self, fragment: &Fragment) -> String {
-        Writer { names: &self.names }.fragment(fragment)
+        self.writer(false).fragment(fragment)
+    }
+
+    /// Writes one block as Markdown, without a trailing newline. `minimal`
+    /// escapes only what would otherwise read as syntax where it stands;
+    /// the result must be checked by reading it back (see
+    /// [`Self::parse_blocks`]), while the default escaping always reads
+    /// back as the same text.
+    pub fn serialize_block(&self, node: &Node, minimal: bool) -> String {
+        self.writer(minimal).block(node)
+    }
+
+    fn writer(&self, minimal: bool) -> Writer<'_> {
+        Writer {
+            names: &self.names,
+            minimal,
+        }
+    }
+
+    /// Reads Markdown as [`DocFormat::parse`] does, with the source range
+    /// of each top-level construct and how many of the document's blocks it
+    /// became (none for an empty document's placeholder paragraph).
+    pub fn parse_blocks(
+        &self,
+        schema: &Schema,
+        input: &str,
+    ) -> Result<(Node, Vec<BlockSpan>), FormatError> {
+        let root = markdown::to_mdast(input, &parse_options())
+            .map(Mdast)
+            .map_err(|e| FormatError::Markdown(e.to_string()))?;
+        let children = root.children().map(Vec::as_slice).unwrap_or(&[]);
+        let reader = Reader {
+            schema,
+            names: &self.names,
+            depth: Cell::new(1),
+            source: input,
+            definitions: collect_definitions(children),
+        };
+        let mut blocks = Vec::new();
+        let mut spans = Vec::new();
+        for node in children {
+            let before = blocks.len();
+            reader.block(node, &mut blocks)?;
+            if let Some(position) = node.position() {
+                spans.push(BlockSpan {
+                    nodes: blocks.len() - before,
+                    range: position.start.offset..position.end.offset,
+                });
+            }
+        }
+        if blocks.is_empty() {
+            blocks.push(reader.node(&self.names.paragraph, Attrs::new(), Vec::new())?);
+        }
+        let top = schema.top_node_type();
+        let doc = reader.node(top.name(), Attrs::new(), blocks)?;
+        doc.check()
+            .map_err(|e| FormatError::Schema(e.to_string()))?;
+        Ok((doc, spans))
     }
 
     /// Reads Markdown into the blocks of a document of `schema`.
@@ -186,27 +256,11 @@ impl DocFormat for MarkdownFormat {
     type Error = FormatError;
 
     fn parse(&self, schema: &Schema, input: &str) -> Result<Node, FormatError> {
-        let root = markdown::to_mdast(input, &markdown::ParseOptions::gfm())
-            .map(Mdast)
-            .map_err(|e| FormatError::Markdown(e.to_string()))?;
-        let reader = Reader {
-            schema,
-            names: &self.names,
-            depth: Cell::new(0),
-        };
-        let mut blocks = reader.blocks(root.children().map(Vec::as_slice).unwrap_or(&[]))?;
-        if blocks.is_empty() {
-            blocks.push(reader.node(&self.names.paragraph, Attrs::new(), Vec::new())?);
-        }
-        let top = schema.top_node_type();
-        let doc = reader.node(top.name(), Attrs::new(), blocks)?;
-        doc.check()
-            .map_err(|e| FormatError::Schema(e.to_string()))?;
-        Ok(doc)
+        self.parse_blocks(schema, input).map(|(doc, _)| doc)
     }
 
     fn serialize(&self, doc: &Node) -> Result<String, FormatError> {
-        let writer = Writer { names: &self.names };
+        let writer = self.writer(false);
         let mut out = writer.blocks(doc);
         if !out.is_empty() {
             out.push('\n');
@@ -224,6 +278,49 @@ impl DocFormat for MarkdownFormat {
     }
 }
 
+/// One top-level construct of a Markdown source: its byte range and how
+/// many blocks of the document it was read as.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockSpan {
+    /// The document blocks it became, in order after the previous span's.
+    pub nodes: usize,
+    /// Its bytes in the source read.
+    pub range: std::ops::Range<usize>,
+}
+
+/// CommonMark with GFM, front matter and math: what the source view also
+/// recognizes, so neither view reads the other's syntax as text.
+fn parse_options() -> markdown::ParseOptions {
+    markdown::ParseOptions {
+        constructs: markdown::Constructs {
+            frontmatter: true,
+            math_flow: true,
+            math_text: true,
+            ..markdown::Constructs::gfm()
+        },
+        ..markdown::ParseOptions::gfm()
+    }
+}
+
+/// Link definitions by identifier: their URL and title. Walked without
+/// recursion, as deeply nested input must not run the stack out.
+fn collect_definitions(
+    nodes: &[mdast::Node],
+) -> std::collections::HashMap<String, (String, Option<String>)> {
+    let mut found = std::collections::HashMap::new();
+    let mut stack: Vec<&mdast::Node> = nodes.iter().rev().collect();
+    while let Some(node) = stack.pop() {
+        if let mdast::Node::Definition(d) = node {
+            found
+                .entry(d.identifier.clone())
+                .or_insert_with(|| (d.url.clone(), d.title.clone()));
+        } else if let Some(children) = node.children() {
+            stack.extend(children.iter().rev());
+        }
+    }
+    found
+}
+
 /// Reads mdast into the schema's nodes.
 struct Reader<'a> {
     schema: &'a Schema,
@@ -231,6 +328,10 @@ struct Reader<'a> {
     /// How many `blocks` / `inlines` are being read around the current
     /// node ([`MAX_DEPTH`]).
     depth: Cell<usize>,
+    /// The source read, for constructs kept as their text.
+    source: &'a str,
+    /// Link definitions, for reference links' URLs.
+    definitions: std::collections::HashMap<String, (String, Option<String>)>,
 }
 
 /// How deep blocks and inline content are read: deeper content is its text.
@@ -239,7 +340,7 @@ struct Reader<'a> {
 /// way).
 const MAX_DEPTH: usize = 64;
 
-impl Reader<'_> {
+impl<'a> Reader<'a> {
     fn has_node(&self, name: &str) -> bool {
         self.schema.node_type(name).is_some()
     }
@@ -264,6 +365,61 @@ impl Reader<'_> {
 
     fn paragraph(&self, inline: Vec<Node>) -> Result<Node, FormatError> {
         self.node(&self.names.paragraph, Attrs::new(), inline)
+    }
+
+    /// The source a node was read from.
+    fn slice(&self, node: &mdast::Node) -> Option<&'a str> {
+        let position = node.position()?;
+        self.source.get(position.start.offset..position.end.offset)
+    }
+
+    /// A block kept as its source: a code block marked `raw` with `kind`,
+    /// or a paragraph of the text where the schema has no code blocks.
+    fn raw_block(&self, kind: &str, language: &str, text: &str) -> Result<Node, FormatError> {
+        let n = self.names;
+        let content = self.text(text, Vec::new());
+        if self.has_node(&n.code_block) {
+            let mut attrs = Attrs::new();
+            attrs.insert(n.code_language.clone(), Value::from(language));
+            attrs.insert(RAW.into(), Value::from(kind));
+            self.node(&n.code_block, attrs, content)
+        } else {
+            self.paragraph(content)
+        }
+    }
+
+    /// Inline source kept verbatim under the `raw` mark.
+    fn raw_inline(&self, kind: &str, text: &str, marks: &[Mark], out: &mut Vec<Node>) {
+        let mut attrs = Attrs::new();
+        attrs.insert("kind".into(), Value::from(kind));
+        let marks = self.with_mark(marks, &self.names.raw, attrs);
+        out.extend(self.text(text, marks));
+    }
+
+    /// Text, with `==highlights==` (not written with escapes) marked.
+    fn text_with_highlights(
+        &self,
+        node: &mdast::Node,
+        value: &str,
+        marks: &[Mark],
+        out: &mut Vec<Node>,
+    ) {
+        let n = self.names;
+        if !value.contains("==")
+            || self.schema.mark_type(&n.highlight).is_none()
+            || self.slice(node) != Some(value)
+        {
+            out.extend(self.text(value, marks.to_vec()));
+            return;
+        }
+        let highlighted = self.with_mark(marks, &n.highlight, Attrs::new());
+        let mut rest = value;
+        while let Some((before, inner, after)) = split_highlight(rest) {
+            out.extend(self.text(before, marks.to_vec()));
+            out.extend(self.text(inner, highlighted.clone()));
+            rest = after;
+        }
+        out.extend(self.text(rest, marks.to_vec()));
     }
 
     fn blocks(&self, nodes: &[mdast::Node]) -> Result<Vec<Node>, FormatError> {
@@ -380,7 +536,9 @@ impl Reader<'_> {
                 out.push(self.table(t)?);
             }
             mdast::Node::Html(h)
-                if is_html_table(&h.value) && table_node_types(self.schema).is_some() =>
+                if !h.value.contains('\n')
+                    && is_html_table(&h.value)
+                    && table_node_types(self.schema).is_some() =>
             {
                 // A table written as HTML: read with the schema's rules.
                 let parsed =
@@ -399,8 +557,34 @@ impl Reader<'_> {
                 out.push(self.paragraph(vec![img])?);
             }
             mdast::Node::Html(h) => {
-                let text = self.text(&h.value, Vec::new());
-                out.push(self.paragraph(text)?);
+                out.push(self.raw_block("html", "html", &h.value)?);
+            }
+            mdast::Node::Yaml(y) => {
+                out.push(self.raw_block("frontmatter", "yaml", &y.value)?);
+            }
+            mdast::Node::Math(m) => {
+                out.push(self.raw_block("math", "latex", &m.value)?);
+            }
+            mdast::Node::Definition(d) => {
+                // Top-level definitions keep their source; nested ones
+                // (whose source has container markers) are rewritten.
+                let text = match self.slice(node) {
+                    Some(source) if self.depth.get() == 1 => source.to_owned(),
+                    _ => {
+                        let label = d.label.as_deref().unwrap_or(&d.identifier);
+                        format!(
+                            "[{label}]: {}",
+                            destination(&d.url, d.title.as_deref().unwrap_or(""))
+                        )
+                    }
+                };
+                out.push(self.raw_block("definition", "markdown", &text)?);
+            }
+            mdast::Node::FootnoteDefinition(_)
+                if self.depth.get() == 1
+                    && let Some(source) = self.slice(node) =>
+            {
+                out.push(self.raw_block("footnote", "markdown", source)?);
             }
             other => match other.children() {
                 // Containers the schema does not know (tables, footnotes)
@@ -505,7 +689,7 @@ impl Reader<'_> {
     fn inline(&self, node: &mdast::Node, marks: &[Mark], out: &mut Vec<Node>) {
         let n = self.names;
         match node {
-            mdast::Node::Text(t) => out.extend(self.text(&t.value, marks.to_vec())),
+            mdast::Node::Text(t) => self.text_with_highlights(node, &t.value, marks, out),
             mdast::Node::Html(h) => {
                 if self.has_node(&n.image)
                     && let Some(attrs) = parse_html_image(&h.value)
@@ -515,8 +699,63 @@ impl Reader<'_> {
                 {
                     out.push(img);
                 } else {
-                    out.extend(self.text(&h.value, marks.to_vec()));
+                    self.raw_inline("html", &h.value, marks, out);
                 }
+            }
+            mdast::Node::InlineMath(m) => {
+                let source = self
+                    .slice(node)
+                    .map_or_else(|| format!("${}$", m.value), str::to_owned);
+                // As the source view reads it: no space inside the dollars and
+                // no digit after them (`$5 and $10` is prices, not math).
+                let next = node
+                    .position()
+                    .and_then(|p| self.source.get(p.end.offset..))
+                    .and_then(|rest| rest.chars().next());
+                let math = !m.value.is_empty()
+                    && !m.value.starts_with(char::is_whitespace)
+                    && !m.value.ends_with(char::is_whitespace)
+                    && !next.is_some_and(|c| c.is_ascii_digit());
+                if math {
+                    self.raw_inline("math", &source, marks, out);
+                } else {
+                    out.extend(self.text(&source, marks.to_vec()));
+                }
+            }
+            mdast::Node::FootnoteReference(f) => {
+                let source = self
+                    .slice(node)
+                    .map_or_else(|| format!("[^{}]", f.identifier), str::to_owned);
+                self.raw_inline("footnote", &source, marks, out);
+            }
+            mdast::Node::ImageReference(i) => {
+                let source = self
+                    .slice(node)
+                    .map_or_else(|| format!("![{}]", i.alt), str::to_owned);
+                self.raw_inline("image", &source, marks, out);
+            }
+            mdast::Node::LinkReference(l) => {
+                let (url, title) = self
+                    .definitions
+                    .get(&l.identifier)
+                    .cloned()
+                    .unwrap_or_default();
+                let kind = match l.reference_kind {
+                    mdast::ReferenceKind::Full => "full",
+                    mdast::ReferenceKind::Collapsed => "collapsed",
+                    mdast::ReferenceKind::Shortcut => "shortcut",
+                };
+                let mut attrs = Attrs::new();
+                attrs.insert("href".into(), Value::from(url.as_str()));
+                attrs.insert("title".into(), title.map_or(Value::Null, Value::from));
+                attrs.insert(
+                    "reference".into(),
+                    Value::from(l.label.as_deref().unwrap_or(&l.identifier)),
+                );
+                attrs.insert("referenceKind".into(), Value::from(kind));
+                attrs.insert("referenceHref".into(), Value::from(url.as_str()));
+                let marks = self.with_mark(marks, &n.link, attrs);
+                out.extend(self.inlines(&l.children, &marks));
             }
             mdast::Node::InlineCode(c) => {
                 let marks = self.with_mark(marks, &n.code, Attrs::new());
@@ -577,9 +816,35 @@ impl Reader<'_> {
     }
 }
 
-// An HTML block holding a table.
 // The paragraph attribute a table column's alignment reads and writes.
 const TEXT_ALIGN: &str = "textAlign";
+
+// The code block attribute naming Markdown kept as its source.
+const RAW: &str = "raw";
+
+/// The first `==highlight==` in `text`: what precedes it, its text and what
+/// follows. Its text has no `=` and neither starts nor ends with white
+/// space, as the `==text==` input rule makes it.
+fn split_highlight(text: &str) -> Option<(&str, &str, &str)> {
+    let mut from = 0;
+    while let Some(open) = text[from..].find("==").map(|i| from + i) {
+        let inner_start = open + 2;
+        let rest = &text[inner_start..];
+        if let Some(close) = rest.find('=') {
+            let inner = &rest[..close];
+            if rest[close..].starts_with("==")
+                && !inner.is_empty()
+                && !inner.starts_with(char::is_whitespace)
+                && !inner.ends_with(char::is_whitespace)
+            {
+                let end = inner_start + close + 2;
+                return Some((&text[..open], inner, &text[end..]));
+            }
+        }
+        from = open + 1;
+    }
+    None
+}
 
 // An HTML block holding a table.
 fn is_html_table(html: &str) -> bool {
@@ -709,6 +974,8 @@ fn is_block(node: &mdast::Node) -> bool {
 /// Writes documents as Markdown.
 struct Writer<'a> {
     names: &'a MarkdownNames,
+    /// Escape only what would read as syntax where it stands.
+    minimal: bool,
 }
 
 impl Writer<'_> {
@@ -746,6 +1013,15 @@ impl Writer<'_> {
             )
         } else if name == n.blockquote {
             prefix_lines(&self.blocks(node), "> ", ">")
+        } else if name == n.code_block
+            && let Some(kind) = node.attrs().get(RAW).and_then(Value::as_str)
+        {
+            let text = node.text_content();
+            match kind {
+                "frontmatter" => format!("---\n{text}\n---"),
+                "math" => format!("$$\n{text}\n$$"),
+                _ => text,
+            }
         } else if name == n.code_block {
             let text = node.text_content();
             let fence = "`".repeat(longest_run(&text, '`').max(2) + 1);
@@ -890,11 +1166,14 @@ impl Writer<'_> {
                 .iter()
                 .filter(|m| {
                     let name = m.ty.name();
-                    name != n.code && (n.mark_names().contains(&name) || name == n.strike)
+                    name != n.code
+                        && name != n.raw
+                        && (n.mark_names().contains(&name) || name == n.strike)
                 })
                 .cloned()
                 .collect();
             let code = child.marks().iter().any(|m| m.ty.name() == n.code);
+            let raw = child.marks().iter().any(|m| m.ty.name() == n.raw);
             // Marks already open stay open: they go first, so `*a **b***`
             // does not close and reopen the emphasis around `b`.
             let keep = open
@@ -914,10 +1193,12 @@ impl Writer<'_> {
                 out.push_str(&ws);
             }
             let content = if let Some(text) = child.text() {
-                if code {
+                if raw {
+                    text.to_owned()
+                } else if code {
                     code_span(text)
                 } else {
-                    escape(text, line_start)
+                    escape(text, line_start, self.minimal)
                 }
             } else if child.ty().name() == n.hard_break {
                 "\\\n".to_string()
@@ -961,7 +1242,7 @@ impl Writer<'_> {
                 } else {
                     format!(
                         "![{}]({})",
-                        escape(&attr("alt"), false),
+                        escape(&attr("alt"), false, self.minimal),
                         destination(&attr("src"), &attr("title"))
                     )
                 }
@@ -1001,6 +1282,8 @@ impl Writer<'_> {
             "*".into()
         } else if name == n.strike {
             "~~".into()
+        } else if name == n.highlight {
+            "==".into()
         } else if name == n.link {
             "[".into()
         } else {
@@ -1017,7 +1300,19 @@ impl Writer<'_> {
                     .unwrap_or("")
                     .to_string()
             };
-            format!("]({})", destination(&attr("href"), &attr("title")))
+            let href = attr("href");
+            // A reference link stays one while its URL is the one its
+            // definition gave; edited, it is written inline.
+            if let Some(label) = mark.attrs.get("reference").and_then(Value::as_str)
+                && mark.attrs.get("referenceHref").and_then(Value::as_str) == Some(href.as_str())
+            {
+                return match mark.attrs.get("referenceKind").and_then(Value::as_str) {
+                    Some("collapsed") => "][]".into(),
+                    Some("shortcut") => "]".into(),
+                    _ => format!("][{label}]"),
+                };
+            }
+            format!("]({})", destination(&href, &attr("title")))
         } else {
             self.open(mark)
         }
@@ -1079,42 +1374,84 @@ fn destination(url: &str, title: &str) -> String {
 /// Escapes text so it reads back as the same text: the characters that
 /// open inline syntax everywhere, and what starts a block at a line's
 /// start (`#`, `>`, list markers, setext underlines).
-fn escape(text: &str, mut line_start: bool) -> String {
+///
+/// `minimal` escapes only what would read as syntax where it stands (an
+/// underscore inside a word, `a < b`, `~/path`, a lone `[x]` stay bare).
+/// That reading depends on the rest of the document (a definition makes
+/// `[x]` a link), so minimal output must be checked by reading it back.
+fn escape(text: &str, mut line_start: bool, minimal: bool) -> String {
     let mut out = String::with_capacity(text.len());
     let chars: Vec<char> = text.chars().collect();
+    let at = |i: usize| chars.get(i).copied();
+    let blank = |c: Option<char>| c.is_none_or(|c| c == ' ' || c == '\t' || c == '\n');
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
+        let mut escaped = false;
         if line_start {
-            match c {
-                '#' | '>' | '-' | '+' | '=' => out.push('\\'),
-                d if d.is_ascii_digit() => {
-                    let end = chars[i..]
-                        .iter()
-                        .position(|c| !c.is_ascii_digit())
-                        .map_or(chars.len(), |p| i + p);
-                    if matches!(chars.get(end), Some('.' | ')')) {
-                        out.extend(&chars[i..end]);
-                        out.push('\\');
-                        out.push(chars[end]);
-                        i = end + 1;
-                        line_start = false;
-                        continue;
-                    }
+            let line_end = chars[i..]
+                .iter()
+                .position(|&c| c == '\n')
+                .map_or(chars.len(), |p| i + p);
+            let line: String = chars[i..line_end].iter().collect();
+            let rule_like = {
+                let t = line.trim_end();
+                !t.is_empty()
+                    && t.chars().all(|ch| ch == c || ch == ' ' || ch == '\t')
+                    && matches!(c, '-' | '=' | '*' | '_')
+            };
+            let starts_block = match c {
+                '>' => true,
+                '#' => {
+                    let run = chars[i..].iter().take_while(|&&c| c == '#').count();
+                    !minimal || (run <= 6 && blank(at(i + run)))
                 }
-                _ => {}
+                '-' | '+' => !minimal || blank(at(i + 1)) || rule_like,
+                '=' => !minimal || rule_like,
+                _ => false,
+            };
+            if starts_block {
+                out.push('\\');
+                escaped = true;
+            } else if c.is_ascii_digit() {
+                let end = chars[i..]
+                    .iter()
+                    .position(|c| !c.is_ascii_digit())
+                    .map_or(chars.len(), |p| i + p);
+                if matches!(at(end), Some('.' | ')')) && (!minimal || blank(at(end + 1))) {
+                    out.extend(&chars[i..end]);
+                    out.push('\\');
+                    out.push(chars[end]);
+                    i = end + 1;
+                    line_start = false;
+                    continue;
+                }
             }
         }
-        match c {
-            '\\' | '*' | '_' | '`' | '[' | ']' | '<' | '~' | '|' => out.push('\\'),
-            '&' if chars
-                .get(i + 1)
-                .is_some_and(|c| c.is_ascii_alphanumeric() || *c == '#') =>
-            {
-                out.push('\\')
+        let alnum = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+        let needs = if minimal {
+            match c {
+                '\\' => at(i + 1).is_none_or(|n| n.is_ascii_punctuation()),
+                '*' | '`' => true,
+                '_' => !(i > 0 && alnum(at(i - 1)) && alnum(at(i + 1))),
+                '[' => at(i + 1) == Some('^'),
+                ']' => matches!(at(i + 1), Some('(' | '[' | ':')),
+                '<' => at(i + 1).is_some_and(|n| n.is_ascii_alphabetic() || "/!?".contains(n)),
+                '~' => !blank(at(i + 1)) && at(i + 1) != Some('/'),
+                '&' => at(i + 1).is_some_and(|n| n.is_ascii_alphanumeric() || n == '#'),
+                _ => false,
             }
-            '!' if chars.get(i + 1) == Some(&'[') => out.push('\\'),
-            _ => {}
+        } else {
+            match c {
+                '\\' | '*' | '_' | '`' | '[' | ']' | '<' | '~' | '|' | '$' => true,
+                '&' => at(i + 1).is_some_and(|n| n.is_ascii_alphanumeric() || n == '#'),
+                '!' => at(i + 1) == Some('['),
+                '=' => at(i + 1) == Some('='),
+                _ => false,
+            }
+        };
+        if needs && !escaped {
+            out.push('\\');
         }
         out.push(c);
         line_start = c == '\n';

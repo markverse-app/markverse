@@ -65,6 +65,14 @@ impl UiMenu {
         self
     }
 
+    pub fn on_right_click_outside(
+        mut self,
+        handler: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.popover = self.popover.on_right_click_outside(handler);
+        self
+    }
+
     pub fn child(mut self, el: impl IntoElement) -> Self {
         self.popover = self.popover.child(el);
         self

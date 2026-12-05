@@ -962,6 +962,12 @@ pub fn link() -> Extension {
     Extension::mark("link", |_| marks::link().1)
 }
 
+/// `raw`: Markdown source kept verbatim (inline math, footnote and image
+/// references, inline HTML). Read and written by the Markdown format only.
+pub fn raw() -> Extension {
+    Extension::mark("raw", |_| marks::raw().1)
+}
+
 /// `textAlign` with Tiptap's options (`types`: `heading`, `paragraph`;
 /// `alignments`; `defaultAlignment`): the `textAlign` attribute of those
 /// types, `Mod-Shift-l` / `e` / `r` / `j`; `setTextAlign(alignment)`,
@@ -1229,6 +1235,7 @@ pub fn starter_kit_extensions() -> Vec<(&'static str, Extension)> {
         ("highlight", highlight()),
         ("subscript", subscript()),
         ("superscript", superscript()),
+        ("raw", raw()),
         ("textStyle", text_style()),
         ("textAlign", text_align()),
         ("history", history()),
@@ -1323,6 +1330,7 @@ mod tests {
                 "highlight",
                 "subscript",
                 "superscript",
+                "raw",
                 "textStyle"
             ]
         );

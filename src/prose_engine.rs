@@ -8,13 +8,13 @@
 use crate::rich_editor::{
     commands::BoxCommand,
     extensions::{ExtensionManager, kit, redo, undo},
-    formats::{DocFormat, MarkdownFormat, MarkdownNames},
+    formats::{BlockSpan, DocFormat, MarkdownFormat, MarkdownNames},
     model::{Attrs, Fragment, Node, Schema, Slice, utf16_len},
     state::{
         AllSelection, EditorState, EditorStateConfig, KeyEvent, Selection, TextSelection,
         Transaction, TransactionOrigin,
     },
-    tables::{CellSelection, TableRole, cell_around, table_role},
+    tables::{CellSelection, TableRole, cell_around, selected_rect, table_role},
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -29,6 +29,107 @@ pub struct ProseEngine {
     cached_markdown: Option<(u64, String)>,
     preedit: Option<Preedit>,
     last_op_was_delete: bool,
+    /// The source the document was last read from, by top-level block.
+    baseline: Baseline,
+    /// The source used CRLF line endings; written back with them.
+    crlf: bool,
+    /// The last source could not be read: the document is not its content.
+    load_error: Option<String>,
+}
+
+/// The source the document was read from, block by block, so writing the
+/// document back keeps the exact bytes of every block left untouched.
+#[derive(Default)]
+struct Baseline {
+    source: String,
+    entries: Vec<BaselineEntry>,
+    by_key: std::collections::HashMap<String, Vec<usize>>,
+    trailing: std::ops::Range<usize>,
+}
+
+struct BaselineEntry {
+    node: Option<Node>,
+    range: std::ops::Range<usize>,
+    gap: std::ops::Range<usize>,
+}
+
+impl Baseline {
+    fn new(markdown: &MarkdownFormat, doc: &Node, spans: &[BlockSpan], source: String) -> Self {
+        let mut entries = Vec::with_capacity(spans.len());
+        let mut by_key: std::collections::HashMap<String, Vec<usize>> = Default::default();
+        let mut index = 0;
+        let mut prev_end = 0;
+        for span in spans {
+            let start = span.range.start.max(prev_end);
+            let mut end = span.range.end.clamp(start, source.len());
+            while end > start && source.as_bytes()[end - 1] == b'\n' {
+                end -= 1;
+            }
+            let node =
+                (span.nodes == 1 && index < doc.child_count()).then(|| doc.child(index).clone());
+            if let Some(node) = &node {
+                by_key
+                    .entry(markdown.serialize_block(node, false))
+                    .or_default()
+                    .push(entries.len());
+            }
+            entries.push(BaselineEntry {
+                node,
+                range: start..end,
+                gap: prev_end..start,
+            });
+            index += span.nodes;
+            prev_end = end;
+        }
+        let trailing = prev_end.min(source.len())..source.len();
+        Self {
+            source,
+            entries,
+            by_key,
+            trailing,
+        }
+    }
+
+    fn find(&self, markdown: &MarkdownFormat, node: &Node, expected: usize) -> Option<usize> {
+        for e in [expected, expected + 1] {
+            if self.entries.get(e).and_then(|x| x.node.as_ref()) == Some(node) {
+                return Some(e);
+            }
+        }
+        let candidates = self.by_key.get(&markdown.serialize_block(node, false))?;
+        candidates
+            .iter()
+            .copied()
+            .find(|&e| e >= expected)
+            .or_else(|| candidates.first().copied())
+    }
+}
+
+fn is_spacing(gap: &str) -> bool {
+    gap.chars().all(|c| c.is_whitespace() || c == '\u{feff}')
+}
+
+fn is_empty_paragraph(node: &Node) -> bool {
+    node.ty().name() == "paragraph" && node.content().size() == 0
+}
+
+fn same_blocks(a: &Node, b: &Node) -> bool {
+    let blocks = |doc: &Node| -> Vec<Node> {
+        (0..doc.child_count())
+            .map(|i| doc.child(i).clone())
+            .filter(|n| !is_empty_paragraph(n))
+            .collect()
+    };
+    blocks(a) == blocks(b)
+}
+
+fn normalize_line_endings(source: &str) -> (String, bool) {
+    let crlf_count = source.matches("\r\n").count();
+    if crlf_count == 0 {
+        return (source.to_owned(), false);
+    }
+    let lf_count = source.matches('\n').count();
+    (source.replace("\r\n", "\n"), crlf_count * 2 >= lf_count)
 }
 
 #[derive(Clone, Debug)]
@@ -41,23 +142,19 @@ pub struct Preedit {
 impl ProseEngine {
     /// Build a new editor session initialized from GFM Markdown `source`.
     pub fn from_markdown(source: &str) -> Self {
-        let extensions = vec![kit::core_keymap(), kit::starter_kit(), kit::table_kit()];
+        let extensions = vec![
+            kit::core_keymap(),
+            kit::starter_kit().configure(json!({ "typography": false })),
+            kit::table_kit(),
+        ];
         let manager = Arc::new(
             ExtensionManager::new(extensions).expect("MarkVerse ProseMirror schema is valid"),
         );
         let schema = manager.schema().clone();
         let markdown = MarkdownFormat::new(MarkdownNames::default());
-        let doc = if source.trim().is_empty() {
-            None
-        } else {
-            markdown.parse(&schema, source).ok()
-        };
-        let mut config = EditorStateConfig::new(schema).plugins(manager.plugins());
-        if let Some(doc) = doc {
-            config = config.doc(doc);
-        }
+        let config = EditorStateConfig::new(schema).plugins(manager.plugins());
         let state = EditorState::create(config).expect("ProseMirror EditorState creation");
-        Self {
+        let mut engine = Self {
             manager,
             markdown,
             state,
@@ -65,7 +162,52 @@ impl ProseEngine {
             cached_markdown: None,
             preedit: None,
             last_op_was_delete: false,
+            baseline: Baseline::default(),
+            crlf: false,
+            load_error: None,
+        };
+        engine.load(source);
+        engine.revision = 1;
+        engine
+    }
+
+    fn load(&mut self, source: &str) {
+        self.preedit = None;
+        let (normalized, crlf) = normalize_line_endings(source);
+        let schema = self.state.schema().clone();
+        let parsed = if normalized.trim().is_empty() {
+            Ok(None)
+        } else {
+            self.markdown
+                .parse_blocks(&schema, &normalized)
+                .map(Some)
+                .map_err(|e| e.to_string())
+        };
+        let mut config = EditorStateConfig::new(schema).plugins(self.manager.plugins());
+        let mut spans = Vec::new();
+        let mut load_error = None;
+        match parsed {
+            Ok(Some((doc, found))) => {
+                config = config.doc(doc);
+                spans = found;
+            }
+            Ok(None) => {}
+            Err(error) => load_error = Some(error),
         }
+        let Ok(state) = EditorState::create(config) else {
+            self.load_error = Some("the document could not be opened for visual editing".into());
+            return;
+        };
+        self.state = state;
+        self.baseline = Baseline::new(&self.markdown, self.state.doc(), &spans, normalized);
+        self.crlf = crlf;
+        self.load_error = load_error;
+        self.revision += 1;
+        self.cached_markdown = None;
+    }
+
+    pub fn load_error(&self) -> Option<&str> {
+        self.load_error.as_deref()
     }
 
     pub fn schema(&self) -> &Schema {
@@ -92,57 +234,175 @@ impl ProseEngine {
         self.preedit.as_ref()
     }
 
-    /// Serialize the current document tree to canonical GFM Markdown (cached per revision).
     pub fn to_markdown(&mut self) -> String {
         if let Some((rev, ref text)) = self.cached_markdown
             && rev == self.revision
         {
             return text.clone();
         }
-        let text = if self.is_empty() {
-            String::new()
-        } else {
-            self.markdown
-                .serialize(self.state.doc())
-                .unwrap_or_default()
-        };
+        let text = self.write_markdown();
         self.cached_markdown = Some((self.revision, text.clone()));
         text
     }
 
-    /// Non-mutating Markdown serialization (for read-only snapshots / saves).
     pub fn snapshot_markdown(&self) -> String {
         if let Some((rev, ref text)) = self.cached_markdown
             && rev == self.revision
         {
             return text.clone();
         }
+        self.write_markdown()
+    }
+
+    fn write_markdown(&self) -> String {
+        if self.load_error.is_some() {
+            return self.with_line_endings(self.baseline.source.clone());
+        }
         if self.is_empty() {
             return String::new();
         }
-        self.markdown
-            .serialize(self.state.doc())
-            .unwrap_or_default()
+        let doc = self.state.doc();
+        let schema = self.state.schema();
+        let read = |text: &str| self.markdown.parse(schema, text).ok();
+        let mut canonical: Option<(String, Option<Node>)> = None;
+        for minimal in [true, false] {
+            let candidate = self.splice(doc, minimal);
+            let Some(back) = read(&candidate) else {
+                continue;
+            };
+            if same_blocks(&back, doc) {
+                return self.with_line_endings(candidate);
+            }
+            let (_, canonical_doc) = canonical.get_or_insert_with(|| {
+                let text = self.markdown.serialize(doc).unwrap_or_default();
+                let back = read(&text);
+                (text, back)
+            });
+            if canonical_doc.as_ref() == Some(&back) {
+                return self.with_line_endings(candidate);
+            }
+        }
+        let text = canonical
+            .map(|(text, _)| text)
+            .unwrap_or_else(|| self.markdown.serialize(doc).unwrap_or_default());
+        self.with_line_endings(text)
     }
 
-    /// Replace the entire document from Markdown text (e.g., returning from source mode or reload).
-    pub fn set_markdown(&mut self, source: &str) {
-        self.preedit = None;
-        let schema = self.state.schema().clone();
-        let doc = if source.trim().is_empty() {
-            None
+    fn with_line_endings(&self, text: String) -> String {
+        if self.crlf {
+            text.replace('\n', "\r\n")
         } else {
-            self.markdown.parse(&schema, source).ok()
-        };
-        let mut config = EditorStateConfig::new(schema).plugins(self.manager.plugins());
-        if let Some(doc) = doc {
-            config = config.doc(doc);
+            text
         }
-        if let Ok(state) = EditorState::create(config) {
-            self.state = state;
-            self.revision += 1;
+    }
+
+    fn splice(&self, doc: &Node, minimal: bool) -> String {
+        let base = &self.baseline;
+        let src = base.source.as_str();
+        let mut out = String::new();
+        let mut prev: Option<usize> = None;
+        let mut expected = 0;
+        let mut wrote = false;
+        for i in 0..doc.child_count() {
+            let node = doc.child(i);
+            if is_empty_paragraph(node) {
+                continue;
+            }
+            match base.find(&self.markdown, node, expected) {
+                Some(e) => {
+                    let entry = &base.entries[e];
+                    let gap = &src[entry.gap.clone()];
+                    let adjacent = if wrote {
+                        prev.is_some_and(|p| p + 1 == e)
+                    } else {
+                        e == 0
+                    };
+                    if adjacent && is_spacing(gap) {
+                        out.push_str(gap);
+                    } else if wrote {
+                        out.push_str("\n\n");
+                    }
+                    out.push_str(&src[entry.range.clone()]);
+                    prev = Some(e);
+                    expected = e + 1;
+                }
+                None => {
+                    if wrote {
+                        out.push_str("\n\n");
+                    }
+                    out.push_str(&self.markdown.serialize_block(node, minimal));
+                    prev = None;
+                }
+            }
+            wrote = true;
+        }
+        if prev.is_some_and(|p| p + 1 == base.entries.len()) {
+            out.push_str(&src[base.trailing.clone()]);
+        } else if wrote {
+            out.push('\n');
+        }
+        out
+    }
+
+    pub fn set_crlf(&mut self, crlf: bool) {
+        if self.crlf != crlf {
+            self.crlf = crlf;
             self.cached_markdown = None;
         }
+    }
+
+    pub fn set_markdown(&mut self, source: &str) {
+        self.load(source);
+    }
+
+    pub fn replace_markdown(&mut self, source: &str) -> bool {
+        self.preedit = None;
+        let (normalized, crlf) = normalize_line_endings(source);
+        let schema = self.state.schema().clone();
+        let (new_doc, spans) = if normalized.trim().is_empty() {
+            let Ok(para) = schema.node("paragraph", None, Fragment::empty(), Vec::new()) else {
+                self.load(source);
+                return false;
+            };
+            let Ok(doc) = schema.node(
+                schema.top_node_type().name(),
+                None,
+                Fragment::from(vec![para]),
+                Vec::new(),
+            ) else {
+                self.load(source);
+                return false;
+            };
+            (doc, Vec::new())
+        } else {
+            match self.markdown.parse_blocks(&schema, &normalized) {
+                Ok(parsed) => parsed,
+                Err(_) => {
+                    self.load(source);
+                    return false;
+                }
+            }
+        };
+        let doc_size = self.state.doc().content().size();
+        self.close_history();
+        let mut tr = self.state.tr();
+        tr.set_origin(TransactionOrigin::User);
+        if tr
+            .replace_with(0, doc_size, new_doc.content().clone())
+            .is_err()
+        {
+            self.load(source);
+            return false;
+        }
+        let applied = self.apply(tr);
+        if applied {
+            self.close_history();
+            self.baseline = Baseline::new(&self.markdown, self.state.doc(), &spans, normalized);
+            self.crlf = crlf;
+            self.load_error = None;
+            self.cached_markdown = None;
+        }
+        applied
     }
 
     /// Apply a ProseMirror transaction through all active plugins (history, table fix, etc.).
@@ -307,7 +567,15 @@ impl ProseEngine {
         }
 
         let looks_markdown = normalized.contains('\n')
-            || normalized.contains(['#', '*', '_', '~', '`', '[', ']', '>', '|', '!'])
+            || normalized.contains("**")
+            || normalized.contains("~~")
+            || normalized.contains("==")
+            || normalized.contains('`')
+            || (normalized.contains('[') && normalized.contains("]("))
+            || trimmed.starts_with("# ")
+            || trimmed.starts_with("## ")
+            || trimmed.starts_with("### ")
+            || trimmed.starts_with("> ")
             || trimmed.starts_with("- ")
             || trimmed.starts_with("+ ")
             || trimmed.as_bytes().first().is_some_and(u8::is_ascii_digit) && trimmed.contains(". ");
@@ -532,12 +800,37 @@ impl ProseEngine {
             .text_between(sel.from(), sel.to(), Some("\n"), None)
     }
 
+    /// Paste literal plain text without Markdown parsing (for Ctrl+Shift+V).
+    pub fn paste_plain_text(&mut self, text: &str) -> bool {
+        if text.is_empty() {
+            return false;
+        }
+        self.preedit = None;
+        if self.last_op_was_delete {
+            self.close_history();
+            self.last_op_was_delete = false;
+        }
+        let normalized = if text.contains('\r') {
+            text.replace("\r\n", "\n").replace('\r', "\n")
+        } else {
+            text.to_owned()
+        };
+        let mut tr = self.state.tr();
+        tr.set_origin(TransactionOrigin::Paste);
+        tr.insert_text(&normalized, None, None);
+        self.apply(tr)
+    }
+
     /// Rich GFM Markdown for the current selection (for Copy / Cut so headings,
     /// bold/italic/code/links, tables, lists and code blocks survive copy-paste!).
     pub fn selected_markdown(&self) -> String {
         let sel = self.state.selection();
         if sel.empty() {
             return String::new();
+        }
+        // Inside a code block, copy literal code text without Markdown escaping.
+        if self.in_code_block() {
+            return self.selected_text();
         }
         let doc = self.state.doc();
         let doc_size = doc.content().size();
@@ -549,6 +842,14 @@ impl ProseEngine {
             return self.selected_text();
         };
         if slice.content.child_count() == 0 {
+            return self.selected_text();
+        }
+        // Plain unmarked inline text -> copy literally without backslash escapes.
+        let all_plain_text = (0..slice.content.child_count()).all(|i| {
+            let c = slice.content.child(i);
+            c.is_text() && c.marks().is_empty()
+        });
+        if all_plain_text {
             return self.selected_text();
         }
         let schema = self.state.schema();
@@ -606,6 +907,37 @@ impl ProseEngine {
         }
         if self.state.selection().empty() && self.try_delete_adjacent_image(false) {
             return true;
+        }
+        // Guard block-start Backspace BEFORE ProseMirror's `join_backward`:
+        // 1. At the start of a heading, peel heading -> paragraph first instead of
+        //    merging the heading text into whatever block sits above it.
+        // 2. Never merge prose into a preceding codeBlock / raw HTML / YAML / Math block.
+        if self.state.selection().empty() {
+            let head = self.state.selection().head();
+            if let Ok(rpos) = self.state.doc().resolve(head)
+                && rpos.parent().inline_content()
+                && head <= rpos.start(rpos.depth)
+            {
+                let parent_name = rpos.parent().ty().name();
+                if parent_name == "heading" {
+                    return self.run_command("setParagraph", Value::Null);
+                }
+                if rpos.depth == 1 && rpos.index(0) > 0 {
+                    let prev_sibling = self.state.doc().child(rpos.index(0) - 1);
+                    if prev_sibling.ty().name() == "codeBlock" {
+                        if rpos.parent().content().size() == 0 {
+                            let block_from = rpos.before(1);
+                            let block_to = rpos.after(1);
+                            let mut tr = self.state.tr();
+                            tr.set_origin(TransactionOrigin::Input);
+                            if tr.delete(block_from, block_to).is_ok() {
+                                return self.apply(tr);
+                            }
+                        }
+                        return false;
+                    }
+                }
+            }
         }
         if self.handle_key("Backspace") {
             return true;
@@ -1347,6 +1679,51 @@ impl ProseEngine {
         false
     }
 
+    /// Align the current table column(s) (`"left"`, `"center"`, `"right"`) in
+    /// one undoable transaction by updating `textAlign` on each cell's paragraph.
+    pub fn set_table_column_align(&mut self, align: &str) -> bool {
+        if !matches!(align, "left" | "center" | "right") {
+            return false;
+        }
+        let Some(rect) = selected_rect(&self.state) else {
+            return false;
+        };
+        let mut tr = self.state.tr();
+        tr.set_origin(TransactionOrigin::User);
+        let mut seen_cells = std::collections::HashSet::new();
+        let mut changed = false;
+        for row in 0..rect.map.height {
+            for col in rect.rect.left..rect.rect.right {
+                let cell_offset = rect.map.map[row * rect.map.width + col];
+                if !seen_cells.insert(cell_offset) {
+                    continue;
+                }
+                let cell_pos = rect.table_start + cell_offset;
+                let Some(cell) = self.state.doc().node_at(cell_pos) else {
+                    continue;
+                };
+                let mut child_pos = cell_pos + 1;
+                for i in 0..cell.child_count() {
+                    let child = cell.child(i);
+                    if child.ty().name() == "paragraph"
+                        && child.attrs().get("textAlign").and_then(Value::as_str) != Some(align)
+                    {
+                        let mut attrs = child.attrs().clone();
+                        attrs.insert("textAlign".into(), Value::from(align));
+                        if tr
+                            .set_node_markup(child_pos, None, Some(attrs), None)
+                            .is_ok()
+                        {
+                            changed = true;
+                        }
+                    }
+                    child_pos += child.node_size();
+                }
+            }
+        }
+        if changed { self.apply(tr) } else { false }
+    }
+
     /// Delete the top-level block at `node_pos`.
     pub fn delete_block_at(&mut self, node_pos: usize) -> bool {
         let Some(node) = self.state.doc().node_at(node_pos) else {
@@ -1918,6 +2295,18 @@ impl ProseEngine {
             .doc()
             .resolve(self.state.selection().head())
             .is_ok_and(|rpos| rpos.parent().ty().name() == "codeBlock")
+    }
+
+    /// Whether the caret is inside a raw passthrough block (`html`, `frontmatter`, `math`, etc.).
+    pub fn in_raw_block(&self) -> bool {
+        self.state
+            .doc()
+            .resolve(self.state.selection().head())
+            .is_ok_and(|rpos| {
+                let p = rpos.parent();
+                p.ty().name() == "codeBlock"
+                    && p.attrs().get("raw").and_then(Value::as_str).is_some()
+            })
     }
 
     pub fn in_table(&self) -> bool {

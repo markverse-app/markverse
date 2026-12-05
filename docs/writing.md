@@ -12,7 +12,7 @@ The application accepts command-line paths, OS file requests and dropped files/f
 
 ## Writing
 
-Type ordinary Markdown. Top-level ATX headings, bold/italic/strike/code/links appear formatted; lists/tasks have hanging indents, quotes a quiet rule and top-level fences a code header with syntax highlighting. Bare URLs read as links and end where CJK prose begins. Untouched source bytes retain their marker spelling and line endings. Tables, images, metadata and unsupported complex structures remain literal in direct editing.
+Type ordinary Markdown. Headings, bold/italic/strike/highlight/code/links, lists/tasks, quotes/Callouts, syntax-highlighted code cards, inline-editable tables and local images render live while untouched blocks retain their exact bytes and line endings. Unsupported structures (front matter, footnotes, raw HTML, math) stay intact verbatim.
 
 At the start of a paragraph, `#` through `######` remain visible while you type. A following space converts them into a heading; a bare `>` likewise stays literal until a space, unless it continues an adjacent quote. Backspace at the beginning of a heading or a top-level list item returns it to an ordinary paragraph; Undo restores the structure. Hashes inside prose or code remain literal.
 
@@ -42,4 +42,4 @@ Recovery holds at most 100 documents/64 MiB and 20 recent paths. It is unencrypt
 
 ## Appearance
 
-Twelve paper/ink themes include Sakura. System appearance follows light/dark. Choose system/serif prose, 14–24 DIP size and three widths. Interface controls retain their own scale. Focus hides the sidebar while preserving window controls. Presentation changes leave Markdown/history intact.
+8 paired Light/Dark theme families (16 palettes, including Sakura) with Light/Dark/System appearance modes. Choose independent Interface, Prose and Code fonts, 14–24 DIP size and three column widths. Interface controls retain their own scale. Focus hides the sidebar while preserving window controls. Presentation changes leave Markdown/history intact.

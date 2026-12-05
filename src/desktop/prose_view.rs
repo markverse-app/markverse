@@ -116,6 +116,11 @@ impl ProseLayout {
         total_blocks
     }
 
+    /// Whether `pt` directly lands inside any rendered textblock's bounding box.
+    pub fn hit_test_block(&self, pt: Point<Pixels>) -> bool {
+        self.blocks.iter().any(|b| b.bounds.contains(&pt))
+    }
+
     /// Map a window-space pointer coordinate to the nearest ProseMirror UTF-16 position.
     pub fn pos_at(&self, pt: Point<Pixels>) -> Option<usize> {
         if self.blocks.is_empty() {
@@ -325,6 +330,7 @@ struct TextBlockElement {
     line_height: Pixels,
     base_weight: FontWeight,
     is_code: bool,
+    soft_wrap: bool,
     dimmed: bool,
     align: TextAlign,
     text_color: Hsla,
@@ -371,6 +377,7 @@ impl Element for TextBlockElement {
         let line_height = self.line_height;
         let base_weight = self.base_weight;
         let is_code = self.is_code;
+        let soft_wrap = self.soft_wrap;
         let dimmed = self.dimmed;
         let text_color = self.text_color;
         let view = self.writer.read(cx);
@@ -394,8 +401,14 @@ impl Element for TextBlockElement {
         let mono_font = super::theme::resolve_code_font(&view.code_font_family, cx);
 
         let mut style = Style::default();
-        style.size.width = relative(1.).into();
-        style.min_size.width = px(0.).into();
+        if is_code && !soft_wrap {
+            // Leave width Auto so Taffy honors the measured `max_line_w` inside
+            // `.overflow_x_scroll()`, while still filling at least 100% width.
+            style.min_size.width = relative(1.).into();
+        } else {
+            style.size.width = relative(1.).into();
+            style.min_size.width = px(0.).into();
+        }
 
         let id = window.request_measured_layout(style, move |known, available, window, _| {
             let width = known
@@ -406,7 +419,11 @@ impl Element for TextBlockElement {
                     AvailableSpace::MaxContent => px(640.),
                 })
                 .max(px(24.));
-            let wrap_width = if is_code { None } else { Some(width) };
+            let wrap_width = if is_code && !soft_wrap {
+                None
+            } else {
+                Some(width)
+            };
 
             let base_family = if is_code {
                 mono_font.clone()
@@ -638,7 +655,11 @@ impl Element for TextBlockElement {
 
             *out_clone.borrow_mut() = segments;
             size(
-                if is_code { max_line_w } else { width },
+                if is_code && !soft_wrap {
+                    max_line_w
+                } else {
+                    width
+                },
                 top.max(line_height),
             )
         });
@@ -1202,23 +1223,58 @@ fn collect_code_spans(writer: &Writer, block_id: usize, lang: &str, text: &str) 
 }
 
 /// Detect GitHub-style Callout prefix inside a blockquote (`[!NOTE]`, `[!TIP]`, `[!WARNING]`, `[!CAUTION]`, `[!IMPORTANT]`).
-fn detect_callout(node: &Node, p: Palette) -> Option<(&'static str, u32)> {
+fn detect_callout(node: &Node, p: Palette) -> Option<(&'static str, u32, usize)> {
     let first = node.child_count().gt(&0).then(|| node.child(0))?;
+    if first.ty().name() != "paragraph" {
+        return None;
+    }
     let txt = first.text_content();
-    let trimmed = txt.trim_start();
-    if trimmed.starts_with("[!NOTE]") {
-        Some(("说明 · NOTE", p.info()))
+    let leading_ws = txt.len() - txt.trim_start().len();
+    let trimmed = &txt[leading_ws..];
+    let (marker, label, color) = if trimmed.starts_with("[!NOTE]") {
+        ("[!NOTE]", "说明 · NOTE", p.info())
     } else if trimmed.starts_with("[!TIP]") {
-        Some(("提示 · TIP", p.success()))
+        ("[!TIP]", "提示 · TIP", p.success())
     } else if trimmed.starts_with("[!IMPORTANT]") {
-        Some(("重要 · IMPORTANT", p.important()))
+        ("[!IMPORTANT]", "重要 · IMPORTANT", p.important())
     } else if trimmed.starts_with("[!WARNING]") {
-        Some(("注意 · WARNING", p.warning()))
+        ("[!WARNING]", "注意 · WARNING", p.warning())
     } else if trimmed.starts_with("[!CAUTION]") {
-        Some(("警示 · CAUTION", p.danger()))
+        ("[!CAUTION]", "警示 · CAUTION", p.danger())
+    } else {
+        return None;
+    };
+    let mut skip = leading_ws + marker.len();
+    let rest = &txt[skip..];
+    if rest.starts_with(['\n', ' ']) {
+        skip += 1;
+    }
+    if txt[..skip].is_ascii() {
+        Some((label, color, skip))
     } else {
         None
     }
+}
+
+fn trim_leading_spans(text: &mut String, spans: &mut Vec<StyledSpan>, skip: usize) {
+    if skip == 0 || skip > text.len() || !text.is_char_boundary(skip) {
+        return;
+    }
+    text.drain(..skip);
+    let mut rem = skip;
+    let mut out = Vec::with_capacity(spans.len());
+    for mut sp in spans.drain(..) {
+        if rem == 0 {
+            out.push(sp);
+        } else if sp.len <= rem {
+            rem -= sp.len;
+        } else {
+            sp.len -= rem;
+            rem = 0;
+            out.push(sp);
+        }
+    }
+    *spans = out;
 }
 
 /// Render the entire ProseMirror document tree into native GPUI elements.
@@ -1649,6 +1705,7 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
                 list_depth: 1,
                 active_table_pos,
                 show_empty_placeholder: false,
+                hide_prefix_bytes: 0,
             };
             for i in 0..item_count {
                 let item = child.child(i).clone();
@@ -1767,6 +1824,7 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
                     list_depth: 1,
                     active_table_pos,
                     show_empty_placeholder: false,
+                    hide_prefix_bytes: 0,
                 };
                 let mut item_body = div().flex_1().min_w_0().flex().flex_col().gap(px(2.));
                 let mut ipos = item_pos + 1;
@@ -1876,6 +1934,23 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
             continue;
         }
 
+        // Pure structural HTML wrappers (`<div align="center">`, `</div>`, comments)
+        // take zero visual space when not being edited, so they never leave blank gaps.
+        if name == "codeBlock" && child.attrs().get("raw").and_then(Value::as_str) == Some("html") {
+            let sel = writer.prose.selection();
+            let editing_raw = writer.caret_placed
+                && !writer.read_only
+                && sel.from() >= node_pos
+                && sel.to() <= node_pos + node_size;
+            if !editing_raw
+                && !html_has_visible_content(writer.prose.schema(), &child.text_content())
+            {
+                unit_idx += 1;
+                pos += node_size;
+                continue;
+            }
+        }
+
         // Non-list top-level block: 1 draggable unit with exact first-line handle centering.
         let (outer_mt, handle_top, handle_h) = match name {
             "heading" => {
@@ -1934,6 +2009,7 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
                 list_depth: 0,
                 active_table_pos,
                 show_empty_placeholder: is_active_empty_para,
+                hide_prefix_bytes: 0,
             },
             &mut code_idx,
             &mut task_idx,
@@ -1990,6 +2066,7 @@ struct BlockCtx {
     list_depth: usize,
     active_table_pos: Option<usize>,
     show_empty_placeholder: bool,
+    hide_prefix_bytes: usize,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2040,9 +2117,16 @@ fn render_block_node(
             } else {
                 rgb(p.heading_ink()).into()
             };
-            let (text, runs_spec) = collect_inline_spans(node);
-            let content_start = node_pos + 1;
+            let (mut text, mut runs_spec) = collect_inline_spans(node);
+            let mut content_start = node_pos + 1;
             let content_end = content_start + node.content().size();
+            if bctx.hide_prefix_bytes > 0
+                && bctx.hide_prefix_bytes <= text.len()
+                && text.is_char_boundary(bctx.hide_prefix_bytes)
+            {
+                trim_leading_spans(&mut text, &mut runs_spec, bctx.hide_prefix_bytes);
+                content_start += bctx.hide_prefix_bytes;
+            }
             let placeholder = if text.is_empty() {
                 Some(SharedString::from(match level {
                     1 => "标题 1",
@@ -2073,6 +2157,7 @@ fn render_block_node(
                     line_height,
                     base_weight: weight,
                     is_code: false,
+                    soft_wrap: true,
                     dimmed,
                     align: TextAlign::Left,
                     text_color: heading_color,
@@ -2091,9 +2176,16 @@ fn render_block_node(
                 } else {
                     writer.line_height_ratio
                 };
-            let (text, runs_spec) = collect_inline_spans(node);
-            let content_start = node_pos + 1;
+            let (mut text, mut runs_spec) = collect_inline_spans(node);
+            let mut content_start = node_pos + 1;
             let content_end = content_start + node.content().size();
+            if bctx.hide_prefix_bytes > 0
+                && bctx.hide_prefix_bytes <= text.len()
+                && text.is_char_boundary(bctx.hide_prefix_bytes)
+            {
+                trim_leading_spans(&mut text, &mut runs_spec, bctx.hide_prefix_bytes);
+                content_start += bctx.hide_prefix_bytes;
+            }
             let placeholder = if bctx.show_empty_placeholder && text.is_empty() {
                 Some(SharedString::from("写下第一句，或输入 / 插入内容…"))
             } else {
@@ -2148,13 +2240,27 @@ fn render_block_node(
                     line_height,
                     base_weight,
                     is_code: false,
+                    soft_wrap: true,
                     dimmed,
                     align: TextAlign::Left,
                     text_color,
                 });
-            for (img_node, img_pos) in inline_images {
+            if inline_images.len() == 1 {
+                let (img_node, img_pos) = &inline_images[0];
                 para_box =
-                    para_box.child(render_image_card(writer, &img_node, img_pos, None, p, cx));
+                    para_box.child(render_image_card(writer, img_node, *img_pos, None, p, cx));
+            } else if inline_images.len() > 1 {
+                let mut row = div()
+                    .w_full()
+                    .my(px(4.))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.));
+                for (img_node, img_pos) in inline_images {
+                    row = row.child(render_inline_badge_image(writer, &img_node, img_pos, p, cx));
+                }
+                para_box = para_box.child(row);
             }
             para_box.into_any_element()
         }
@@ -2165,17 +2271,41 @@ fn render_block_node(
             let child_ctx = BlockCtx {
                 in_quote: callout.is_none(),
                 show_empty_placeholder: false,
+                hide_prefix_bytes: 0,
                 ..bctx
             };
+            let sel = writer.prose.selection();
+            let (sel_from, sel_to) = (sel.from(), sel.to());
             for i in 0..node.child_count() {
                 let c = node.child(i).clone();
                 let sz = c.node_size();
+                if i == 0
+                    && let Some((_, _, prefix_len)) = callout
+                {
+                    let first_start = cpos + 1;
+                    let prefix_end = first_start + prefix_len;
+                    let editing_marker =
+                        !writer.read_only && sel_from < prefix_end && sel_to >= first_start;
+                    if !editing_marker {
+                        if node.child_count() > 1 && prefix_len >= c.text_content().len() {
+                            cpos += sz;
+                            continue;
+                        }
+                        let mut first_ctx = child_ctx;
+                        first_ctx.hide_prefix_bytes = prefix_len;
+                        inner = inner.child(render_block_node(
+                            writer, &c, cpos, first_ctx, code_idx, task_idx, table_idx, cx,
+                        ));
+                        cpos += sz;
+                        continue;
+                    }
+                }
                 inner = inner.child(render_block_node(
                     writer, &c, cpos, child_ctx, code_idx, task_idx, table_idx, cx,
                 ));
                 cpos += sz;
             }
-            if let Some((label, color_hex)) = callout {
+            if let Some((label, color_hex, _)) = callout {
                 div()
                     .w_full()
                     .my(px(6.))
@@ -2396,13 +2526,73 @@ fn render_block_node(
         "codeBlock" => {
             let block_id = *code_idx;
             *code_idx += 1;
+            let raw_kind = node.attrs().get("raw").and_then(Value::as_str);
+            let text = node.text_content();
+            let sel = writer.prose.selection();
+            let editing_raw = writer.caret_placed
+                && !writer.read_only
+                && sel.from() >= node_pos
+                && sel.to() <= node_pos + node.node_size();
+            if raw_kind == Some("html") && !editing_raw {
+                return render_html_block_preview(writer, &text, node_pos, dimmed, p, cx);
+            }
+            if matches!(raw_kind, Some("frontmatter" | "math")) && !editing_raw {
+                let badge = if raw_kind == Some("frontmatter") {
+                    "YAML Front Matter"
+                } else {
+                    "LaTeX 公式"
+                };
+                return div()
+                    .id(("raw-block-preview", node_pos))
+                    .w_full()
+                    .my(px(8.))
+                    .px(px(14.))
+                    .py(px(10.))
+                    .rounded(px(8.))
+                    .bg(rgb(p.rail))
+                    .border_1()
+                    .border_color(Hsla {
+                        a: 0.55,
+                        ..rgb(p.edge).into()
+                    })
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                    .on_click(cx.listener(move |s, _, w, c| {
+                        if !s.read_only && s.prose.focus_block(node_pos) {
+                            s.caret_placed = true;
+                            s.changed(w, c);
+                            s.focus(w, c);
+                        }
+                    }))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(p.muted))
+                            .child(badge),
+                    )
+                    .child(
+                        div()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_size(px(writer.code_size.clamp(12., 16.) * 0.92))
+                            .line_height(px(writer.code_size.clamp(12., 16.) * 1.48))
+                            .text_color(rgb(if raw_kind == Some("math") {
+                                p.accent
+                            } else {
+                                p.muted
+                            }))
+                            .child(text),
+                    )
+                    .into_any_element();
+            }
             let lang = node
                 .attrs()
                 .get("language")
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_owned();
-            let text = node.text_content();
             let line_count = text.split('\n').count().max(1);
             let runs_spec = collect_code_spans(writer, block_id, &lang, &text);
             let content_start = node_pos + 1;
@@ -2443,6 +2633,7 @@ fn render_block_node(
                 );
             }
 
+            let soft_wrap = raw_kind.is_some();
             div()
                 .w_full()
                 .my(px(10.))
@@ -2556,14 +2747,15 @@ fn render_block_node(
                         .py(px(12.))
                         .flex()
                         .items_start()
-                        .child(gutter)
+                        .when(!soft_wrap, |d| d.child(gutter))
                         .child(
                             div()
                                 .id(("code-scroll", block_id))
                                 .flex_1()
                                 .min_w_0()
-                                .overflow_x_scroll()
-                                .restrict_scroll_to_axis()
+                                .when(!soft_wrap, |d| {
+                                    d.overflow_x_scroll().restrict_scroll_to_axis()
+                                })
                                 .child(TextBlockElement {
                                     writer: cx.entity(),
                                     layout: writer.prose_layout.clone(),
@@ -2576,6 +2768,7 @@ fn render_block_node(
                                     line_height,
                                     base_weight: FontWeight::NORMAL,
                                     is_code: true,
+                                    soft_wrap,
                                     dimmed,
                                     align: TextAlign::Left,
                                     text_color: rgb(p.ink).into(),
@@ -2849,6 +3042,548 @@ fn resolve_local_image_path(
         }
     }
     None
+}
+
+/// Extract an attribute value (quoted or unquoted) from a single HTML tag slice.
+fn html_tag_attr(tag: &str, name: &str) -> Option<String> {
+    let lower = tag.to_ascii_lowercase();
+    let needle = format!("{name}=");
+    let mut pos = 0;
+    while let Some(idx) = lower[pos..].find(&needle) {
+        let abs = pos + idx;
+        let ok = abs == 0
+            || lower.as_bytes()[abs - 1].is_ascii_whitespace()
+            || lower.as_bytes()[abs - 1] == b'<';
+        pos = abs + needle.len();
+        if !ok {
+            continue;
+        }
+        let rest = tag.get(pos..)?.trim_start();
+        let val = if let Some(after_q) = rest.strip_prefix('"') {
+            after_q.split_once('"')?.0
+        } else if let Some(after_q) = rest.strip_prefix('\'') {
+            after_q.split_once('\'')?.0
+        } else {
+            let end = rest
+                .find(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/')
+                .unwrap_or(rest.len());
+            &rest[..end]
+        };
+        return Some(val.to_owned());
+    }
+    None
+}
+
+/// Extract a theme-appropriate `<picture>` image (`<source media="(prefers-color-scheme: ...)" srcset="...">`
+/// falling back to `<img src="...">`).
+fn extract_picture_image(html: &str, dark: bool) -> Option<(String, String, Option<u64>)> {
+    let lower = html.to_ascii_lowercase();
+    if !lower.contains("<picture") {
+        return None;
+    }
+    let want_scheme = if dark { "dark" } else { "light" };
+    let mut chosen_src: Option<String> = None;
+    let mut scan = 0;
+    while let Some(rel) = lower[scan..].find("<source") {
+        let start = scan + rel;
+        let Some(end_rel) = lower[start..].find('>') else {
+            break;
+        };
+        let tag = &html[start..=start + end_rel];
+        if let Some(media) = html_tag_attr(tag, "media")
+            && media.to_ascii_lowercase().contains(want_scheme)
+            && let Some(srcset) = html_tag_attr(tag, "srcset")
+        {
+            let first = srcset.split_whitespace().next().unwrap_or("").trim();
+            if !first.is_empty() {
+                chosen_src = Some(first.to_owned());
+                break;
+            }
+        }
+        scan = start + end_rel + 1;
+    }
+    let img_start = lower.find("<img")?;
+    let img_end = img_start + lower[img_start..].find('>')?;
+    let img_tag = &html[img_start..=img_end];
+    let src = chosen_src.or_else(|| html_tag_attr(img_tag, "src"))?;
+    let alt = html_tag_attr(img_tag, "alt").unwrap_or_default();
+    let width = html_tag_attr(img_tag, "width")
+        .and_then(|w| w.trim().trim_end_matches("px").parse::<u64>().ok());
+    Some((src, alt, width))
+}
+
+fn node_has_visible_content(node: &Node) -> bool {
+    if !node.text_content().trim().is_empty() {
+        return true;
+    }
+    if matches!(node.ty().name(), "image" | "horizontalRule" | "table") {
+        return true;
+    }
+    (0..node.child_count()).any(|i| node_has_visible_content(node.child(i)))
+}
+
+fn html_has_visible_content(schema: &crate::rich_editor::model::Schema, html: &str) -> bool {
+    if html.to_ascii_lowercase().contains("<picture") {
+        return true;
+    }
+    let parsed = crate::rich_editor::formats::DomParser::from_schema(schema)
+        .parse(html, &crate::rich_editor::formats::ParseOptions::default());
+    node_has_visible_content(&parsed)
+}
+
+fn render_preview_inline_text(
+    node: &Node,
+    font_size: Pixels,
+    base_weight: FontWeight,
+    dimmed: bool,
+    p: Palette,
+    cx: &App,
+) -> AnyElement {
+    let (text, spans) = collect_inline_spans(node);
+    let base_family = cx.theme().font_family.clone();
+    let mono_family = cx.theme().mono_font_family.clone();
+    let mut ink: Hsla = rgb(p.prose_ink()).into();
+    if dimmed {
+        ink.a = 0.26;
+    }
+    let mut runs = Vec::with_capacity(spans.len());
+    for sp in spans {
+        let mut font = Font {
+            family: if sp.code {
+                mono_family.clone()
+            } else {
+                base_family.clone()
+            },
+            weight: if sp.bold {
+                FontWeight::BOLD
+            } else {
+                base_weight
+            },
+            style: if sp.italic {
+                FontStyle::Italic
+            } else {
+                FontStyle::Normal
+            },
+            ..Default::default()
+        };
+        if sp.code {
+            font.weight = FontWeight::NORMAL;
+        }
+        let color: Hsla = if sp.link { rgb(p.accent).into() } else { ink };
+        runs.push(TextRun {
+            len: sp.len,
+            font,
+            color,
+            background_color: sp.code.then(|| rgb(p.rail).into()),
+            underline: sp.link.then(|| UnderlineStyle {
+                thickness: px(1.),
+                color: Some(rgb(p.accent).into()),
+                wavy: false,
+            }),
+            strikethrough: sp.strike.then(|| StrikethroughStyle {
+                thickness: px(1.),
+                color: Some(color),
+            }),
+        });
+    }
+    div()
+        .w_full()
+        .text_size(font_size)
+        .line_height(font_size * 1.65)
+        .child(StyledText::new(text).with_runs(runs))
+        .into_any_element()
+}
+
+/// Render a raw HTML block (`raw = "html"`) natively in GPUI while keeping its
+/// exact original HTML source untouched in the ProseMirror tree.
+fn render_html_block_preview(
+    writer: &Writer,
+    html: &str,
+    node_pos: usize,
+    dimmed: bool,
+    p: Palette,
+    cx: &mut Context<Writer>,
+) -> AnyElement {
+    let clickable = |inner: AnyElement, cx: &mut Context<Writer>| -> AnyElement {
+        if writer.read_only {
+            inner
+        } else {
+            div()
+                .id(("html-preview", node_pos))
+                .w_full()
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                .on_click(cx.listener(move |s, _, w, c| {
+                    if !s.read_only && s.prose.focus_block(node_pos) {
+                        s.caret_placed = true;
+                        s.changed(w, c);
+                        s.focus(w, c);
+                    }
+                }))
+                .child(inner)
+                .into_any_element()
+        }
+    };
+
+    // 1. Theme-aware `<picture>` element (common in GitHub READMEs)
+    if let Some((src, alt, width)) = extract_picture_image(html, p.dark) {
+        let mut attrs = crate::rich_editor::model::Attrs::new();
+        attrs.insert("src".into(), Value::String(src));
+        attrs.insert("alt".into(), Value::String(alt));
+        attrs.insert("align".into(), Value::String("center".into()));
+        if let Some(w) = width {
+            attrs.insert("width".into(), Value::from(w));
+        }
+        if let Ok(img) = writer.prose.schema().node(
+            "image",
+            Some(attrs),
+            crate::rich_editor::model::Fragment::empty(),
+            Vec::new(),
+        ) {
+            let card = render_image_card(writer, &img, node_pos + 1, Some(node_pos), p, cx);
+            return clickable(card, cx);
+        }
+    }
+
+    // 2. Parse arbitrary HTML via built-in html5ever DomParser into native blocks
+    let parsed = crate::rich_editor::formats::DomParser::from_schema(writer.prose.schema())
+        .parse(html, &crate::rich_editor::formats::ParseOptions::default());
+
+    // Pure wrapper tags like `<div align="center">` or `</div>` produce no visible content.
+    if !node_has_visible_content(&parsed) {
+        return div().into_any_element();
+    }
+
+    let centered = html.to_ascii_lowercase().contains("align=\"center\"")
+        || html.to_ascii_lowercase().contains("align='center'");
+    let prose_size = writer.prose_size.clamp(14., 24.);
+    let mut stack = div()
+        .w_full()
+        .my(px(4.))
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .when(centered, |d| d.items_center());
+
+    for i in 0..parsed.child_count() {
+        let child = parsed.child(i);
+        match child.ty().name() {
+            "heading" => {
+                let level = child
+                    .attrs()
+                    .get("level")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(2);
+                let scale = match level {
+                    1 => 1.75,
+                    2 => 1.38,
+                    3 => 1.18,
+                    _ => 1.05,
+                };
+                stack = stack.child(render_preview_inline_text(
+                    child,
+                    px(prose_size * scale),
+                    FontWeight::SEMIBOLD,
+                    dimmed,
+                    p,
+                    cx,
+                ));
+            }
+            "paragraph" => {
+                let mut imgs = Vec::new();
+                for j in 0..child.child_count() {
+                    let sub = child.child(j);
+                    if sub.ty().name() == "image" {
+                        imgs.push(sub.clone());
+                    }
+                }
+                if !child.text_content().trim().is_empty() {
+                    stack = stack.child(render_preview_inline_text(
+                        child,
+                        px(prose_size),
+                        FontWeight::NORMAL,
+                        dimmed,
+                        p,
+                        cx,
+                    ));
+                }
+                if !imgs.is_empty() {
+                    if imgs.len() == 1 {
+                        let del = (parsed.child_count() == 1
+                            && child.text_content().trim().is_empty())
+                        .then_some(node_pos);
+                        stack = stack.child(render_image_card(
+                            writer,
+                            &imgs[0],
+                            node_pos + 1,
+                            del,
+                            p,
+                            cx,
+                        ));
+                    } else {
+                        let mut row = div()
+                            .w_full()
+                            .my(px(4.))
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(6.))
+                            .when(centered, |d| d.justify_center());
+                        for (idx, img_node) in imgs.iter().enumerate() {
+                            row = row.child(render_inline_badge_image(
+                                writer,
+                                img_node,
+                                node_pos + 1 + idx,
+                                p,
+                                cx,
+                            ));
+                        }
+                        stack = stack.child(row);
+                    }
+                }
+            }
+            "horizontalRule" => {
+                stack = stack.child(div().w_full().h(px(1.)).my(px(8.)).bg(rgb(p.edge)));
+            }
+            "table" => {
+                let mut tbl = div()
+                    .w_full()
+                    .my(px(6.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(Hsla {
+                        a: 0.55,
+                        ..rgb(p.edge).into()
+                    })
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col();
+                for r in 0..child.child_count() {
+                    let row = child.child(r);
+                    let mut row_div = div().w_full().flex().items_stretch().when(r > 0, |d| {
+                        d.border_t_1().border_color(Hsla {
+                            a: 0.45,
+                            ..rgb(p.edge).into()
+                        })
+                    });
+                    for c_idx in 0..row.child_count() {
+                        let cell = row.child(c_idx);
+                        let is_hdr = cell.ty().name() == "tableHeader";
+                        let mut cell_div = div()
+                            .flex_1()
+                            .min_w_0()
+                            .px(px(12.))
+                            .py(px(10.))
+                            .when(is_hdr, |d| d.bg(rgb(p.rail)))
+                            .when(c_idx > 0, |d| {
+                                d.border_l_1().border_color(Hsla {
+                                    a: 0.45,
+                                    ..rgb(p.edge).into()
+                                })
+                            })
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.));
+                        for b in 0..cell.child_count() {
+                            let blk = cell.child(b);
+                            match blk.ty().name() {
+                                "heading" => {
+                                    let level = blk
+                                        .attrs()
+                                        .get("level")
+                                        .and_then(Value::as_u64)
+                                        .unwrap_or(3);
+                                    let scale = match level {
+                                        1 => 1.35,
+                                        2 => 1.2,
+                                        _ => 1.06,
+                                    };
+                                    cell_div = cell_div.child(render_preview_inline_text(
+                                        blk,
+                                        px(prose_size * scale),
+                                        FontWeight::SEMIBOLD,
+                                        dimmed,
+                                        p,
+                                        cx,
+                                    ));
+                                }
+                                "paragraph" => {
+                                    let mut cell_imgs = Vec::new();
+                                    for j in 0..blk.child_count() {
+                                        let sub = blk.child(j);
+                                        if sub.ty().name() == "image" {
+                                            cell_imgs.push(sub.clone());
+                                        }
+                                    }
+                                    if !cell_imgs.is_empty() {
+                                        for (img_i, img_n) in cell_imgs.iter().enumerate() {
+                                            cell_div = cell_div.child(render_image_card(
+                                                writer,
+                                                img_n,
+                                                node_pos + 1 + r * 32 + c_idx * 8 + img_i,
+                                                None,
+                                                p,
+                                                cx,
+                                            ));
+                                        }
+                                    }
+                                    if !blk.text_content().trim().is_empty() {
+                                        cell_div = cell_div.child(render_preview_inline_text(
+                                            blk,
+                                            px(prose_size * 0.92),
+                                            if is_hdr {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::NORMAL
+                                            },
+                                            dimmed,
+                                            p,
+                                            cx,
+                                        ));
+                                    }
+                                }
+                                _ => {
+                                    let t = blk.text_content();
+                                    if !t.trim().is_empty() {
+                                        cell_div = cell_div.child(
+                                            div()
+                                                .text_size(px(prose_size * 0.92))
+                                                .text_color(rgb(p.prose_ink()))
+                                                .child(t),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        row_div = row_div.child(cell_div);
+                    }
+                    tbl = tbl.child(row_div);
+                }
+                stack = stack.child(tbl);
+            }
+            _ => {
+                let txt = child.text_content();
+                if !txt.trim().is_empty() {
+                    stack = stack.child(
+                        div()
+                            .w_full()
+                            .text_size(px(prose_size))
+                            .line_height(px(prose_size * 1.65))
+                            .text_color(rgb(p.prose_ink()))
+                            .child(txt),
+                    );
+                }
+            }
+        }
+    }
+
+    clickable(stack.into_any_element(), cx)
+}
+
+/// Compact horizontal inline image/badge renderer (e.g., GitHub shields.io
+/// badge rows inside `<p><a><img ...></a> ...</p>`), without full-width block
+/// wrappers or vertical captions underneath.
+fn render_inline_badge_image(
+    writer: &Writer,
+    node: &Node,
+    id_seed: usize,
+    p: Palette,
+    cx: &mut Context<Writer>,
+) -> AnyElement {
+    let src = node
+        .attrs()
+        .get("src")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let alt = node
+        .attrs()
+        .get("alt")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let is_http = crate::media::cache::is_allowed_remote_url(&src);
+    let mut ready_path: Option<std::path::PathBuf> = None;
+    let mut remote_state: Option<RemoteImageState> = None;
+
+    if is_http {
+        if writer.load_remote_images {
+            let state = writer.image_cache.state(&src);
+            if let RemoteImageState::Ready(ref path) = state {
+                ready_path = Some(path.clone());
+            } else if matches!(state, RemoteImageState::Idle)
+                && writer.image_cache.begin_fetch(&src, false)
+            {
+                let cache = writer.image_cache.clone();
+                let url_for_task = src.clone();
+                cx.spawn(async move |this, cx| {
+                    let _ = cx
+                        .background_executor()
+                        .spawn(async move { cache.fetch_blocking(&url_for_task) })
+                        .await;
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                })
+                .detach();
+            }
+            remote_state = Some(state);
+        }
+    } else {
+        ready_path = resolve_local_image_path(&src, writer.base_dir.as_deref());
+    }
+
+    if let Some(path) = ready_path {
+        let natural = cached_image_dimensions(writer, &path);
+        let (w, h) = match natural {
+            Some((nw, nh)) if nh > 0 => {
+                let (nw, nh) = (nw as f32, nh as f32);
+                let target_h = nh.clamp(16.0, 28.0);
+                let target_w = (nw * (target_h / nh)).round().max(16.0);
+                (Some(target_w), target_h)
+            }
+            _ => (None, 20.0),
+        };
+        let mut el = img(path)
+            .h(px(h))
+            .object_fit(ObjectFit::Contain)
+            .rounded(px(3.));
+        if let Some(w) = w {
+            el = el.w(px(w));
+        }
+        return div()
+            .id(("inline-badge", id_seed))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .child(el)
+            .into_any_element();
+    }
+
+    // Compact inline fallback pill (never a 720px-wide error box!)
+    let label = if !alt.is_empty() {
+        alt
+    } else {
+        "image".to_owned()
+    };
+    let is_failed = matches!(remote_state, Some(RemoteImageState::Failed(_)));
+    div()
+        .id(("inline-badge-fallback", id_seed))
+        .flex_shrink_0()
+        .h(px(22.))
+        .px(px(8.))
+        .rounded(px(4.))
+        .bg(rgb(p.rail))
+        .border_1()
+        .border_color(Hsla {
+            a: 0.55,
+            ..rgb(if is_failed { p.danger() } else { p.edge }).into()
+        })
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .text_size(px(11.))
+        .text_color(rgb(if is_failed { p.danger() } else { p.muted }))
+        .child(label)
+        .into_any_element()
 }
 
 fn render_image_card(
@@ -3313,45 +4048,72 @@ fn render_image_card(
             .into_any_element()
     } else {
         let caption = if alt.is_empty() { src.clone() } else { alt };
-        card.py(px(24.))
-            .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+        div()
+            .w_full()
+            .my(px(6.))
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(7.))
+            .bg(rgb(p.rail))
+            .border_1()
+            .border_color(Hsla {
+                a: 0.50,
+                ..rgb(p.edge).into()
+            })
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
             .child(
                 div()
-                    .text_color(rgb(p.muted))
-                    .child(icon("image").with_size(px(20.))),
-            )
-            .child(
-                div()
-                    .max_w(px(480.))
-                    .text_ellipsis()
-                    .text_size(px(12.5))
-                    .text_color(rgb(p.ink))
-                    .child(caption),
-            )
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(rgb(p.muted))
-                    .child(if is_other_remote {
-                        "暂不支持该协议的图片地址，请使用本地路径或 HTTPS 链接"
-                    } else {
-                        "本地图片路径未找到 · 切到源码视图可检查路径"
-                    }),
+                    .min_w_0()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(rgb(p.muted))
+                            .child(icon("image").with_size(px(15.))),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(rgb(p.ink))
+                            .truncate()
+                            .child(caption),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(rgb(p.muted))
+                            .truncate()
+                            .child(if is_other_remote {
+                                "暂不支持该协议"
+                            } else {
+                                "本地图片未找到"
+                            }),
+                    ),
             )
             .when_some(
                 (!writer.read_only).then_some(delete_pos).flatten(),
                 |d, dpos| {
                     d.child(
-                        UiButton::new(("img-missing-del", node_pos), "移除此图片块", p)
-                            .tone(ButtonTone::Ghost)
-                            .scale(ButtonScale::Sm)
-                            .icon("trash")
-                            .on_click(cx.listener(move |s, _, w, c| {
-                                if !s.read_only && s.prose.delete_block_at(dpos) {
-                                    s.after_prose_edit(w, c);
-                                }
-                                s.focus(w, c);
-                            })),
+                        div()
+                            .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                            .child(
+                                UiButton::new(("img-missing-del", node_pos), "移除", p)
+                                    .tone(ButtonTone::Ghost)
+                                    .scale(ButtonScale::Sm)
+                                    .icon("trash")
+                                    .on_click(cx.listener(move |s, _, w, c| {
+                                        if !s.read_only && s.prose.delete_block_at(dpos) {
+                                            s.after_prose_edit(w, c);
+                                        }
+                                        s.focus(w, c);
+                                    })),
+                            ),
                     )
                 },
             )

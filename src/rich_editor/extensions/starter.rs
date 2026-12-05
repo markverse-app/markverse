@@ -250,7 +250,13 @@ pub mod nodes {
                 group: Some("block".into()),
                 code: true,
                 defining: true,
-                attrs: vec![("language".into(), attr(Some(Value::Null)))],
+                // `raw` names Markdown the schema has no node for (front
+                // matter, HTML, math, definitions, footnotes): the block's
+                // text is that source, written back as it was.
+                attrs: vec![
+                    ("language".into(), attr(Some(Value::Null))),
+                    ("raw".into(), attr(Some(Value::Null))),
+                ],
                 ..Default::default()
             },
         )
@@ -499,9 +505,15 @@ pub mod marks {
                     );
                     Some(attrs)
                 })],
+                // A reference link (`[text][label]`) keeps its label and
+                // kind, and the URL its definition gave, so it is written
+                // back as a reference while that URL is unchanged.
                 attrs: vec![
                     ("href".into(), attr(None)),
                     ("title".into(), attr(Some(Value::Null))),
+                    ("reference".into(), attr(Some(Value::Null))),
+                    ("referenceKind".into(), attr(Some(Value::Null))),
+                    ("referenceHref".into(), attr(Some(Value::Null))),
                 ],
                 inclusive: false,
                 exitable: true,
@@ -621,6 +633,21 @@ pub mod marks {
                             .then(Attrs::new)
                     }),
                 ],
+                ..Default::default()
+            },
+        )
+    }
+
+    /// Markdown source the schema has no mark or node for (inline math,
+    /// footnote references, image references, inline HTML), kept as its
+    /// text and written back verbatim. `kind` names the construct.
+    pub fn raw() -> (String, MarkSpec) {
+        (
+            "raw".into(),
+            MarkSpec {
+                to_dom: Some(DomOutputSpec::tag("code").hole()),
+                attrs: vec![("kind".into(), attr(Some(Value::Null)))],
+                inclusive: false,
                 ..Default::default()
             },
         )

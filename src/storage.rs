@@ -137,13 +137,24 @@ pub fn create(path: &Path, source: Arc<str>) -> io::Result<FileSnapshot> {
         .ok_or_else(|| io::Error::other("请输入文件名"))?;
     let path = fs::canonicalize(path.parent().unwrap_or(Path::new(".")))?.join(name);
     let temp = write_temp(&path, &source, None)?;
-    fs::hard_link(&temp.0, &path).map_err(|error| {
+    if let Err(error) = fs::hard_link(&temp.0, &path) {
         if error.kind() == io::ErrorKind::AlreadyExists {
-            io::Error::new(error.kind(), "此位置已有文件，请选择新名称")
-        } else {
-            error
+            return Err(io::Error::new(error.kind(), "此位置已有文件，请选择新名称"));
         }
-    })?;
+        let mut dest = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|open_err| {
+                if open_err.kind() == io::ErrorKind::AlreadyExists {
+                    io::Error::new(open_err.kind(), "此位置已有文件，请选择新名称")
+                } else {
+                    error
+                }
+            })?;
+        dest.write_all(source.as_bytes())?;
+        dest.sync_all()?;
+    }
     let permissions = fs::metadata(&path)?.permissions();
     Ok(FileSnapshot {
         path,

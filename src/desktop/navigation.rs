@@ -84,7 +84,7 @@ impl Workbench {
                                 head: boundary(selection.head),
                             });
                             writer.editor.reproject();
-                            writer.sync_from_source();
+                            writer.replace_prose_from_source();
                             writer.mode(writer.editor.source_mode(), writer.read_only, w, c);
                         });
                         s.tabs[index].saved = file.source.clone();

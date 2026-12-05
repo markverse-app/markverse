@@ -1196,9 +1196,15 @@ impl Workbench {
             let base_pl = if has_subfolders { 14.0_f32 } else { 20.0_f32 };
             let depth_step = 16.0_f32;
             for (index, file) in self.files.iter().enumerate() {
-                if !query.is_empty() && !file.path.to_string_lossy().to_lowercase().contains(&query)
-                {
-                    continue;
+                if !query.is_empty() {
+                    let rel = self
+                        .folder
+                        .as_ref()
+                        .and_then(|root| file.path.strip_prefix(root).ok())
+                        .unwrap_or(&file.path);
+                    if !rel.to_string_lossy().to_lowercase().contains(&query) {
+                        continue;
+                    }
                 }
                 if query.is_empty()
                     && self
@@ -1851,13 +1857,16 @@ impl Render for Workbench {
         if has_panel {
             self.presented_panel = self.panel.clone();
         }
-        let presence = Presence::new("workbench-panel", has_panel)
-            .transition(Transition::new(Duration::from_millis(if has_panel {
-                130
-            } else {
-                90
-            })))
-            .sample(window, cx);
+        let presence = Presence::new(
+            SharedString::from(format!("workbench-panel-{}", self.panel_epoch)),
+            has_panel,
+        )
+        .transition(Transition::new(Duration::from_millis(if has_panel {
+            130
+        } else {
+            90
+        })))
+        .sample(window, cx);
         // Build the overlay before assembling the workbench. Passing the large
         // root div through when_some while building a dialog multiplies debug
         // stack frames on Windows.
@@ -2059,6 +2068,19 @@ impl Render for Workbench {
                     s.last_mouse = Some(pos);
                 }
             }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|s, _, w, c| {
+                    // Clicking blank chrome outside the editor collapses any open raw HTML/YAML/Math block.
+                    s.writer().update(c, |writer, c| {
+                        if writer.caret_placed && writer.prose.in_raw_block() {
+                            writer.caret_placed = false;
+                            writer.prose_overlay_dirty = true;
+                            writer.changed(w, c);
+                        }
+                    });
+                }),
+            )
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|s, _, _, c| {
@@ -2089,6 +2111,8 @@ impl Render for Workbench {
                 s.activate((s.active + s.tabs.len() - 1) % s.tabs.len(), w, c)
             }))
             .on_action(cx.listener(|s, _: &Search, w, c| s.open_search(w, c)))
+            .on_action(cx.listener(|s, _: &OpenReplace, w, c| s.open_replace(w, c)))
+            .on_action(cx.listener(|s, _: &FolderSearch, w, c| s.open_folder_search(w, c)))
             .on_action(cx.listener(|s, _: &Appearance, w, c| s.show_panel(Panel::Appearance, w, c)))
             .on_action(cx.listener(|s, _: &EditLink, w, c| s.open_link(w, c)))
             .on_action(cx.listener(|s, _: &ToggleSource, w, c| {

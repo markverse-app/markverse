@@ -1,5 +1,37 @@
 use std::{fmt, ops::Range, sync::Arc};
 
+/// Most undoable changes a document retains.
+pub const MAX_UNDO_ENTRIES: usize = 2_000;
+/// Most text (removed plus inserted bytes) undo history retains; the newest
+/// change is always kept, however large.
+pub const MAX_UNDO_BYTES: usize = 32 * 1024 * 1024;
+
+/// Where `new` differs from `old`: `(start, old_end, new_end)` such that
+/// replacing `old[start..old_end]` with `new[start..new_end]` turns `old`
+/// into `new`. Offsets lie on UTF-8 boundaries of both strings.
+pub fn changed_span(old: &str, new: &str) -> (usize, usize, usize) {
+    let mut start = old
+        .bytes()
+        .zip(new.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !old.is_char_boundary(start) || !new.is_char_boundary(start) {
+        start -= 1;
+    }
+    let max_suffix = old.len().min(new.len()) - start;
+    let mut suffix = old
+        .bytes()
+        .rev()
+        .zip(new.bytes().rev())
+        .take(max_suffix)
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !old.is_char_boundary(old.len() - suffix) || !new.is_char_boundary(new.len() - suffix) {
+        suffix -= 1;
+    }
+    (start, old.len() - suffix, new.len() - suffix)
+}
+
 /// UTF-8 byte offsets into the committed source, preserving selection direction.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Selection {
@@ -188,7 +220,24 @@ impl Document {
         self.revision += 1;
         self.undo.push(change);
         self.redo.clear();
+        self.trim_history();
         Ok(true)
+    }
+
+    fn trim_history(&mut self) {
+        let mut bytes = 0usize;
+        let mut keep = 0usize;
+        for change in self.undo.iter().rev() {
+            bytes = bytes.saturating_add(change.removed.len() + change.inserted.len());
+            if keep >= MAX_UNDO_ENTRIES || (keep > 0 && bytes > MAX_UNDO_BYTES) {
+                break;
+            }
+            keep += 1;
+        }
+        let drop = self.undo.len() - keep;
+        if drop > 0 {
+            self.undo.drain(..drop);
+        }
     }
 
     pub fn replace_selection(&mut self, text: &str) -> Result<bool, EditError> {

@@ -21,4 +21,4 @@ Markdown files, linked resources, and model output are untrusted data.
 - Credentials must use the operating system's secret store when provider settings are implemented.
 - Logs and issue attachments must not contain document contents or secrets unless the user deliberately includes them.
 
-The application persists local documents and recovery data. It has no AI provider. Native reading blocks automatic remote images; HTTP(S) links open only on explicit activation. Recovery and configuration data is not encrypted.
+The application persists local documents and recovery data. Optional BYOK AI assistance and remote HTTPS image loading are both disabled by default; enabling AI stores provider API keys in the operating system keyring and only sends explicitly chosen context. HTTP(S) links open only on explicit activation. Recovery and configuration data is not encrypted.

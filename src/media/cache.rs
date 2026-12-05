@@ -111,8 +111,12 @@ impl RemoteImageCache {
             .build()
             .into();
 
+        let encoded_url = url::Url::parse(url)
+            .map(|u| u.to_string())
+            .unwrap_or_else(|_| url.to_owned());
+
         let mut resp = agent
-            .get(url)
+            .get(&encoded_url)
             .call()
             .map_err(|e| format!("远程图片下载失败：{e}"))?;
 
@@ -155,7 +159,7 @@ impl RemoteImageCache {
 }
 
 pub fn is_allowed_remote_url(url: &str) -> bool {
-    url.starts_with("https://") || url.starts_with("http://")
+    url.starts_with("https://")
 }
 
 fn url_hash(url: &str) -> String {

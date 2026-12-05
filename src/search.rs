@@ -142,3 +142,84 @@ impl Search {
         Ok(Some((range, output)))
     }
 }
+
+/// A single text hit returned by [`search_folder`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderMatch {
+    pub path: std::path::PathBuf,
+    pub line: usize,
+    pub byte_offset: usize,
+    pub snippet: String,
+}
+
+const MAX_FOLDER_SEARCH_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Case-insensitive full-text search across a list of Markdown files, bounded
+/// by `max_matches` and skipping files larger than 4 MiB or non-UTF-8.
+pub fn search_folder(
+    files: &[std::path::PathBuf],
+    query: &str,
+    max_matches: usize,
+) -> Vec<FolderMatch> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() || max_matches == 0 {
+        return Vec::new();
+    }
+    let mut hits = Vec::new();
+    for path in files {
+        if hits.len() >= max_matches {
+            break;
+        }
+        let Ok(meta) = std::fs::metadata(path) else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() > MAX_FOLDER_SEARCH_FILE_BYTES {
+            continue;
+        }
+        let Ok(content) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        let mut line_start = 0usize;
+        for (line_idx, raw_line) in content.split('\n').enumerate() {
+            let line = raw_line.trim_end_matches('\r');
+            if line.to_lowercase().contains(&needle) {
+                let snippet: String = line.trim().chars().take(120).collect();
+                hits.push(FolderMatch {
+                    path: path.clone(),
+                    line: line_idx + 1,
+                    byte_offset: line_start,
+                    snippet,
+                });
+                if hits.len() >= max_matches {
+                    break;
+                }
+            }
+            line_start += raw_line.len() + 1;
+        }
+    }
+    hits
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_search_finds_case_insensitive_matches_and_respects_cap() {
+        let dir = std::env::temp_dir().join(format!("mv-fsearch-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let a = dir.join("a.md");
+        let b = dir.join("b.md");
+        std::fs::write(&a, "# Intro\nHello MarkVerse\nsecond line\n").unwrap();
+        std::fs::write(&b, "markverse is fast\nMARKVERSE rocks\n").unwrap();
+
+        let hits = search_folder(&[a.clone(), b.clone()], "markverse", 2);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].path, a);
+        assert_eq!(hits[0].line, 2);
+        assert_eq!(hits[1].path, b);
+        assert_eq!(hits[1].line, 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
