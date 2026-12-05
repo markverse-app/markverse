@@ -696,34 +696,53 @@ impl Workbench {
                     .gap(px(2.))
                     .overflow_x_scroll()
                     .track_scroll(&self.tab_scroll)
-                    .children(tabs)
+                    .on_scroll(cx.listener(|s, ev: &ScrollEvent, _w, c| {
+                        let delta = ev.delta.pixel_delta(px(28.));
+                        let dx = if f32::from(delta.x).abs() > 0.1 {
+                            delta.x
+                        } else {
+                            delta.y
+                        };
+                        if f32::from(dx).abs() > 0.1 {
+                            let cur = s.tab_scroll.offset();
+                            let max_x = f32::from(s.tab_scroll.max_offset().x).max(0.0);
+                            let next_x = (f32::from(cur.x) + f32::from(dx)).clamp(-max_x, 0.0);
+                            s.tab_scroll.set_offset(point(px(next_x), cur.y));
+                            c.notify();
+                        }
+                    }))
+                    .children(tabs),
+            )
+            .child(
+                div()
+                    .pl(px(6.))
+                    .ml(px(2.))
+                    .border_l_1()
+                    .border_color(Hsla {
+                        a: 0.42 * chrome_opacity * progress,
+                        ..rgb(p.edge).into()
+                    })
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(1.))
                     .child(
-                        div()
-                            .pl(px(4.))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .gap(px(1.))
-                            .child(
-                                button(
-                                    "new-tab",
-                                    "plus",
-                                    platform::labeled_shortcut("新建文档", "N"),
-                                    p,
-                                    cx,
-                                )
-                                .compact()
-                                .quiet()
-                                .on_click(cx.listener(|s, _, w, c| s.new_document(w, c))),
-                            )
-                            .child(
-                                button("all-tabs", "chevron", "所有打开的文档", p, cx)
-                                    .compact()
-                                    .quiet()
-                                    .on_click(
-                                        cx.listener(|s, _, w, c| s.show_panel(Panel::Tabs, w, c)),
-                                    ),
-                            ),
+                        button(
+                            "new-tab",
+                            "plus",
+                            platform::labeled_shortcut("新建文档", "N"),
+                            p,
+                            cx,
+                        )
+                        .compact()
+                        .quiet()
+                        .on_click(cx.listener(|s, _, w, c| s.new_document(w, c))),
+                    )
+                    .child(
+                        button("all-tabs", "chevron", "所有打开的文档", p, cx)
+                            .compact()
+                            .quiet()
+                            .on_click(cx.listener(|s, _, w, c| s.show_panel(Panel::Tabs, w, c))),
                     ),
             )
     }
