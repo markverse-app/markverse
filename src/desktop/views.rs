@@ -496,6 +496,30 @@ impl Workbench {
                                 .active(self.search_open)
                                 .on_click(cx.listener(|s, _, w, c| s.open_search(w, c))),
                             )
+                            .child({
+                                use crate::preferences::AppearanceMode;
+                                let (mode_icon, mode_tip, next_mode) = match self.prefs.appearance {
+                                    AppearanceMode::Light => {
+                                        ("sun", "浅色模式（点击切换深色）", AppearanceMode::Dark)
+                                    }
+                                    AppearanceMode::Dark => (
+                                        "moon",
+                                        "深色模式（点击切换跟随系统）",
+                                        AppearanceMode::System,
+                                    ),
+                                    AppearanceMode::System => (
+                                        "appearance",
+                                        "跟随系统（点击切换浅色）",
+                                        AppearanceMode::Light,
+                                    ),
+                                };
+                                button("appearance-cycle", mode_icon, mode_tip, p, cx)
+                                    .compact()
+                                    .quiet()
+                                    .on_click(cx.listener(move |s, _, w, c| {
+                                        s.set_appearance(next_mode, w, c);
+                                    }))
+                            })
                             .child(
                                 button(
                                     "appearance",

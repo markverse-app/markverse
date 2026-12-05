@@ -37,6 +37,8 @@ impl AssetSource for Assets {
             "focus",
             "exit-focus",
             "appearance",
+            "sun",
+            "moon",
             "settings",
             "github",
             "bold",
