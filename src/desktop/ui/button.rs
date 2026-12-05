@@ -250,6 +250,7 @@ impl RenderOnce for UiButton {
                     .hover(bg)
                     .active(bg),
             )
+            .bg(bg)
             .child(
                 div()
                     .flex()

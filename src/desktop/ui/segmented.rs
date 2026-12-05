@@ -83,6 +83,15 @@ impl UiSegmented {
                 cx,
             );
 
+            let hover_bg: Hsla = if active {
+                rgb(p.paper).into()
+            } else {
+                Hsla {
+                    a: if p.dark { 0.35 } else { 0.50 },
+                    ..rgb(p.paper).into()
+                }
+            };
+            let active_bg: Hsla = rgb(p.paper).into();
             row = row.child(
                 Button::new((prefix, idx))
                     .h(px(25.))
@@ -96,16 +105,10 @@ impl UiSegmented {
                         ButtonCustomVariant::new(cx)
                             .color(bg)
                             .foreground(fg)
-                            .hover(if active {
-                                rgb(p.paper).into()
-                            } else {
-                                Hsla {
-                                    a: if p.dark { 0.35 } else { 0.50 },
-                                    ..rgb(p.paper).into()
-                                }
-                            })
-                            .active(rgb(p.paper).into()),
+                            .hover(hover_bg)
+                            .active(active_bg),
                     )
+                    .bg(bg)
                     .when(active, |b| b.shadow_xs())
                     .label(*label)
                     .on_click(cx.listener(move |s, _, w, c| cb(s, val, w, c))),

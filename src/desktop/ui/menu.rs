@@ -376,6 +376,7 @@ impl RenderOnce for UiMenuRow {
                     .hover(bg)
                     .active(pressed_bg),
             )
+            .bg(bg)
             .child(
                 div()
                     .w_full()

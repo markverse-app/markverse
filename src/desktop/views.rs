@@ -150,6 +150,16 @@ impl Workbench {
             window,
             cx,
         );
+        let mode_hover: Hsla = if is_preview {
+            p.accent_soft(if p.dark { 0.26 } else { 0.17 })
+        } else {
+            rgb(p.hover).into()
+        };
+        let mode_active: Hsla = if is_preview {
+            p.accent_soft(if p.dark { 0.34 } else { 0.23 })
+        } else {
+            rgb(p.pressed).into()
+        };
         let mode_button = Button::new("mode-toggle")
             .h(px(26.))
             .px(px(if is_preview { 10. } else { 9. }))
@@ -169,17 +179,10 @@ impl Workbench {
                 ButtonCustomVariant::new(cx)
                     .color(mode_bg)
                     .foreground(mode_fg)
-                    .hover(if is_preview {
-                        p.accent_soft(if p.dark { 0.26 } else { 0.17 })
-                    } else {
-                        rgb(p.hover).into()
-                    })
-                    .active(if is_preview {
-                        p.accent_soft(if p.dark { 0.34 } else { 0.23 })
-                    } else {
-                        rgb(p.pressed).into()
-                    }),
+                    .hover(mode_hover)
+                    .active(mode_active),
             )
+            .bg(mode_bg)
             .child(
                 div()
                     .flex()
@@ -815,64 +818,54 @@ impl Workbench {
                     } else {
                         div().w(px(18.)).flex_shrink_0().into_any_element()
                     })
-                    .child(
+                    .child({
+                        let toc_bg: Hsla = if is_current {
+                            rgb(surface.nav_selected_bg(false)).into()
+                        } else {
+                            transparent_black()
+                        };
+                        let toc_hover: Hsla = if is_current {
+                            rgb(surface.nav_selected_hover_bg(false)).into()
+                        } else {
+                            rgb(surface.hover).into()
+                        };
+                        let toc_fg: Hsla = rgb(if is_current {
+                            surface.accent
+                        } else if level == min_level {
+                            surface.ink
+                        } else {
+                            surface.muted
+                        })
+                        .into();
                         Button::new(("heading", pos))
                             .ghost()
                             .flex_1()
                             .min_w_0()
                             .h(px(27.))
-                            .px(px(6.))
+                            .px(px(8.))
                             .rounded(px(6.))
                             .justify_start()
                             .custom(
                                 ButtonCustomVariant::new(cx)
-                                    .color(if is_current {
-                                        surface.accent_soft(if surface.dark { 0.16 } else { 0.09 })
-                                    } else {
-                                        transparent_black()
-                                    })
-                                    .foreground(
-                                        rgb(if is_current || level == min_level {
-                                            surface.ink
-                                        } else {
-                                            surface.muted
-                                        })
-                                        .into(),
-                                    )
-                                    .hover(rgb(surface.hover).into())
+                                    .color(toc_bg)
+                                    .foreground(toc_fg)
+                                    .hover(toc_hover)
                                     .active(rgb(surface.pressed).into()),
                             )
+                            .bg(toc_bg)
                             .accessibility_label(title.clone())
                             .child(
                                 div()
                                     .w_full()
                                     .min_w_0()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .when(is_current, |d| {
-                                        d.child(
-                                            div()
-                                                .w(px(2.))
-                                                .h(px(11.))
-                                                .rounded_full()
-                                                .flex_shrink_0()
-                                                .bg(rgb(surface.accent)),
-                                        )
-                                    })
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .text_ellipsis()
-                                            .text_size(px(if level == min_level {
-                                                f32::from(self.prefs.ui_scale) - 0.5
-                                            } else {
-                                                f32::from(self.prefs.ui_scale) - 1.0
-                                            }))
-                                            .font_weight(FontWeight::NORMAL)
-                                            .child(title),
-                                    ),
+                                    .text_ellipsis()
+                                    .text_size(px(if level == min_level {
+                                        f32::from(self.prefs.ui_scale) - 0.5
+                                    } else {
+                                        f32::from(self.prefs.ui_scale) - 1.0
+                                    }))
+                                    .font_weight(FontWeight::NORMAL)
+                                    .child(title),
                             )
                             .on_click(cx.listener(move |s, _, w, c| {
                                 s.writer()
@@ -883,8 +876,8 @@ impl Workbench {
                                 }
                                 s.focus_writer(w, c);
                                 c.notify();
-                            })),
-                    ),
+                            }))
+                    }),
             );
         }
         div()
@@ -898,8 +891,24 @@ impl Workbench {
     fn sidebar_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.p();
         let ui = f32::from(self.prefs.ui_scale);
-        let active_path = self.tabs[self.active].path.clone();
+        let active_path_key = self.tabs[self.active]
+            .path
+            .as_ref()
+            .map(|ap| recent_path_key(&ap.to_string_lossy()));
         let query = self.folder_filter.read(cx).value().to_lowercase();
+        let inactive_label_fg = theme::mix_rgb(p.ink, p.muted, 0.24);
+        let section_divider = |p: Palette| {
+            div()
+                .h(px(1.))
+                .flex_shrink_0()
+                .mx(px(8.))
+                .mt(px(7.))
+                .mb(px(4.))
+                .bg(Hsla {
+                    a: 0.42,
+                    ..rgb(p.edge).into()
+                })
+        };
         let mut entries = div()
             .id("navigation-list")
             .size_full()
@@ -909,7 +918,7 @@ impl Workbench {
             .py(px(6.))
             .flex()
             .flex_col()
-            .gap(px(2.));
+            .gap(px(1.5));
 
         // ── Section 1: 已打开 (Open Documents) ──────────────────────────────
         entries = entries.child(
@@ -989,15 +998,34 @@ impl Workbench {
                 let active = index == self.active;
                 let dirty = tab.dirty(cx);
                 let title = display_note_name(&tab.name, self.prefs.hide_md_ext);
+                let row_bg: Hsla = if active {
+                    rgb(p.nav_selected_bg(true)).into()
+                } else {
+                    transparent_black()
+                };
+                let hover_bg: Hsla = if active {
+                    rgb(p.nav_selected_hover_bg(true)).into()
+                } else {
+                    rgb(p.hover).into()
+                };
+                let fg_hex = if active { p.ink } else { inactive_label_fg };
                 entries = entries.child(
                     Button::new(("file", tab.id))
                         .ghost()
                         .h(px(28.))
                         .w_full()
-                        .px(px(8.))
-                        .rounded(px(6.))
+                        .pl(px(20.))
+                        .pr(px(8.))
+                        .rounded(px(6.5))
                         .justify_start()
-                        .when(active, |b| b.bg(rgb(p.hover)))
+                        .custom(
+                            ButtonCustomVariant::new(cx)
+                                .color(row_bg)
+                                .foreground(rgb(fg_hex).into())
+                                .hover(hover_bg)
+                                .active(rgb(p.pressed).into()),
+                        )
+                        .bg(row_bg)
                         .accessibility_label(tab.name.clone())
                         .tooltip(tab.file.as_ref().map_or_else(
                             || tab.name.clone(),
@@ -1009,21 +1037,16 @@ impl Workbench {
                                 .min_w_0()
                                 .flex()
                                 .items_center()
-                                .gap(px(6.))
+                                .gap(px(7.))
                                 .text_size(px(ui - 0.5))
                                 .font_weight(FontWeight::NORMAL)
-                                .text_color(rgb(if active { p.ink } else { p.muted }))
-                                .when(active, |d| {
-                                    d.child(
-                                        div()
-                                            .w(px(2.))
-                                            .h(px(11.))
-                                            .rounded_full()
-                                            .flex_shrink_0()
-                                            .bg(rgb(p.accent)),
-                                    )
-                                })
-                                .child(icon("file").with_size(px(13.)).flex_shrink_0())
+                                .text_color(rgb(fg_hex))
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_color(rgb(if active { p.accent } else { p.muted }))
+                                        .child(icon("file").with_size(px(13.5))),
+                                )
                                 .child(div().flex_1().min_w_0().text_ellipsis().child(title))
                                 .when(dirty, |d| {
                                     d.child(
@@ -1047,9 +1070,8 @@ impl Workbench {
             .and_then(|f| f.file_name())
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "本地目录".into());
-        entries = entries.child(
+        entries = entries.child(section_divider(p)).child(
             div()
-                .mt(px(8.))
                 .h(px(26.))
                 .px(px(4.))
                 .flex()
@@ -1119,7 +1141,8 @@ impl Workbench {
             if self.loading {
                 entries = entries.child(
                     div()
-                        .px(px(10.))
+                        .pl(px(20.))
+                        .pr(px(10.))
                         .py(px(6.))
                         .text_size(px(12.))
                         .text_color(rgb(p.muted))
@@ -1128,7 +1151,8 @@ impl Workbench {
             } else if self.files.is_empty() {
                 entries = entries.child(
                     div()
-                        .px(px(10.))
+                        .pl(px(20.))
+                        .pr(px(10.))
                         .py(px(8.))
                         .text_size(px(12.))
                         .text_color(Hsla {
@@ -1142,6 +1166,9 @@ impl Workbench {
                         }),
                 );
             }
+            let has_subfolders = self.files.iter().any(|f| f.directory);
+            let base_pl = if has_subfolders { 14.0_f32 } else { 20.0_f32 };
+            let depth_step = 16.0_f32;
             for (index, file) in self.files.iter().enumerate() {
                 if !query.is_empty() && !file.path.to_string_lossy().to_lowercase().contains(&query)
                 {
@@ -1159,34 +1186,50 @@ impl Workbench {
                 let directory = file.directory;
                 let is_collapsed = directory && self.collapsed.contains(&file.path);
                 let is_active_file = !directory
-                    && active_path.as_ref().is_some_and(|ap| {
-                        #[cfg(target_os = "windows")]
-                        {
-                            ap.to_string_lossy()
-                                .eq_ignore_ascii_case(&file.path.to_string_lossy())
-                        }
-                        #[cfg(not(target_os = "windows"))]
-                        {
-                            ap == &file.path
-                        }
-                    });
+                    && active_path_key
+                        .as_deref()
+                        .is_some_and(|ak| ak == recent_path_key(&file.path.to_string_lossy()));
                 let label = if directory {
                     file.name.clone()
                 } else {
                     display_note_name(&file.name, self.prefs.hide_md_ext)
                 };
                 let doc_count = file.doc_count;
-                let indent = file.depth as f32 * 14.;
-                entries = entries.child(
+                let depth = file.depth;
+                let indent = depth as f32 * depth_step;
+                let row_bg: Hsla = if is_active_file {
+                    rgb(p.nav_selected_bg(true)).into()
+                } else {
+                    transparent_black()
+                };
+                let hover_bg: Hsla = if is_active_file {
+                    rgb(p.nav_selected_hover_bg(true)).into()
+                } else {
+                    rgb(p.hover).into()
+                };
+                let fg_hex = if is_active_file || directory {
+                    p.ink
+                } else {
+                    inactive_label_fg
+                };
+
+                let mut row_wrap = div().relative().w_full().child(
                     Button::new(("folder-file", index))
                         .ghost()
                         .h(px(28.))
                         .w_full()
-                        .pl(px(6. + indent))
+                        .pl(px(base_pl + indent))
                         .pr(px(8.))
-                        .rounded(px(6.))
+                        .rounded(px(6.5))
                         .justify_start()
-                        .when(is_active_file, |b| b.bg(rgb(p.hover)))
+                        .custom(
+                            ButtonCustomVariant::new(cx)
+                                .color(row_bg)
+                                .foreground(rgb(fg_hex).into())
+                                .hover(hover_bg)
+                                .active(rgb(p.pressed).into()),
+                        )
+                        .bg(row_bg)
                         .accessibility_label(file.name.clone())
                         .tooltip(crate::storage::display_path(&file.path))
                         .child(
@@ -1195,57 +1238,45 @@ impl Workbench {
                                 .min_w_0()
                                 .flex()
                                 .items_center()
-                                .gap(px(5.))
+                                .gap(px(if has_subfolders { 5. } else { 7. }))
                                 .text_size(px(ui - 0.5))
                                 .font_weight(FontWeight::NORMAL)
-                                .text_color(rgb(if is_active_file || directory {
-                                    p.ink
-                                } else {
-                                    p.muted
-                                }))
-                                .when(directory, |d| {
-                                    d.child(
-                                        div()
-                                            .size(px(14.))
-                                            .flex_shrink_0()
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .text_color(rgb(p.muted))
-                                            .child(
-                                                icon(if is_collapsed {
-                                                    "chevron-right"
-                                                } else {
-                                                    "chevron"
-                                                })
-                                                .with_size(px(12.)),
-                                            ),
-                                    )
-                                })
-                                .when(!directory && is_active_file, |d| {
-                                    d.child(
-                                        div()
-                                            .w(px(2.))
-                                            .h(px(11.))
-                                            .rounded_full()
-                                            .flex_shrink_0()
-                                            .bg(rgb(p.accent)),
-                                    )
-                                })
-                                .when(!directory && !is_active_file && file.depth > 0, |d| {
-                                    d.child(
-                                        div().w(px(1.)).h(px(14.)).mr(px(4.)).flex_shrink_0().bg(
-                                            Hsla {
-                                                a: 0.50,
-                                                ..rgb(p.edge).into()
-                                            },
-                                        ),
-                                    )
+                                .text_color(rgb(fg_hex))
+                                .when(has_subfolders, |d| {
+                                    if directory {
+                                        d.child(
+                                            div()
+                                                .size(px(14.))
+                                                .flex_shrink_0()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_color(rgb(p.muted))
+                                                .child(
+                                                    icon(if is_collapsed {
+                                                        "chevron-right"
+                                                    } else {
+                                                        "chevron"
+                                                    })
+                                                    .with_size(px(12.)),
+                                                ),
+                                        )
+                                    } else {
+                                        d.child(div().w(px(14.)).flex_shrink_0())
+                                    }
                                 })
                                 .child(
-                                    icon(if directory { "folder" } else { "file" })
-                                        .with_size(px(13.))
-                                        .flex_shrink_0(),
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_color(rgb(if is_active_file {
+                                            p.accent
+                                        } else {
+                                            p.muted
+                                        }))
+                                        .child(
+                                            icon(if directory { "folder" } else { "file" })
+                                                .with_size(px(13.5)),
+                                        ),
                                 )
                                 .child(div().flex_1().min_w_0().text_ellipsis().child(label))
                                 .when(directory && doc_count > 0, |d| {
@@ -1272,6 +1303,23 @@ impl Workbench {
                             }
                         })),
                 );
+                // Continuous vertical tree guide rails for nested depth levels
+                for level in 0..depth {
+                    let guide_x = base_pl + (level as f32) * depth_step + 6.5;
+                    row_wrap = row_wrap.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left(px(guide_x))
+                            .w(px(1.))
+                            .bg(Hsla {
+                                a: 0.42,
+                                ..rgb(p.edge).into()
+                            }),
+                    );
+                }
+                entries = entries.child(row_wrap);
             }
         }
 
@@ -1291,62 +1339,56 @@ impl Workbench {
             .cloned()
             .collect();
         if !recent_unopened.is_empty() {
-            entries = entries.child(
-                div()
-                    .mt(px(8.))
-                    .h(px(26.))
-                    .px(px(4.))
-                    .flex()
-                    .items_center()
-                    .child(
-                        Button::new("sec-recent-toggle")
-                            .ghost()
-                            .flex_1()
-                            .min_w_0()
-                            .h(px(24.))
-                            .px(px(4.))
-                            .rounded(px(5.))
-                            .justify_start()
-                            .child(
-                                div()
-                                    .w_full()
-                                    .min_w_0()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(5.))
-                                    .text_size(px(ui - 1.5))
-                                    .font_weight(FontWeight::NORMAL)
-                                    .text_color(Hsla {
-                                        a: 0.76,
-                                        ..rgb(p.muted).into()
+            entries = entries.child(section_divider(p)).child(
+                div().h(px(26.)).px(px(4.)).flex().items_center().child(
+                    Button::new("sec-recent-toggle")
+                        .ghost()
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(24.))
+                        .px(px(4.))
+                        .rounded(px(5.))
+                        .justify_start()
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.))
+                                .text_size(px(ui - 1.5))
+                                .font_weight(FontWeight::NORMAL)
+                                .text_color(Hsla {
+                                    a: 0.76,
+                                    ..rgb(p.muted).into()
+                                })
+                                .child(
+                                    icon(if self.sec_recent_collapsed {
+                                        "chevron-right"
+                                    } else {
+                                        "chevron"
                                     })
-                                    .child(
-                                        icon(if self.sec_recent_collapsed {
-                                            "chevron-right"
-                                        } else {
-                                            "chevron"
+                                    .with_size(px(12.))
+                                    .flex_shrink_0(),
+                                )
+                                .child(div().flex_shrink_0().child("最近浏览"))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(px(ui - 2.5))
+                                        .text_color(Hsla {
+                                            a: 0.58,
+                                            ..rgb(p.muted).into()
                                         })
-                                        .with_size(px(12.))
-                                        .flex_shrink_0(),
-                                    )
-                                    .child(div().flex_shrink_0().child("最近浏览"))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .text_size(px(ui - 2.5))
-                                            .text_color(Hsla {
-                                                a: 0.58,
-                                                ..rgb(p.muted).into()
-                                            })
-                                            .child(format!("{}", recent_unopened.len())),
-                                    ),
-                            )
-                            .on_click(cx.listener(|s, _, _, c| {
-                                s.sec_recent_collapsed = !s.sec_recent_collapsed;
-                                c.notify();
-                            })),
-                    ),
+                                        .child(format!("{}", recent_unopened.len())),
+                                ),
+                        )
+                        .on_click(cx.listener(|s, _, _, c| {
+                            s.sec_recent_collapsed = !s.sec_recent_collapsed;
+                            c.notify();
+                        })),
+                ),
             );
             if !self.sec_recent_collapsed {
                 for (r_idx, raw_path) in recent_unopened.into_iter().enumerate() {
@@ -1361,10 +1403,11 @@ impl Workbench {
                             .ghost()
                             .h(px(27.))
                             .w_full()
-                            .px(px(8.))
-                            .rounded(px(6.))
+                            .pl(px(20.))
+                            .pr(px(8.))
+                            .rounded(px(6.5))
                             .justify_start()
-                            .text_size(px(12.))
+                            .text_size(px(ui - 0.5))
                             .text_color(rgb(p.muted))
                             .row("file", label)
                             .tooltip(crate::storage::display_path(&pb))

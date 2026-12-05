@@ -724,6 +724,11 @@ impl Workbench {
                     } else {
                         transparent_black()
                     };
+                    let hover_bg: Hsla = if active {
+                        p.accent_soft(if p.dark { 0.24 } else { 0.14 })
+                    } else {
+                        rgb(p.hover).into()
+                    };
                     let hover_cb = hover_sync(index);
                     menu = menu.child(
                         div()
@@ -741,13 +746,10 @@ impl Workbench {
                                         ButtonCustomVariant::new(cx)
                                             .color(row_bg)
                                             .foreground(rgb(p.ink).into())
-                                            .hover(if active {
-                                                p.accent_soft(if p.dark { 0.24 } else { 0.14 })
-                                            } else {
-                                                rgb(p.hover).into()
-                                            })
+                                            .hover(hover_bg)
                                             .active(rgb(p.pressed).into()),
                                     )
+                                    .bg(row_bg)
                                     .accessibility_label(format!("{}，{}", tab.name, detail))
                                     .tooltip(detail.clone())
                                     .justify_start()
@@ -1177,6 +1179,11 @@ impl Workbench {
                     let action = item.action.clone();
                     let is_hl = idx == active_idx;
                     let hover_cb = hover_sync(idx);
+                    let cmd_bg: Hsla = if is_hl {
+                        rgb(p.hover).into()
+                    } else {
+                        transparent_black()
+                    };
                     list = list.child(
                         div()
                             .id(("cmd-wrap", idx))
@@ -1191,15 +1198,12 @@ impl Workbench {
                                     .justify_start()
                                     .custom(
                                         ButtonCustomVariant::new(cx)
-                                            .color(if is_hl {
-                                                rgb(p.hover).into()
-                                            } else {
-                                                transparent_black()
-                                            })
+                                            .color(cmd_bg)
                                             .foreground(rgb(p.ink).into())
                                             .hover(rgb(p.hover).into())
                                             .active(rgb(p.pressed).into()),
                                     )
+                                    .bg(cmd_bg)
                                     .accessibility_label(item.title.clone())
                                     .child(
                                         div()

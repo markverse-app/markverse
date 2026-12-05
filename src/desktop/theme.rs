@@ -513,6 +513,18 @@ impl Palette {
         }
     }
 
+    /// Restrained, unmistakable selection pill surface for navigation lists
+    /// (sidebar open/folder rows, settings nav, TOC) across all 16 palettes.
+    pub fn nav_selected_bg(self, on_rail: bool) -> u32 {
+        let base = if on_rail { self.rail } else { self.paper };
+        mix_rgb(base, self.accent, if self.dark { 0.20 } else { 0.11 })
+    }
+
+    pub fn nav_selected_hover_bg(self, on_rail: bool) -> u32 {
+        let base = if on_rail { self.rail } else { self.paper };
+        mix_rgb(base, self.accent, if self.dark { 0.26 } else { 0.15 })
+    }
+
     /// Calibrated text selection tint (keeps ink, bold, links, and inline code legible).
     pub fn selection_bg(self) -> Hsla {
         self.accent_soft(if self.dark { 0.28 } else { 0.18 })

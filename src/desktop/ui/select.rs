@@ -157,6 +157,7 @@ impl RenderOnce for UiSelectTrigger {
                     .hover(bg)
                     .active(rgb(p.pressed).into()),
             )
+            .bg(bg)
             .child(
                 div()
                     .w_full()
@@ -344,6 +345,11 @@ impl RenderOnce for UiSelectPopover {
                     } else {
                         transparent_black()
                     };
+                    let hover_bg: Hsla = if selected {
+                        p.accent_soft(if p.dark { 0.28 } else { 0.16 })
+                    } else {
+                        rgb(p.hover).into()
+                    };
                     list = list.child(
                         Button::new(("select-opt", idx))
                             .h(px(32.))
@@ -355,13 +361,10 @@ impl RenderOnce for UiSelectPopover {
                                 ButtonCustomVariant::new(cx)
                                     .color(row_bg)
                                     .foreground(rgb(p.ink).into())
-                                    .hover(if selected {
-                                        p.accent_soft(if p.dark { 0.28 } else { 0.16 })
-                                    } else {
-                                        rgb(p.hover).into()
-                                    })
+                                    .hover(hover_bg)
                                     .active(rgb(p.pressed).into()),
                             )
+                            .bg(row_bg)
                             .child(
                                 div()
                                     .w_full()

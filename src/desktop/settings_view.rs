@@ -485,43 +485,58 @@ impl Workbench {
 
         for (idx, (ic, label, _)) in tabs.iter().enumerate() {
             let selected = idx == active_tab;
+            let row_bg: Hsla = if selected {
+                rgb(base.nav_selected_bg(true)).into()
+            } else {
+                transparent_black()
+            };
+            let hover_bg: Hsla = if selected {
+                rgb(base.nav_selected_hover_bg(true)).into()
+            } else {
+                rgb(base.hover).into()
+            };
+            let active_bg: Hsla = rgb(base.pressed).into();
             nav = nav.child(
                 Button::new(("settings-tab", idx))
                     .h(px(34.))
                     .w_full()
-                    .px(px(8.))
+                    .px(px(10.))
                     .rounded(px(7.))
                     .justify_start()
                     .custom(
                         ButtonCustomVariant::new(cx)
-                            .color(if selected {
-                                base.accent_soft(if base.dark { 0.18 } else { 0.10 })
-                            } else {
-                                transparent_black()
-                            })
+                            .color(row_bg)
                             .foreground(rgb(if selected { base.ink } else { base.muted }).into())
-                            .hover(rgb(base.hover).into())
-                            .active(rgb(base.pressed).into()),
+                            .hover(hover_bg)
+                            .active(active_bg),
                     )
+                    .bg(row_bg)
                     .child(
                         div()
                             .w_full()
                             .flex()
                             .items_center()
-                            .gap(px(8.))
+                            .gap(px(9.))
                             .text_size(px(12.5))
                             .font_weight(FontWeight::NORMAL)
-                            .when(selected, |d| {
-                                d.child(
-                                    div()
-                                        .w(px(2.5))
-                                        .h(px(13.))
-                                        .rounded_full()
-                                        .bg(rgb(base.accent)),
-                                )
-                            })
-                            .child(icon(ic).with_size(px(14.5)).flex_shrink_0())
-                            .child(div().flex_1().min_w_0().text_ellipsis().child(*label)),
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_color(rgb(if selected {
+                                        base.accent
+                                    } else {
+                                        base.muted
+                                    }))
+                                    .child(icon(ic).with_size(px(14.5))),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_ellipsis()
+                                    .text_color(rgb(if selected { base.ink } else { base.muted }))
+                                    .child(*label),
+                            ),
                     )
                     .on_click(cx.listener(move |s, _, _, c| {
                         s.settings_tab = idx;
@@ -1434,6 +1449,7 @@ impl Workbench {
                             .hover(rgb(theme.paper).into())
                             .active(rgb(theme.paper).into()),
                     )
+                    .bg(rgb(theme.paper))
                     .border(px(if selected { 2. } else { 1. }))
                     .border_color(if selected {
                         rgb(theme.accent)

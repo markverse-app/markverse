@@ -1,5 +1,5 @@
 use super::MOTION_UI;
-use crate::desktop::theme::Palette;
+use crate::desktop::theme::{Palette, mix_rgb};
 use gpui_kit::{
     base::motion::{self, Transition},
     component::button::{Button, ButtonCustomVariant, ButtonVariants},
@@ -11,7 +11,7 @@ use std::rc::Rc;
 type SwitchHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// Tactile, animated toggle switch with smooth thumb glide (`motion::transition`),
-/// press stretch micro-feedback, and full 12-theme contrast harmony.
+/// press stretch micro-feedback, and full 16-palette contrast harmony.
 #[derive(IntoElement)]
 pub(crate) struct UiSwitch {
     id: ElementId,
@@ -53,6 +53,12 @@ impl RenderOnce for UiSwitch {
         let pointer = window.use_keyed_state(ch("ptr"), cx, |_, _| (false, false));
         let (hovered, pressed) = *pointer.read(cx);
 
+        // Checked: rich solid accent fill at rest; gentle hover/press modulation.
+        // Unchecked: calm recessed neutral track; slightly richer neutral on hover.
+        let off_rest = mix_rgb(p.rail, p.edge, if p.dark { 0.65 } else { 0.72 });
+        let off_hover = mix_rgb(p.rail, p.muted, if p.dark { 0.28 } else { 0.24 });
+        let off_pressed = mix_rgb(p.rail, p.muted, if p.dark { 0.36 } else { 0.34 });
+
         let track_target: Hsla = if self.checked {
             if pressed {
                 rgb(p.accent_pressed()).into()
@@ -62,17 +68,11 @@ impl RenderOnce for UiSwitch {
                 rgb(p.accent).into()
             }
         } else if pressed {
-            rgb(p.pressed).into()
+            rgb(off_pressed).into()
         } else if hovered {
-            Hsla {
-                a: if p.dark { 1.0 } else { 0.96 },
-                ..rgb(p.pressed).into()
-            }
+            rgb(off_hover).into()
         } else {
-            Hsla {
-                a: if p.dark { 0.92 } else { 0.86 },
-                ..rgb(p.edge).into()
-            }
+            rgb(off_rest).into()
         };
 
         let track_bg = motion::transition(
@@ -110,17 +110,19 @@ impl RenderOnce for UiSwitch {
         } else if p.dark {
             rgb(p.ink)
         } else {
-            rgb(p.paper)
+            rgb(0xffffff)
         };
         let track_border: Hsla = if self.checked {
             track_bg
         } else {
             Hsla {
-                a: if p.dark { 0.85 } else { 0.65 },
+                a: if p.dark { 0.90 } else { 0.85 },
                 ..rgb(p.edge).into()
             }
         };
 
+        // Note: apply `.bg(track_bg)` directly on Button (bypassing gpui-component's
+        // `ButtonVariant::Custom::bg_color`, which washes normal state to 20% opacity).
         let mut btn = Button::new(self.id.clone())
             .accessibility_label(self.label)
             .w(px(38.))
@@ -136,6 +138,7 @@ impl RenderOnce for UiSwitch {
                     .hover(track_bg)
                     .active(track_bg),
             )
+            .bg(track_bg)
             .child(
                 div().relative().size_full().child(
                     div()
