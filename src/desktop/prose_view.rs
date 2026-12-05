@@ -2408,7 +2408,8 @@ fn render_block_node(
                     .when(r_idx > 0, |d| d.border_t_1().border_color(rgb(p.edge)));
 
                 let mut cpos = rpos + 1;
-                for c_idx in 0..row.child_count() {
+                let col_count = row.child_count();
+                for c_idx in 0..col_count {
                     let cell = row.child(c_idx).clone();
                     let c_sz = cell.node_size();
                     let is_header = cell.ty().name() == "tableHeader";
@@ -2438,6 +2439,10 @@ fn render_block_node(
                                 d.bg(Hsla {
                                     a: 0.72,
                                     ..rgb(p.rail).into()
+                                })
+                                .when(r_idx == 0 && c_idx == 0, |d| d.rounded_tl(px(8.)))
+                                .when(r_idx == 0 && c_idx + 1 == col_count, |d| {
+                                    d.rounded_tr(px(8.))
                                 })
                             })
                             .when(c_idx > 0, |d| d.border_l_1().border_color(rgb(p.edge)))
@@ -2769,6 +2774,7 @@ fn render_image_card(
                     img(ImageSource::from(path))
                         .max_h(px(460.))
                         .max_w_full()
+                        .rounded(px(6.))
                         .object_fit(ObjectFit::Contain),
                 ),
         )

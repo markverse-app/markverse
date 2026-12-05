@@ -263,6 +263,8 @@ impl RenderOnce for UiDialog {
                 .px(px(20.))
                 .py(px(13.))
                 .bg(rgb(footer_bg))
+                .rounded_bl(px(13.))
+                .rounded_br(px(13.))
                 .border_t_1()
                 .border_color(Hsla {
                     a: 0.48,

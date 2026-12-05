@@ -1672,6 +1672,7 @@ impl Workbench {
                                 img(ImageSource::from(path))
                                     .max_w(max_w)
                                     .max_h(max_h)
+                                    .rounded(px(10.))
                                     .object_fit(ObjectFit::Contain),
                             ),
                     )
