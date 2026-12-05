@@ -549,35 +549,58 @@ pub fn decode_protocol_sse_stream<R: std::io::BufRead>(
     Ok(usage)
 }
 
-/// Extract a concise, user-friendly error message from a non-2xx HTTP status and response body.
-pub fn format_http_status_error(status: u16, body: &str) -> AiError {
-    let detail = serde_json::from_str::<Value>(body)
-        .ok()
-        .and_then(|v| {
-            v.pointer("/error/message")
-                .or_else(|| v.get("message"))
-                .or_else(|| v.get("detail"))
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
-        .filter(|s| !s.trim().is_empty());
-
-    let friendly = match status {
-        401 | 403 => "鉴权失败：请检查 API Key 是否有效或具备对应权限",
-        404 => "接口或模型不存在：请检查 Base URL 与模型名称",
-        429 => "请求触发限流或额度不足，请稍后重试",
-        500..=599 => "模型服务商暂时异常，请稍后重试",
-        _ => "AI 接口返回错误",
-    };
-
-    let msg = match detail {
-        Some(d) => {
-            let short: String = d.chars().take(180).collect();
-            format!("{friendly}（HTTP {status}：{short}）")
+/// Redact potential credentials or tokens before any diagnostic text reaches logs or UI.
+pub fn redact_secrets(raw: &str) -> String {
+    let mut out = raw.to_owned();
+    for prefix in ["sk-", "AIza", "Bearer ", "x-api-key:"] {
+        while let Some(idx) = out.find(prefix) {
+            let after = idx + prefix.len();
+            let end = out[after..]
+                .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ')' | '}'))
+                .map_or(out.len(), |off| after + off);
+            out.replace_range(idx..end, "[REDACTED]");
         }
-        None => format!("{friendly}（HTTP {status}）"),
+    }
+    out
+}
+
+/// Map a non-2xx HTTP status into a concise, safe, human-first error message.
+///
+/// Per MarkVerse's Error & Feedback Standard, raw third-party response bodies
+/// (which providers like OpenAI use to echo back invalid API keys in plaintext)
+/// are never dumped verbatim into user-facing UI.
+pub fn format_http_status_error(status: u16, body: &str) -> AiError {
+    let lower = body.to_lowercase();
+    let msg = match status {
+        400 => {
+            if lower.contains("model") {
+                "模型名称无效或当前账号不可用（HTTP 400）"
+            } else {
+                "请求参数不被服务商接受，请检查模型与配置（HTTP 400）"
+            }
+        }
+        401 => "API Key 无效或已过期，请检查密钥（HTTP 401）",
+        403 => "当前 API Key 无权访问此接口或模型（HTTP 403）",
+        404 => "接口地址或模型不存在，请检查 Base URL 与模型名（HTTP 404）",
+        429 => {
+            if lower.contains("quota")
+                || lower.contains("insufficient")
+                || lower.contains("balance")
+            {
+                "账号额度不足或欠费，请检查服务商余额（HTTP 429）"
+            } else {
+                "请求频率超限，请稍后再试（HTTP 429）"
+            }
+        }
+        500..=599 => "模型服务商暂时不可用，请稍后重试（HTTP 5xx）",
+        _ => "AI 服务返回异常状态，请检查接口配置",
     };
-    AiError::Api(msg)
+    let final_msg = if status >= 500 || matches!(status, 400 | 401 | 403 | 404 | 429) {
+        msg.to_owned()
+    } else {
+        format!("{msg}（HTTP {status}）")
+    };
+    AiError::Api(final_msg)
 }
 
 /// Parse a provider's `/models` JSON payload into a deduplicated, sorted list of model IDs.
@@ -860,5 +883,16 @@ mod tests {
         ]}"#;
         let gemini = parse_models_list_response(AiProtocol::Gemini, gemini_body).unwrap();
         assert_eq!(gemini, vec!["gemini-2.5-flash", "gemini-2.5-pro"]);
+    }
+
+    #[test]
+    fn http_status_errors_never_leak_echoed_api_keys() {
+        let body = r#"{"error":{"message":"Incorrect API key provided: sk-secret123456. You can find your API key at https://platform.openai.com/account/api-keys."}}"#;
+        let err = format_http_status_error(401, body);
+        let msg = err.to_string();
+        assert!(!msg.contains("sk-secret123456"));
+        assert!(!msg.contains("platform.openai.com"));
+        assert!(msg.contains("HTTP 401"));
+        assert!(!redact_secrets("Bearer sk-abc123 failed").contains("sk-abc123"));
     }
 }

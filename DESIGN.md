@@ -154,6 +154,19 @@ Tooltips supplement controls; they do not replace visible status or cover the ne
 
 Use short action verbs and concrete status language. Preserve filenames exactly and show the relevant path when names collide. Errors explain what happened and the available next action without exposing implementation jargon. Keep a stable place for error text where practical; do not announce routine typing and formatting through repeated global notifications.
 
+### Error and feedback standard
+
+All user-facing errors and operation statuses follow one unified three-tier contract:
+
+| Tier | Component | Scope | Rules |
+| --- | --- | --- | --- |
+| **L1 · Inline Notice** | `UiInlineNotice` | Form validation, Settings probes (`Test Connection`, `Fetch Models`), inline AI errors | Renders in its own dedicated tinted strip with semantic icon + color + optional `×` dismiss; **never** replaces a field's muted helper description or wraps raw upstream text across many lines |
+| **L2 · Transient Toast** | `UiToast` | Background upload/fallback, HTML export, clipboard copy, keyring write failures | Floating quiet capsule above the footer (`bottom: 36 DIP, right: 16 DIP`), never shifts document layout; routine typing/formatting never emits toasts |
+| **L3 · Blocking Dialog** | `UiDialog` | Unsaved close guards, save conflicts, destructive actions | Requires explicit user choice and preserves underlying selection |
+
+- **Human-first copy**: One clear sentence stating what happened and the next step (e.g. `API Key 无效或无权访问，请检查密钥（HTTP 401）`), paired with a semantic icon (`Info` / `Success` / `Warning` / `Error`)—never color alone.
+- **Mandatory secret redaction**: Raw third-party HTTP error bodies (which may echo back user API keys or account URLs) must never be dumped verbatim into the UI. Redact credentials (`sk-*`, `AIza*`, `Bearer *`, echoed keys) before any diagnostic display or log.
+
 ## Motion and feedback
 
 Motion explains an interaction and stays peripheral to prose. Do not animate typing, paragraphs, the writing page or initial document restoration. Do not stagger menu rows, bounce tabs or blur text to create an impression of polish.

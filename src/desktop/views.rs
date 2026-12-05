@@ -1,4 +1,4 @@
-use super::ui::UiTextField;
+use super::ui::{FeedbackTone, UiTextField, UiToast};
 use super::workbench::Panel;
 use super::*;
 use assets::icon;
@@ -2346,6 +2346,35 @@ impl Render for Workbench {
                     )
                 },
             )
+            .when_some(self.notice.clone().filter(|_| !has_panel), |d, msg| {
+                let tone = if msg.contains("失败")
+                    || msg.contains("无法")
+                    || msg.contains("错误")
+                    || msg.contains("无效")
+                    || msg.contains("异常")
+                {
+                    FeedbackTone::Error
+                } else if msg.contains("回退") || msg.contains("冲突") || msg.contains("未保存")
+                {
+                    FeedbackTone::Warning
+                } else if msg.contains("已") || msg.contains("成功") || msg.contains("恢复") {
+                    FeedbackTone::Success
+                } else {
+                    FeedbackTone::Info
+                };
+                d.child(
+                    div()
+                        .absolute()
+                        .right(px(16.))
+                        .bottom(px(if self.focus_mode { 16. } else { 36. }))
+                        .child(UiToast::new("workbench-toast", tone, msg, p).on_dismiss(
+                            cx.listener(|s, _, _, c| {
+                                s.notice = None;
+                                c.notify();
+                            }),
+                        )),
+                )
+            })
             .children(panel)
     }
 }

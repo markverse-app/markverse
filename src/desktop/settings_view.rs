@@ -5,8 +5,8 @@ use super::theme::{
     resolve_prose_font, resolve_ui_font,
 };
 use super::ui::{
-    ButtonScale, ButtonTone, SelectEntry, UiButton, UiKbd, UiSegmented, UiSelectPopover,
-    UiSelectTrigger, UiStepper, UiSwitch, UiTextArea, UiTextField,
+    ButtonScale, ButtonTone, FeedbackTone, SelectEntry, UiButton, UiInlineNotice, UiKbd,
+    UiSegmented, UiSelectPopover, UiSelectTrigger, UiStepper, UiSwitch, UiTextArea, UiTextField,
 };
 use super::views::button;
 use super::workbench::{FontPickerTarget, Workbench};
@@ -1992,21 +1992,23 @@ impl Workbench {
                                     .on_click(cx.listener(|s, _, w, c| s.probe_s3_connection(w, c))),
                                 )
                                 .when_some(self.s3_probe_status.clone(), |d, (ok, msg)| {
-                                    let status_color = if ok { 0x2F7D4A } else { fp.danger() };
                                     d.child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .px(px(10.))
-                                            .py(px(6.))
-                                            .rounded(px(7.))
-                                            .bg(Hsla {
-                                                a: if fp.dark { 0.18 } else { 0.10 },
-                                                ..rgb(status_color).into()
-                                            })
-                                            .text_size(px(12.))
-                                            .text_color(rgb(status_color))
-                                            .child(msg),
+                                        div().flex_1().min_w_0().child(
+                                            UiInlineNotice::new(
+                                                "s3-probe-notice",
+                                                if ok {
+                                                    FeedbackTone::Success
+                                                } else {
+                                                    FeedbackTone::Error
+                                                },
+                                                msg,
+                                                fp,
+                                            )
+                                            .on_dismiss(cx.listener(|s, _, _, c| {
+                                                s.s3_probe_status = None;
+                                                c.notify();
+                                            })),
+                                        ),
                                     )
                                 }),
                         );
@@ -2142,17 +2144,10 @@ impl Workbench {
                         "将安全存储于系统密钥链（Keychain / 凭据管理器），按服务商独立隔离"
                     };
 
-                    let model_desc: String = match &self.ai_models_status {
-                        Some((_, msg)) => msg.clone(),
-                        None => {
-                            if en {
-                                "Pick from list, search, type a custom ID, or refresh live models"
-                                    .into()
-                            } else {
-                                "支持下拉搜索、直接键入自定义模型 ID，或点右侧按钮拉取最新列表"
-                                    .into()
-                            }
-                        }
+                    let model_desc = if en {
+                        "Pick from list, search, type a custom ID, or sync live models"
+                    } else {
+                        "支持下拉搜索、直接键入自定义模型 ID，或点右侧按钮拉取最新列表"
                     };
 
                     let has_custom_url = !ai.base_url.trim().is_empty();
@@ -2205,6 +2200,26 @@ impl Workbench {
                                     })),
                                 ),
                         ))
+                        .when_some(self.ai_models_status.clone(), |d, (ok, msg)| {
+                            d.child(
+                                div().pt(px(8.)).pb(px(2.)).child(
+                                    UiInlineNotice::new(
+                                        "ai-models-notice",
+                                        if ok {
+                                            FeedbackTone::Success
+                                        } else {
+                                            FeedbackTone::Error
+                                        },
+                                        msg,
+                                        fp,
+                                    )
+                                    .on_dismiss(cx.listener(|s, _, _, c| {
+                                        s.ai_models_status = None;
+                                        c.notify();
+                                    })),
+                                ),
+                            )
+                        })
                         .child(setting_row(
                             if en {
                                 "Fast Model (Optional)"
@@ -2380,21 +2395,23 @@ impl Workbench {
                                     })),
                                 )
                                 .when_some(self.ai_probe_status.clone(), |d, (ok, msg)| {
-                                    let status_color = if ok { 0x2F7D4A } else { fp.danger() };
                                     d.child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .px(px(10.))
-                                            .py(px(6.))
-                                            .rounded(px(7.))
-                                            .bg(Hsla {
-                                                a: if fp.dark { 0.18 } else { 0.10 },
-                                                ..rgb(status_color).into()
-                                            })
-                                            .text_size(px(12.))
-                                            .text_color(rgb(status_color))
-                                            .child(msg),
+                                        div().flex_1().min_w_0().child(
+                                            UiInlineNotice::new(
+                                                "ai-probe-notice",
+                                                if ok {
+                                                    FeedbackTone::Success
+                                                } else {
+                                                    FeedbackTone::Error
+                                                },
+                                                msg,
+                                                fp,
+                                            )
+                                            .on_dismiss(cx.listener(|s, _, _, c| {
+                                                s.ai_probe_status = None;
+                                                c.notify();
+                                            })),
+                                        ),
                                     )
                                 }),
                         );
