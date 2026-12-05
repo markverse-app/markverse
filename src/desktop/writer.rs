@@ -2453,8 +2453,7 @@ impl Render for Writer {
                 } else if !s.read_only {
                     if s.is_prose_mode() {
                         let spaces = if s.tab_size == 4 { "    " } else { "  " };
-                        let handled = s.prose.handle_key("Tab")
-                            || (s.prose.in_code_block() && s.prose.insert_text(spaces));
+                        let handled = s.prose.handle_key("Tab") || s.prose.insert_text(spaces);
                         if handled {
                             s.after_prose_edit(w, c);
                         }
@@ -2470,7 +2469,9 @@ impl Render for Writer {
             .on_action(cx.listener(|s, _: &Outdent, w, c| {
                 if !s.read_only {
                     if s.is_prose_mode() {
-                        if s.prose.handle_key("Shift-Tab") {
+                        let handled = s.prose.handle_key("Shift-Tab")
+                            || s.prose.outdent_line(s.tab_size as usize);
+                        if handled {
                             s.after_prose_edit(w, c);
                         }
                         return;

@@ -975,6 +975,58 @@ impl ProseEngine {
         self.apply(tr)
     }
 
+    /// Outdent the current line in a paragraph or code block by removing up to
+    /// `max_spaces` leading spaces (or a single leading `\t`).
+    pub fn outdent_line(&mut self, max_spaces: usize) -> bool {
+        let sel = self.state.selection();
+        if !sel.empty() {
+            return false;
+        }
+        let head = sel.head();
+        let Ok(rpos) = self.state.doc().resolve(head) else {
+            return false;
+        };
+        if !rpos.parent().inline_content() {
+            return false;
+        }
+        let block_start = rpos.start(rpos.depth);
+        let text = rpos.parent().text_content();
+        let rel_utf16 = head.saturating_sub(block_start);
+        // Find the byte offset of `head` and the start of its current line.
+        let mut utf16_acc = 0usize;
+        let mut head_byte = text.len();
+        for (b, ch) in text.char_indices() {
+            if utf16_acc >= rel_utf16 {
+                head_byte = b;
+                break;
+            }
+            utf16_acc += ch.len_utf16();
+        }
+        let line_start_byte = text[..head_byte].rfind('\n').map_or(0, |i| i + 1);
+        let line_rest = &text[line_start_byte..];
+        let remove_chars = if line_rest.starts_with('\t') {
+            1
+        } else {
+            line_rest
+                .chars()
+                .take(max_spaces)
+                .take_while(|&c| c == ' ')
+                .count()
+        };
+        if remove_chars == 0 {
+            return false;
+        }
+        let line_start_utf16: usize = text[..line_start_byte].chars().map(char::len_utf16).sum();
+        let from = block_start + line_start_utf16;
+        let to = from + remove_chars; // ASCII space / tab are 1 UTF-16 unit each
+        let mut tr = self.state.tr();
+        tr.set_origin(TransactionOrigin::Input);
+        if tr.delete(from, to).is_ok() {
+            return self.apply(tr);
+        }
+        false
+    }
+
     /// Backspace handler matching NSH's `RichEditor` controller:
     /// 1. Delete an immediately preceding standalone image block (or inline image atom)
     ///    so pressing Backspace on the line right below an image removes it cleanly instead
