@@ -575,31 +575,31 @@ impl Workbench {
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .rounded_tl(px(9.))
-                    .rounded_tr(px(9.))
+                    .rounded_tl(px(10.))
+                    .rounded_tr(px(10.))
                     .rounded_bl(px(0.))
                     .rounded_br(px(0.))
                     .bg(bg)
                     .when(active, |d| {
-                        // Silky Chrome/Edge-style inverted concave bottom fillets on
+                        // Silky Chrome/Edge-style inverted concave bottom fillets (11px) on
                         // both sides of the active tab so it flares seamlessly into the page.
                         d.child(
                             div()
                                 .absolute()
                                 .bottom_0()
-                                .left(px(-8.))
-                                .size(px(8.))
+                                .left(px(-11.))
+                                .size(px(11.))
                                 .bg(rgb(p.paper))
-                                .child(div().size_full().rounded_br(px(8.)).bg(rgb(p.rail))),
+                                .child(div().size_full().rounded_br(px(11.)).bg(rgb(p.rail))),
                         )
                         .child(
                             div()
                                 .absolute()
                                 .bottom_0()
-                                .right(px(-8.))
-                                .size(px(8.))
+                                .right(px(-11.))
+                                .size(px(11.))
                                 .bg(rgb(p.paper))
-                                .child(div().size_full().rounded_bl(px(8.)).bg(rgb(p.rail))),
+                                .child(div().size_full().rounded_bl(px(11.)).bg(rgb(p.rail))),
                         )
                     })
                     .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
@@ -683,10 +683,10 @@ impl Workbench {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .px(px(8.))
+                    .px(px(11.))
                     .flex()
                     .items_end()
-                    .gap(px(4.))
+                    .gap(px(6.))
                     .overflow_x_scroll()
                     .track_scroll(&self.tab_scroll)
                     .on_scroll(cx.listener(|s, ev: &ScrollEvent, _w, c| {
