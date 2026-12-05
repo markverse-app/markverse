@@ -819,10 +819,10 @@ impl Writer {
             .now()
             .saturating_duration_since(started)
             .as_secs_f32()
-            / 0.28)
+            / 0.34)
             .clamp(0.0, 1.0);
-        // Silky quartic ease-out for crisp slide-and-expand choreography.
-        let eased = 1.0 - (1.0 - u).powi(4);
+        // Graceful cubic ease-out: smooth launch, unhurried settle.
+        let eased = 1.0 - (1.0 - u).powi(3);
         from + (to - from) * eased
     }
 
@@ -839,9 +839,9 @@ impl Writer {
             .now()
             .saturating_duration_since(started)
             .as_secs_f32()
-            / 0.26)
+            / 0.34)
             .clamp(0.0, 1.0);
-        let eased = 1.0 - (1.0 - u).powi(4);
+        let eased = 1.0 - (1.0 - u).powi(3);
         from + (to - from) * eased
     }
 
@@ -2440,7 +2440,7 @@ impl Render for Writer {
                 .now()
                 .saturating_duration_since(started)
                 .as_secs_f32();
-            if elapsed < 0.28 && !cx.reduce_motion() {
+            if elapsed < 0.34 && !cx.reduce_motion() {
                 window.request_animation_frame();
             } else {
                 self.inline_ai_morph = None;
@@ -2452,7 +2452,7 @@ impl Render for Writer {
                 .now()
                 .saturating_duration_since(started)
                 .as_secs_f32();
-            if elapsed < 0.26 && !cx.reduce_motion() {
+            if elapsed < 0.34 && !cx.reduce_motion() {
                 window.request_animation_frame();
             } else {
                 self.inline_ai_refine_morph = None;
