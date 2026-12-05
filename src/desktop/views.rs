@@ -536,13 +536,10 @@ impl Workbench {
                 let bg = motion::transition(
                     ElementId::from(("tab-color", id)),
                     if active {
-                        Hsla {
-                            a: if p.dark { 0.42 } else { 0.52 },
-                            ..rgb(p.rail).into()
-                        }
+                        rgb(p.paper).into()
                     } else if hovered {
                         Hsla {
-                            a: 0.65,
+                            a: 0.55,
                             ..rgb(p.hover).into()
                         }
                     } else {
@@ -568,11 +565,21 @@ impl Workbench {
                 div()
                     .id(("tab", id))
                     .relative()
-                    .h(px(32.))
+                    .h(px(31.))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
+                    .rounded_tl(px(8.))
+                    .rounded_tr(px(8.))
+                    .rounded_bl(px(0.))
+                    .rounded_br(px(0.))
                     .bg(bg)
+                    .when(active, |d| {
+                        d.border_t_1().border_l_1().border_r_1().border_color(Hsla {
+                            a: 0.58,
+                            ..rgb(p.edge).into()
+                        })
+                    })
                     .on_hover(cx.listener(move |s, is_hovered: &bool, _, c| {
                         if *is_hovered {
                             s.hovered_tab = Some(id);
@@ -635,15 +642,16 @@ impl Workbench {
                         ),
                     )
                     .when(active, |d| {
+                        // Erase the 1px tray bottom border directly under the active tab
+                        // so the rounded folder-tab cap connects seamlessly into the page.
                         d.child(
                             div()
                                 .absolute()
-                                .bottom(px(0.))
-                                .left(px(10.))
-                                .right(px(10.))
+                                .bottom(px(-1.))
+                                .left(px(0.))
+                                .right(px(0.))
                                 .h(px(2.))
-                                .rounded_full()
-                                .bg(rgb(p.accent)),
+                                .bg(rgb(p.paper)),
                         )
                     })
             })
@@ -653,10 +661,11 @@ impl Workbench {
             .id("tab-strip")
             .relative()
             .top(px(shift))
-            .h(px(33.))
+            .h(px(36.))
             .flex_shrink_0()
+            .pt(px(5.))
             .px(px(10.))
-            .bg(rgb(p.paper))
+            .bg(rgb(p.rail))
             .border_t_1()
             .border_b_1()
             .border_color(Hsla {
@@ -665,7 +674,7 @@ impl Workbench {
             })
             .opacity(chrome_opacity * progress)
             .flex()
-            .items_center()
+            .items_end()
             .child(
                 div()
                     .id("tabs")
@@ -674,7 +683,7 @@ impl Workbench {
                     .min_w_0()
                     .h_full()
                     .flex()
-                    .items_center()
+                    .items_end()
                     .gap(px(2.))
                     .overflow_x_scroll()
                     .track_scroll(&self.tab_scroll)
@@ -697,6 +706,7 @@ impl Workbench {
             )
             .child(
                 div()
+                    .h(px(31.))
                     .pl(px(6.))
                     .ml(px(2.))
                     .border_l_1()
