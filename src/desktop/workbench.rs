@@ -2553,7 +2553,81 @@ impl Workbench {
             c.notify();
         }
     }
-    pub(super) fn print_or_export_pdf(&mut self, w: &mut Window, c: &mut Context<Self>) {
+    pub(super) fn export_pdf(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        if self.ephemeral {
+            self.notice = Some("预览模式下不导出本地 PDF".into());
+            self.dismiss(w, c);
+            return;
+        }
+        let p = self.p();
+        let tab = &self.tabs[self.active];
+        let title = tab.name.clone();
+        let source = tab.writer.read(c).editor.document.source().to_owned();
+        let base_dir = tab
+            .path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(PathBuf::from);
+        let mut html = crate::export::to_html(
+            &title,
+            &source,
+            crate::export::ExportTheme {
+                paper: p.paper,
+                ink: p.ink,
+                muted: p.muted,
+                accent: p.accent,
+                rail: p.rail,
+                edge: p.edge,
+                dark: p.dark,
+                serif: self.serif,
+                column: self.column.round() as u16,
+            },
+        );
+        if let Some(ref dir) = base_dir
+            && let Ok(base_url) = url::Url::from_directory_path(dir)
+            && let Some(pos) = html.find("<head>")
+        {
+            let tag = format!("<head>\n<base href=\"{base_url}\">");
+            html.replace_range(pos..pos + 6, &tag);
+        }
+        let default_name = format!("{}.pdf", title.trim_end_matches(".md"));
+        let directory = base_dir
+            .or_else(|| self.folder.clone())
+            .unwrap_or_else(default_user_dir);
+        self.dismiss(w, c);
+        let receiver = c.prompt_for_new_path(&directory, Some(&default_name));
+        c.spawn_in(w, async move |this, c| {
+            let Ok(Ok(Some(mut dest))) = receiver.await else {
+                return;
+            };
+            if dest.extension().is_none() {
+                dest.set_extension("pdf");
+            }
+            let _ = this.update_in(c, |s, _w, c| {
+                s.notice = Some("正在生成 PDF…".into());
+                c.notify();
+            });
+            let dest_for_worker = dest.clone();
+            let result = c
+                .background_executor()
+                .spawn(async move { render_html_to_pdf(&html, &dest_for_worker) })
+                .await;
+            let _ = this.update_in(c, |s, w, c| match result {
+                Ok(()) => {
+                    s.notice = Some(format!(
+                        "已导出 PDF：{}",
+                        dest.file_name().unwrap_or_default().to_string_lossy()
+                    ));
+                    c.notify();
+                }
+                Err(error) => {
+                    s.show_panel(Panel::Error(format!("导出 PDF 失败：{error}")), w, c);
+                }
+            });
+        })
+        .detach();
+    }
+    pub(super) fn print_document(&mut self, w: &mut Window, c: &mut Context<Self>) {
         let p = self.p();
         let tab = &self.tabs[self.active];
         let title = tab.name.clone();
@@ -2573,7 +2647,13 @@ impl Workbench {
                 column: self.column.round() as u16,
             },
         );
-        // Trigger the browser's native Print / Save as PDF sheet automatically on load.
+        if let Some(dir) = tab.path.as_ref().and_then(|p| p.parent())
+            && let Ok(base_url) = url::Url::from_directory_path(dir)
+            && let Some(pos) = html.find("<head>")
+        {
+            let tag = format!("<head>\n<base href=\"{base_url}\">");
+            html.replace_range(pos..pos + 6, &tag);
+        }
         let print_script = "<script>window.addEventListener('load',function(){setTimeout(function(){window.print();},120);});</script></body>";
         if let Some(pos) = html.rfind("</body>") {
             html.replace_range(pos..pos + 7, print_script);
@@ -2588,7 +2668,7 @@ impl Workbench {
                 if let Ok(url) = url::Url::from_file_path(&temp_path) {
                     c.open_url(url.as_str());
                     self.dismiss(w, c);
-                    self.notice = Some("已在浏览器打开打印 / 导出 PDF 视图".into());
+                    self.notice = Some("已在浏览器打开打印预览".into());
                     c.notify();
                 } else {
                     self.show_panel(Panel::Error("无法构造本地打印预览地址".into()), w, c);
@@ -3057,7 +3137,8 @@ impl Workbench {
                 CommandAction::InsertBlock(9),
             ),
             ("copy", "复制为 HTML", "", CommandAction::CopyAsHtml),
-            ("read", "打印 / 导出 PDF…", "", CommandAction::PrintPdf),
+            ("read", "导出 PDF…", "", CommandAction::ExportPdf),
+            ("read", "在浏览器中打印…", "", CommandAction::PrintDocument),
             (
                 "read",
                 "导出主题化 HTML…",
@@ -3218,7 +3299,8 @@ impl Workbench {
                 self.focus_writer(w, c);
             }
             CommandAction::CopyAsHtml => self.copy_as_html(w, c),
-            CommandAction::PrintPdf => self.print_or_export_pdf(w, c),
+            CommandAction::ExportPdf => self.export_pdf(w, c),
+            CommandAction::PrintDocument => self.print_document(w, c),
             CommandAction::ExportHtml => self.export_html(w, c),
             CommandAction::ToggleSidebar => {
                 self.sidebar = !self.sidebar;
@@ -3272,7 +3354,8 @@ pub(super) enum CommandAction {
     InsertImage,
     InsertBlock(usize),
     CopyAsHtml,
-    PrintPdf,
+    ExportPdf,
+    PrintDocument,
     ExportHtml,
     ToggleSidebar,
     ToggleAiDrawer,
@@ -3281,4 +3364,84 @@ pub(super) enum CommandAction {
     OpenAppearance,
     SetPalette(usize),
     SetAppearance(AppearanceMode),
+}
+
+fn find_headless_browser() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    let candidates: &[&str] = &[
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        "msedge.exe",
+        "chrome.exe",
+    ];
+    #[cfg(target_os = "macos")]
+    let candidates: &[&str] = &[
+        "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    ];
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    let candidates: &[&str] = &[
+        "chromium",
+        "chromium-browser",
+        "google-chrome",
+        "microsoft-edge",
+    ];
+    for c in candidates {
+        let p = PathBuf::from(c);
+        if p.is_absolute() {
+            if p.is_file() {
+                return Some(p);
+            }
+        } else if std::process::Command::new(c)
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok()
+        {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn render_html_to_pdf(html: &str, dest: &std::path::Path) -> Result<(), String> {
+    let browser = find_headless_browser().ok_or_else(|| {
+        "未检测到本机 Edge / Chrome / Chromium，无法直接生成 PDF（可使用「在浏览器中打印…」或「导出主题化 HTML…」）".to_owned()
+    })?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let temp_html = std::env::temp_dir().join(format!("markverse-pdf-{stamp}.html"));
+    std::fs::write(&temp_html, html).map_err(|e| format!("写入临时 HTML 失败：{e}"))?;
+    let html_url = url::Url::from_file_path(&temp_html)
+        .map_err(|_| "无法构造临时 HTML 文件地址".to_owned())?;
+
+    let mut cmd = std::process::Command::new(&browser);
+    cmd.arg("--headless=new")
+        .arg("--disable-gpu")
+        .arg("--no-pdf-header-footer")
+        .arg(format!("--print-to-pdf={}", dest.display()))
+        .arg(html_url.as_str())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let status = cmd
+        .status()
+        .map_err(|e| format!("启动 PDF 渲染器失败：{e}"));
+    let _ = std::fs::remove_file(&temp_html);
+    let status = status?;
+    if status.success() && dest.is_file() {
+        Ok(())
+    } else {
+        Err("PDF 生成未成功完成，请重试或使用「在浏览器中打印…」".into())
+    }
 }
