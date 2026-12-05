@@ -473,7 +473,7 @@ impl Workbench {
                             .child(
                                 button(
                                     "appearance",
-                                    "appearance",
+                                    "settings",
                                     if self.prefs.language == crate::preferences::UiLanguage::En {
                                         platform::labeled_shortcut("Settings", ",")
                                     } else {
