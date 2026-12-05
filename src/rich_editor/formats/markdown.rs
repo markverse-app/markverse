@@ -389,6 +389,15 @@ impl Reader<'_> {
                     out.push(parsed.child(i).clone());
                 }
             }
+            mdast::Node::Html(h)
+                if self.has_node(&n.image)
+                    && let Some(attrs) = parse_html_image(&h.value)
+                    && let Ok(img) =
+                        self.schema
+                            .node(&n.image, Some(attrs), Fragment::empty(), Vec::new()) =>
+            {
+                out.push(self.paragraph(vec![img])?);
+            }
             mdast::Node::Html(h) => {
                 let text = self.text(&h.value, Vec::new());
                 out.push(self.paragraph(text)?);
@@ -497,7 +506,18 @@ impl Reader<'_> {
         let n = self.names;
         match node {
             mdast::Node::Text(t) => out.extend(self.text(&t.value, marks.to_vec())),
-            mdast::Node::Html(h) => out.extend(self.text(&h.value, marks.to_vec())),
+            mdast::Node::Html(h) => {
+                if self.has_node(&n.image)
+                    && let Some(attrs) = parse_html_image(&h.value)
+                    && let Ok(img) =
+                        self.schema
+                            .node(&n.image, Some(attrs), Fragment::empty(), marks.to_vec())
+                {
+                    out.push(img);
+                } else {
+                    out.extend(self.text(&h.value, marks.to_vec()));
+                }
+            }
             mdast::Node::InlineCode(c) => {
                 let marks = self.with_mark(marks, &n.code, Attrs::new());
                 out.extend(self.text(&c.value, marks));
@@ -566,6 +586,109 @@ fn is_html_table(html: &str) -> bool {
     html.trim_start()
         .get(..6)
         .is_some_and(|start| start.eq_ignore_ascii_case("<table"))
+}
+
+fn extract_html_attr(tag: &str, name: &str) -> Option<String> {
+    let lower = tag.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let needle = format!("{name}=");
+    let mut pos = 0;
+    while let Some(idx) = lower[pos..].find(&needle) {
+        let abs = pos + idx;
+        let boundary_ok =
+            abs == 0 || bytes[abs - 1].is_ascii_whitespace() || bytes[abs - 1] == b'<';
+        pos = abs + needle.len();
+        if !boundary_ok {
+            continue;
+        }
+        let rest = tag.get(pos..)?.trim_start();
+        let (val, _) = if let Some(after_q) = rest.strip_prefix('"') {
+            after_q.split_once('"')?
+        } else if let Some(after_q) = rest.strip_prefix('\'') {
+            after_q.split_once('\'')?
+        } else {
+            let end = rest
+                .find(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/')
+                .unwrap_or(rest.len());
+            (&rest[..end], "")
+        };
+        return Some(
+            val.replace("&quot;", "\"")
+                .replace("&amp;", "&")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">"),
+        );
+    }
+    None
+}
+
+/// Parse standard GitHub / MarkText / Typora HTML image blocks such as
+/// `<p align="center"><img src="..." alt="..." width="480" /></p>` or `<img src="..." />`.
+fn parse_html_image(html: &str) -> Option<Attrs> {
+    let trimmed = html.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let img_start = lower.find("<img")?;
+    let img_end_rel = lower[img_start..].find('>')?;
+    let img_tag = &trimmed[img_start..=img_start + img_end_rel];
+
+    // Only accept pure standalone image wrappers (no arbitrary extra text)
+    let before = trimmed[..img_start].trim();
+    let after = trimmed[img_start + img_end_rel + 1..].trim();
+    let mut align: Option<String> = None;
+    if !before.is_empty() || !after.is_empty() {
+        let before_l = before.to_ascii_lowercase();
+        let after_l = after.to_ascii_lowercase();
+        let valid_p = before_l.starts_with("<p") && before_l.ends_with('>') && after_l == "</p>";
+        let valid_div =
+            before_l.starts_with("<div") && before_l.ends_with('>') && after_l == "</div>";
+        if !valid_p && !valid_div {
+            return None;
+        }
+        if let Some(a) = extract_html_attr(before, "align") {
+            let al = a.trim().to_ascii_lowercase();
+            if matches!(al.as_str(), "left" | "center" | "right") {
+                align = Some(al);
+            }
+        }
+    }
+
+    let src = extract_html_attr(img_tag, "src")?;
+    if src.trim().is_empty() {
+        return None;
+    }
+    let alt = extract_html_attr(img_tag, "alt").unwrap_or_default();
+    let title = extract_html_attr(img_tag, "title");
+    if align.is_none()
+        && let Some(a) = extract_html_attr(img_tag, "align")
+    {
+        let al = a.trim().to_ascii_lowercase();
+        if matches!(al.as_str(), "left" | "center" | "right") {
+            align = Some(al);
+        }
+    }
+    let width = extract_html_attr(img_tag, "width")
+        .and_then(|w| w.trim().trim_end_matches("px").parse::<u64>().ok());
+
+    let mut attrs = Attrs::new();
+    attrs.insert("src".into(), Value::String(src));
+    attrs.insert("alt".into(), Value::String(alt));
+    attrs.insert("title".into(), title.map_or(Value::Null, Value::String));
+    if let Some(w) = width {
+        attrs.insert("width".into(), Value::from(w));
+    }
+    if let Some(a) = align
+        && a != "left"
+    {
+        attrs.insert("align".into(), Value::String(a));
+    }
+    Some(attrs)
+}
+
+fn escape_html_attr(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 fn is_block(node: &mdast::Node) -> bool {
@@ -807,11 +930,41 @@ impl Writer<'_> {
                         .unwrap_or("")
                         .to_string()
                 };
-                format!(
-                    "![{}]({})",
-                    escape(&attr("alt"), false),
-                    destination(&attr("src"), &attr("title"))
-                )
+                let align = attr("align");
+                let width_px = child.attrs().get("width").and_then(|v| {
+                    v.as_u64().or_else(|| {
+                        v.as_str()
+                            .and_then(|s| s.trim().trim_end_matches("px").parse().ok())
+                    })
+                });
+                let has_align = matches!(align.as_str(), "center" | "right");
+                if has_align || width_px.is_some() {
+                    let src = escape_html_attr(&attr("src"));
+                    let alt = escape_html_attr(&attr("alt"));
+                    let title = attr("title");
+                    let mut img_html = format!("<img src=\"{src}\"");
+                    if !alt.is_empty() {
+                        img_html.push_str(&format!(" alt=\"{alt}\""));
+                    }
+                    if !title.is_empty() {
+                        img_html.push_str(&format!(" title=\"{}\"", escape_html_attr(&title)));
+                    }
+                    if let Some(w) = width_px {
+                        img_html.push_str(&format!(" width=\"{w}\""));
+                    }
+                    img_html.push_str(" />");
+                    if has_align {
+                        format!("<p align=\"{align}\">{img_html}</p>")
+                    } else {
+                        img_html
+                    }
+                } else {
+                    format!(
+                        "![{}]({})",
+                        escape(&attr("alt"), false),
+                        destination(&attr("src"), &attr("title"))
+                    )
+                }
             } else {
                 String::new()
             };

@@ -2060,13 +2060,13 @@ impl Render for Writer {
                         div()
                             .w_full()
                             .max_w(px(if is_prose_canvas {
-                                self.column + 134.
+                                self.column + 172.
                             } else {
                                 self.column + 96.
                             }))
                             .mx_auto()
                             .pl(px(if is_prose_canvas { 12. } else { 48. }))
-                            .pr(px(48.))
+                            .pr(px(if is_prose_canvas { 86. } else { 48. }))
                             .pt(pad_top)
                             .pb(pad_bottom)
                             .when(self.block_drag.is_some(), |d| {

@@ -1282,6 +1282,40 @@ impl ProseEngine {
         Some((start, end, rpos.parent().text_content()))
     }
 
+    /// Update an `image` node's alignment (`None` / `"left"` | `"center"` | `"right"`) in one undo step.
+    pub fn set_image_align(&mut self, img_pos: usize, align: Option<&str>) -> bool {
+        let Some(node) = self.state.doc().node_at(img_pos) else {
+            return false;
+        };
+        if node.ty().name() != "image" {
+            return false;
+        }
+        let val = match align {
+            Some("center") => Value::String("center".into()),
+            Some("right") => Value::String("right".into()),
+            _ => Value::Null,
+        };
+        self.close_history();
+        let mut tr = self.state.tr();
+        let _ = tr.set_node_attribute(img_pos, "align", val);
+        self.apply(tr)
+    }
+
+    /// Update an `image` node's display width in DIP (`None` = natural/auto fit) in one undo step.
+    pub fn set_image_width(&mut self, img_pos: usize, width: Option<u32>) -> bool {
+        let Some(node) = self.state.doc().node_at(img_pos) else {
+            return false;
+        };
+        if node.ty().name() != "image" {
+            return false;
+        }
+        let val = width.map_or(Value::Null, |w| Value::from(u64::from(w.clamp(80, 1200))));
+        self.close_history();
+        let mut tr = self.state.tr();
+        let _ = tr.set_node_attribute(img_pos, "width", val);
+        self.apply(tr)
+    }
+
     /// Update a `codeBlock`'s language attribute at ProseMirror node position `node_pos`.
     pub fn set_code_language(&mut self, node_pos: usize, language: &str) -> bool {
         let Some(node) = self.state.doc().node_at(node_pos) else {
@@ -2345,6 +2379,38 @@ mod tests {
             solo_dest.to_markdown().contains("![](./assets/only.png)"),
             "pasting solo image markdown into text doc failed: {:?}",
             solo_dest.to_markdown()
+        );
+
+        // 6. Image alignment & width round-trip cleanly through GFM HTML and revert to pure Markdown
+        let mut aligned = ProseEngine::from_markdown("");
+        assert!(aligned.insert_image("./assets/fig.png", "结构图"));
+        assert!(aligned.set_image_align(1, Some("center")));
+        assert!(aligned.set_image_width(1, Some(480)));
+        let md_html = aligned.to_markdown();
+        assert!(
+            md_html.contains("<p align=\"center\"><img src=\"./assets/fig.png\" alt=\"结构图\" width=\"480\" /></p>"),
+            "aligned/resized image markdown={md_html:?}"
+        );
+        let reparsed = ProseEngine::from_markdown(&md_html);
+        let img_node = reparsed.doc().child(0).child(0);
+        assert_eq!(img_node.ty().name(), "image");
+        assert_eq!(
+            img_node.attrs().get("align").and_then(Value::as_str),
+            Some("center")
+        );
+        assert_eq!(
+            img_node.attrs().get("width").and_then(Value::as_u64),
+            Some(480)
+        );
+        // Resetting back to default left + auto width returns to pure Markdown `![...](...)`
+        assert!(aligned.set_image_align(1, None));
+        assert!(aligned.set_image_width(1, None));
+        assert!(
+            aligned
+                .to_markdown()
+                .contains("![结构图](./assets/fig.png)"),
+            "default align/width should stay pure markdown: {:?}",
+            aligned.to_markdown()
         );
     }
 }

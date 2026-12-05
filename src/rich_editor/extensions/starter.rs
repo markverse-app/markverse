@@ -288,6 +288,7 @@ pub mod nodes {
                     attrs.insert("title".into(), get("title"));
                     attrs.insert("width".into(), get("width"));
                     attrs.insert("height".into(), get("height"));
+                    attrs.insert("align".into(), get("align"));
                     Some(attrs)
                 })],
                 inline: true,
@@ -299,6 +300,7 @@ pub mod nodes {
                     ("title".into(), attr(Some(Value::Null))),
                     ("width".into(), attr(Some(Value::Null))),
                     ("height".into(), attr(Some(Value::Null))),
+                    ("align".into(), attr(Some(Value::Null))),
                 ],
                 // The editor's view draws it.
                 extra: [("render".to_owned(), Value::from("image"))].into(),

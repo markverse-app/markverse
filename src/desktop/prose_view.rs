@@ -1543,16 +1543,26 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
                     .pl(px(4.))
                     .child(
                         div()
-                            .w(px(22.))
+                            .w(px(20.))
                             .h(first_line_h)
                             .flex_shrink_0()
                             .flex()
                             .items_center()
                             .justify_end()
-                            .text_size(px(prose_size * 0.86))
+                            .text_size(px(if ordered {
+                                prose_size * 0.94
+                            } else {
+                                prose_size * 1.05
+                            }))
                             .text_color(Hsla {
-                                a: if dimmed { 0.25 } else { 0.65 },
-                                ..rgb(p.muted).into()
+                                a: if dimmed {
+                                    0.25
+                                } else if ordered {
+                                    0.72
+                                } else {
+                                    0.84
+                                },
+                                ..rgb(if ordered { p.muted } else { p.ink }).into()
                             })
                             .child(marker),
                     )
@@ -1708,18 +1718,18 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
                     px(0.)
                 } else {
                     match level {
-                        1 => px(20.),
-                        2 => px(16.),
-                        3 => px(12.),
-                        _ => px(8.),
+                        1 => px(24.),
+                        2 => px(20.),
+                        3 => px(15.),
+                        _ => px(10.),
                     }
                 };
                 let scale = match level {
-                    1 => 1.80,
-                    2 => 1.42,
-                    3 => 1.20,
-                    4 => 1.06,
-                    _ => 0.96,
+                    1 => 1.85,
+                    2 => 1.44,
+                    3 => 1.22,
+                    4 => 1.08,
+                    _ => 0.98,
                 };
                 let lh_mult = match level {
                     1 => 1.28,
@@ -1766,7 +1776,7 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
             node_pos,
             outer_mt,
             px(0.),
-            px(2.5),
+            px(if name == "paragraph" { 3.5 } else { 2.5 }),
             handle_top,
             handle_h,
             block_el,
@@ -1821,11 +1831,11 @@ fn render_block_node(
                 .and_then(Value::as_u64)
                 .unwrap_or(1) as u8;
             let scale = match level {
-                1 => 1.80,
-                2 => 1.42,
-                3 => 1.20,
-                4 => 1.06,
-                _ => 0.96,
+                1 => 1.85,
+                2 => 1.44,
+                3 => 1.22,
+                4 => 1.08,
+                _ => 0.98,
             };
             let font_size = px(prose_size * scale);
             let line_height = font_size
@@ -1835,7 +1845,7 @@ fn render_block_node(
                     3 => 1.36,
                     _ => 1.42,
                 };
-            let weight = if level == 1 {
+            let weight = if level <= 2 {
                 FontWeight::BOLD
             } else {
                 FontWeight::SEMIBOLD
@@ -1860,7 +1870,12 @@ fn render_block_node(
             };
             div()
                 .w_full()
-                .mb(px(if level == 1 { 4. } else { 2. }))
+                .mb(px(match level {
+                    1 => 8.,
+                    2 => 6.,
+                    3 => 4.,
+                    _ => 2.,
+                }))
                 .child(TextBlockElement {
                     writer: cx.entity(),
                     layout: writer.prose_layout.clone(),
@@ -2072,16 +2087,26 @@ fn render_block_node(
                         .pl(px(4.))
                         .child(
                             div()
-                                .w(px(22.))
+                                .w(px(20.))
                                 .h(first_line_h)
                                 .flex_shrink_0()
                                 .flex()
                                 .items_center()
                                 .justify_end()
-                                .text_size(px(prose_size * 0.86))
+                                .text_size(px(if ordered {
+                                    prose_size * 0.94
+                                } else {
+                                    prose_size * 1.05
+                                }))
                                 .text_color(Hsla {
-                                    a: if dimmed { 0.25 } else { 0.65 },
-                                    ..rgb(p.muted).into()
+                                    a: if dimmed {
+                                        0.25
+                                    } else if ordered {
+                                        0.72
+                                    } else {
+                                        0.84
+                                    },
+                                    ..rgb(if ordered { p.muted } else { p.ink }).into()
                                 })
                                 .child(marker),
                         )
@@ -2634,6 +2659,20 @@ fn render_image_card(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_owned();
+    let align = node
+        .attrs()
+        .get("align")
+        .and_then(Value::as_str)
+        .unwrap_or("left")
+        .to_owned();
+    let custom_width = node.attrs().get("width").and_then(|v| {
+        v.as_u64()
+            .or_else(|| {
+                v.as_str()
+                    .and_then(|s| s.trim().trim_end_matches("px").parse().ok())
+            })
+            .map(|w| w.clamp(80, 1200) as f32)
+    });
     let is_http = crate::media::cache::is_allowed_remote_url(&src);
     let is_other_remote =
         !is_http && (src.contains("://") || src.starts_with("data:") || src.starts_with("//"));
@@ -2681,41 +2720,123 @@ fn render_image_card(
         let sel = writer.prose.selection();
         let in_range_selection = !sel.empty() && sel.from() <= node_pos && node_pos < sel.to();
         let highlighted = is_selected || in_range_selection;
+        let show_caption = !alt.trim().is_empty() && alt.trim() != "图片";
+
+        let cur_align = align.as_str();
+        let make_align_btn = |id_tag: &'static str,
+                              ic: &'static str,
+                              tip: &'static str,
+                              target: Option<&'static str>,
+                              active: bool| {
+            IconButton::new((id_tag, node_pos), ic, tip, fp)
+                .compact()
+                .quiet()
+                .active(active)
+                .on_click(cx.listener(move |s, _, w, c| {
+                    if !s.read_only && s.prose.set_image_align(node_pos, target) {
+                        s.selected_image = Some(select_key);
+                        s.after_prose_edit(w, c);
+                    }
+                    s.focus(w, c);
+                }))
+        };
+        let make_width_btn =
+            |id_tag: &'static str, label: &'static str, tip: &'static str, target: Option<u32>| {
+                let active = match (custom_width, target) {
+                    (None, None) => true,
+                    (Some(cur), Some(t)) => (cur - t as f32).abs() < 24.,
+                    _ => false,
+                };
+                UiButton::new((id_tag, node_pos), label, fp)
+                    .tone(if active {
+                        ButtonTone::Secondary
+                    } else {
+                        ButtonTone::Ghost
+                    })
+                    .scale(ButtonScale::Sm)
+                    .tooltip(tip)
+                    .on_click(cx.listener(move |s, _, w, c| {
+                        if !s.read_only && s.prose.set_image_width(node_pos, target) {
+                            s.selected_image = Some(select_key);
+                            s.after_prose_edit(w, c);
+                        }
+                        s.focus(w, c);
+                    }))
+            };
 
         let actions_bar = div()
             .id(("pm-img-actions", node_pos))
             .role(Role::Toolbar)
-            .aria_label("图片操作")
+            .aria_label("图片位置与操作")
             .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
-            .absolute()
-            .top(px(10.))
-            .right(px(10.))
-            .h(px(32.))
-            .px(px(5.))
-            .rounded(px(8.))
-            .bg(Hsla {
-                a: 0.96,
-                ..rgb(fp.paper).into()
-            })
+            .mb(px(6.))
+            .h(px(34.))
+            .px(px(6.))
+            .rounded(px(9.))
+            .bg(rgb(fp.paper))
             .border_1()
             .border_color(rgb(fp.edge))
             .shadow_md()
             .flex()
             .items_center()
             .gap(px(2.))
+            .child(make_align_btn(
+                "img-align-l",
+                "align-left",
+                "左对齐（默认）",
+                None,
+                cur_align != "center" && cur_align != "right",
+            ))
+            .child(make_align_btn(
+                "img-align-c",
+                "align-center",
+                "居中对齐",
+                Some("center"),
+                cur_align == "center",
+            ))
+            .child(make_align_btn(
+                "img-align-r",
+                "align-right",
+                "右对齐",
+                Some("right"),
+                cur_align == "right",
+            ))
+            .child(div().w(px(1.)).h(px(16.)).mx(px(3.)).bg(rgb(fp.edge)))
+            .child(make_width_btn(
+                "img-w-sm",
+                "小",
+                "紧凑宽度 (280px)",
+                Some(280),
+            ))
+            .child(make_width_btn(
+                "img-w-md",
+                "中",
+                "适中宽度 (480px)",
+                Some(480),
+            ))
+            .child(make_width_btn(
+                "img-w-auto",
+                "原宽",
+                "恢复原始自适应宽度",
+                None,
+            ))
+            .child(div().w(px(1.)).h(px(16.)).mx(px(3.)).bg(rgb(fp.edge)))
             .child(
-                UiButton::new(("img-zoom", node_pos), "预览", fp)
-                    .tone(ButtonTone::Ghost)
-                    .scale(ButtonScale::Sm)
-                    .icon("focus")
-                    .tooltip("放大查看原图（也可双击图片）")
-                    .on_click(cx.listener(move |_, _, _, c| {
-                        c.emit(Changed::Lightbox {
-                            path: lb_path_btn.clone(),
-                            caption: lb_alt_btn.clone(),
-                            url: lb_url_btn.clone(),
-                        });
-                    })),
+                IconButton::new(
+                    ("img-zoom", node_pos),
+                    "focus",
+                    "放大查看原图（也可双击）",
+                    fp,
+                )
+                .compact()
+                .quiet()
+                .on_click(cx.listener(move |_, _, _, c| {
+                    c.emit(Changed::Lightbox {
+                        path: lb_path_btn.clone(),
+                        caption: lb_alt_btn.clone(),
+                        url: lb_url_btn.clone(),
+                    });
+                })),
             )
             .child(
                 IconButton::new(("img-copy", node_pos), "copy", "复制图片地址", fp)
@@ -2728,7 +2849,7 @@ fn render_image_card(
             .when_some(
                 (!writer.read_only).then_some(delete_pos).flatten(),
                 |d, dpos| {
-                    d.child(div().w(px(1.)).h(px(15.)).mx(px(2.)).bg(rgb(fp.edge)))
+                    d.child(div().w(px(1.)).h(px(16.)).mx(px(3.)).bg(rgb(fp.edge)))
                         .child(
                             IconButton::new(
                                 ("img-del", node_pos),
@@ -2752,25 +2873,34 @@ fn render_image_card(
                 },
             );
 
-        // Clean paper-integrated figure:
-        // - Tight frame hugging the actual image pixels (zero giant gray slab)
-        // - Single click in Writing mode selects the image (accent ring + floating toolbar)
-        // - Double click (or single click in Read-Only mode) opens the Lightbox
-        // - Backspace / Delete deletes the selected image in one undoable transaction
-        return div()
+        let img_el = img(ImageSource::from(path))
+            .max_h(px(480.))
+            .max_w_full()
+            .when_some(custom_width, |el, w| el.w(px(w)))
+            .rounded(px(6.))
+            .object_fit(ObjectFit::Contain);
+
+        let mut container = div()
             .id(("pm-img", node_pos))
             .w_full()
-            .my(px(10.))
+            .my(px(8.))
             .flex()
             .flex_col()
-            .items_center()
-            .gap(px(6.))
+            .gap(px(4.));
+        container = match cur_align {
+            "center" => container.items_center(),
+            "right" => container.items_end(),
+            _ => container.items_start(),
+        };
+
+        return container
+            .when(is_selected, |d| d.child(actions_bar))
             .child(
                 div()
                     .id(("pm-img-halo", node_pos))
-                    .p(px(3.))
+                    .p(px(2.))
                     .max_w_full()
-                    .rounded(px(11.))
+                    .rounded(px(9.))
                     .bg(if highlighted {
                         p.accent_soft(if p.dark { 0.24 } else { 0.14 })
                     } else {
@@ -2781,17 +2911,16 @@ fn render_image_card(
                             .id(("pm-img-frame", node_pos))
                             .relative()
                             .max_w_full()
-                            .rounded(px(8.))
+                            .rounded(px(7.))
                             .border(px(if highlighted { 2. } else { 1. }))
                             .border_color(if highlighted {
                                 rgb(p.accent).into()
                             } else {
                                 Hsla {
-                                    a: 0.45,
+                                    a: 0.36,
                                     ..rgb(p.edge).into()
                                 }
                             })
-                            .shadow_xs()
                             .child(
                                 div()
                                     .id(("pm-img-hit", node_pos))
@@ -2817,27 +2946,20 @@ fn render_image_card(
                                             }
                                         }),
                                     )
-                                    .child(
-                                        img(ImageSource::from(path))
-                                            .max_h(px(460.))
-                                            .max_w_full()
-                                            .rounded(px(6.5))
-                                            .object_fit(ObjectFit::Contain),
-                                    ),
+                                    .child(img_el),
                             )
                             .when(in_range_selection, |d| {
                                 d.child(
                                     div()
                                         .absolute()
                                         .inset_0()
-                                        .rounded(px(6.5))
+                                        .rounded(px(6.))
                                         .bg(p.selection_bg()),
                                 )
-                            })
-                            .when(is_selected, |d| d.child(actions_bar)),
+                            }),
                     ),
             )
-            .when(!alt.trim().is_empty(), |d| {
+            .when(show_caption, |d| {
                 d.child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(alt))
             })
             .into_any_element();
