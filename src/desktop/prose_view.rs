@@ -2665,29 +2665,6 @@ fn render_image_card(
         ready_path = resolve_local_image_path(&src, writer.base_dir.as_deref());
     }
 
-    let card = div()
-        .id(("pm-img", node_pos))
-        .group("img-card")
-        .relative()
-        .w_full()
-        .my(px(12.))
-        .p(px(12.))
-        .bg(Hsla {
-            a: if p.dark { 0.55 } else { 0.65 },
-            ..rgb(p.rail).into()
-        })
-        .border_1()
-        .border_color(Hsla {
-            a: 0.60,
-            ..rgb(p.edge).into()
-        })
-        .rounded(px(10.))
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(px(8.));
-
     if let Some(path) = ready_path {
         let lb_path = path.clone();
         let lb_alt = alt.clone();
@@ -2696,23 +2673,24 @@ fn render_image_card(
         let lb_alt_btn = alt.clone();
         let lb_url_btn = src.clone();
         let copy_url = src.clone();
+        let is_hovered = writer.hovered_image == Some(node_pos);
 
         let actions_bar = div()
             .id(("pm-img-actions", node_pos))
-            .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
             .absolute()
-            .top(px(10.))
-            .right(px(10.))
-            .opacity(0.)
-            .group_hover("img-card", |s| s.opacity(1.))
+            .top(px(8.))
+            .right(px(8.))
             .h(px(30.))
             .px(px(4.))
             .rounded(px(8.))
-            .bg(rgb(fp.paper))
+            .bg(Hsla {
+                a: 0.94,
+                ..rgb(fp.paper).into()
+            })
             .border_1()
             .border_color(rgb(fp.edge))
-            .shadow_sm()
+            .shadow_md()
             .flex()
             .items_center()
             .gap(px(2.))
@@ -2745,6 +2723,7 @@ fn render_image_card(
                             .quiet()
                             .danger()
                             .on_click(cx.listener(move |s, _, w, c| {
+                                s.hovered_image = None;
                                 if !s.read_only && s.prose.delete_block_at(dpos) {
                                     s.after_prose_edit(w, c);
                                 }
@@ -2754,36 +2733,93 @@ fn render_image_card(
                 },
             );
 
-        card.child(
-            div()
-                .id(("pm-img-hit", node_pos))
-                .occlude()
-                .cursor_pointer()
-                .max_w_full()
-                .rounded(px(6.))
-                .overflow_hidden()
-                .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
-                .on_click(cx.listener(move |_, _, _, c| {
-                    c.emit(Changed::Lightbox {
-                        path: lb_path.clone(),
-                        caption: lb_alt.clone(),
-                        url: lb_url.clone(),
-                    });
-                }))
-                .child(
-                    img(ImageSource::from(path))
-                        .max_h(px(460.))
-                        .max_w_full()
-                        .rounded(px(6.))
-                        .object_fit(ObjectFit::Contain),
-                ),
-        )
-        .child(actions_bar)
-        .when(!alt.is_empty(), |d| {
-            d.child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(alt))
+        // Clean paper-integrated figure: tight frame hugging the actual image pixels,
+        // no oversized gray box behind narrow images, and flicker-free hover actions.
+        return div()
+            .id(("pm-img", node_pos))
+            .w_full()
+            .my(px(12.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(6.))
+            .child(
+                div()
+                    .id(("pm-img-frame", node_pos))
+                    .relative()
+                    .max_w_full()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(Hsla {
+                        a: if is_hovered { 0.85 } else { 0.45 },
+                        ..rgb(p.edge).into()
+                    })
+                    .shadow_xs()
+                    .on_hover(cx.listener(move |s, hovered: &bool, _, c| {
+                        let next = if *hovered {
+                            Some(node_pos)
+                        } else if s.hovered_image == Some(node_pos) {
+                            None
+                        } else {
+                            s.hovered_image
+                        };
+                        if next != s.hovered_image {
+                            s.hovered_image = next;
+                            c.notify();
+                        }
+                    }))
+                    .child(
+                        div()
+                            .id(("pm-img-hit", node_pos))
+                            .cursor_pointer()
+                            .max_w_full()
+                            .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                            .on_click(cx.listener(move |_, _, _, c| {
+                                c.emit(Changed::Lightbox {
+                                    path: lb_path.clone(),
+                                    caption: lb_alt.clone(),
+                                    url: lb_url.clone(),
+                                });
+                            }))
+                            .child(
+                                img(ImageSource::from(path))
+                                    .max_h(px(460.))
+                                    .max_w_full()
+                                    .rounded(px(7.))
+                                    .object_fit(ObjectFit::Contain),
+                            ),
+                    )
+                    .when(is_hovered, |d| d.child(actions_bar)),
+            )
+            .when(!alt.trim().is_empty(), |d| {
+                d.child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(alt))
+            })
+            .into_any_element();
+    }
+
+    let card = div()
+        .id(("pm-img", node_pos))
+        .relative()
+        .w_full()
+        .my(px(12.))
+        .p(px(12.))
+        .bg(Hsla {
+            a: if p.dark { 0.55 } else { 0.65 },
+            ..rgb(p.rail).into()
         })
-        .into_any_element()
-    } else if remote_loading {
+        .border_1()
+        .border_color(Hsla {
+            a: 0.60,
+            ..rgb(p.edge).into()
+        })
+        .rounded(px(10.))
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(8.));
+
+    if remote_loading {
         let caption = if alt.is_empty() { src.clone() } else { alt };
         card.py(px(28.))
             .child(

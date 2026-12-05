@@ -237,6 +237,7 @@ pub struct Writer {
     layout: Vec<Row>,
     pub(super) prose_layout: Rc<RefCell<super::prose_view::ProseLayout>>,
     pub(super) hovered_block: Option<usize>,
+    pub(super) hovered_image: Option<usize>,
     pub(super) block_drag: Option<super::prose_view::BlockDrag>,
     pub(super) prose_overlay_dirty: bool,
     bounds: Bounds<Pixels>,
@@ -488,6 +489,7 @@ impl Writer {
             layout: vec![],
             prose_layout: Rc::new(RefCell::new(super::prose_view::ProseLayout::default())),
             hovered_block: None,
+            hovered_image: None,
             block_drag: None,
             prose_overlay_dirty: false,
             bounds: Bounds::default(),
@@ -710,6 +712,7 @@ impl Writer {
         self.slash = None;
         self.block_drag = None;
         self.hovered_block = None;
+        self.hovered_image = None;
         self.prose_overlay_dirty = true;
         self.changed(window, cx);
         self.focus(window, cx);
@@ -1901,7 +1904,7 @@ impl Render for Writer {
                         c.emit(Changed::PasteImage(crate::media::ImagePayload {
                             bytes: img.bytes.clone(),
                             format,
-                            alt: "图片".into(),
+                            alt: String::new(),
                             original_name: None,
                         }));
                         return;
@@ -1992,9 +1995,12 @@ impl Render for Writer {
                         s.scroll_anim = None;
                     }))
                     .on_hover(cx.listener(|s, hovered: &bool, _, c| {
-                        if !*hovered && s.block_drag.is_none() && s.hovered_block.is_some() {
-                            s.hovered_block = None;
-                            c.notify();
+                        if !*hovered && s.block_drag.is_none() {
+                            let changed =
+                                s.hovered_block.take().is_some() | s.hovered_image.take().is_some();
+                            if changed {
+                                c.notify();
+                            }
                         }
                     }))
                     .child(
