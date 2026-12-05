@@ -866,7 +866,6 @@ impl Writer {
         } else {
             self.focus(window, cx);
         }
-        window.request_animation_frame();
         cx.notify();
     }
 
@@ -892,7 +891,6 @@ impl Writer {
         } else {
             self.focus(window, cx);
         }
-        window.request_animation_frame();
         cx.notify();
     }
 
@@ -2223,7 +2221,6 @@ impl EntityInputHandler for Writer {
                 input.update(cx, |st, c| st.set_value(initial, window, c));
                 window.focus(&input.focus_handle(cx), cx);
             }
-            window.request_animation_frame();
             cx.notify();
             return;
         }
