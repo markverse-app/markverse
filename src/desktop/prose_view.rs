@@ -1554,7 +1554,7 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
                                             )
                                             .build(w, c)
                                         })
-                                        .child(icon("sparkles").with_size(px(13.)))
+                                        .child(icon("wand").with_size(px(13.)))
                                         .on_mouse_down(
                                             MouseButton::Left,
                                             cx.listener(move |s, _, w, c| {
@@ -4747,85 +4747,270 @@ fn render_inline_ai_panel(
         InlineAiPhase::Prompting => {
             let mut preset_row = div().flex().flex_wrap().items_center().gap(px(6.));
             if session.is_draft() {
-                for (idx, (label, prompt)) in [
-                    ("起草段落", "根据上下文起草一段清晰自然的 Markdown 正文"),
-                    ("生成大纲", "根据当前主题生成结构清晰的二级/三级标题大纲"),
-                    ("生成对比表格", "根据上下文整理一张简洁的 Markdown 对比表格"),
+                for (idx, (ic, label, prompt)) in [
+                    (
+                        "edit",
+                        "起草段落",
+                        "根据上下文起草一段清晰自然的 Markdown 正文",
+                    ),
+                    (
+                        "outline",
+                        "生成大纲",
+                        "根据当前主题生成结构清晰的二级/三级标题大纲",
+                    ),
+                    (
+                        "table",
+                        "对比表格",
+                        "根据上下文整理一张简洁的 Markdown 对比表格",
+                    ),
                 ]
                 .into_iter()
                 .enumerate()
                 {
                     let cmd = prompt.to_owned();
                     preset_row = preset_row.child(
-                        UiButton::new(("ai-draft-preset", idx), label, fp)
-                            .scale(ButtonScale::Sm)
-                            .tone(ButtonTone::Secondary)
+                        div()
+                            .id(("ai-draft-preset", idx))
+                            .h(px(26.))
+                            .px(px(10.))
+                            .rounded_full()
+                            .bg(rgb(fp.rail))
+                            .border_1()
+                            .border_color(Hsla {
+                                a: 0.65,
+                                ..rgb(fp.edge).into()
+                            })
+                            .cursor_pointer()
+                            .hover(move |s| {
+                                s.bg(fp.accent_soft(if fp.dark { 0.22 } else { 0.12 }))
+                                    .border_color(fp.accent_soft(if fp.dark { 0.58 } else { 0.42 }))
+                            })
+                            .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
                             .on_click(cx.listener(move |s, _, w, c| {
                                 s.submit_inline_ai(cmd.clone(), w, c);
-                            })),
+                            }))
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .child(
+                                div()
+                                    .text_color(rgb(fp.accent))
+                                    .child(icon(ic).with_size(px(11.5))),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(fp.ink))
+                                    .child(label),
+                            ),
                     );
                 }
             } else {
+                const SPELL_ICONS: [&str; 6] =
+                    ["sparkles", "format", "edit", "outline", "link", "check"];
                 for (idx, act) in InlineAiAction::presets_for_selection().iter().enumerate() {
                     let directive = act.directive();
+                    let ic = SPELL_ICONS.get(idx).copied().unwrap_or("sparkles");
+                    let lbl = act.label_zh().to_owned();
                     preset_row = preset_row.child(
-                        UiButton::new(("ai-sel-preset", idx), act.label_zh().to_owned(), fp)
-                            .scale(ButtonScale::Sm)
-                            .tone(ButtonTone::Secondary)
+                        div()
+                            .id(("ai-sel-preset", idx))
+                            .h(px(26.))
+                            .px(px(10.))
+                            .rounded_full()
+                            .bg(rgb(fp.rail))
+                            .border_1()
+                            .border_color(Hsla {
+                                a: 0.65,
+                                ..rgb(fp.edge).into()
+                            })
+                            .cursor_pointer()
+                            .hover(move |s| {
+                                s.bg(fp.accent_soft(if fp.dark { 0.22 } else { 0.12 }))
+                                    .border_color(fp.accent_soft(if fp.dark { 0.58 } else { 0.42 }))
+                            })
+                            .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
                             .on_click(cx.listener(move |s, _, w, c| {
                                 s.submit_inline_ai(directive.clone(), w, c);
-                            })),
+                            }))
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .child(
+                                div()
+                                    .text_color(rgb(fp.accent))
+                                    .child(icon(ic).with_size(px(11.5))),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(fp.ink))
+                                    .child(lbl),
+                            ),
                     );
                 }
             }
 
+            let scope_label = if session.is_draft() {
+                "在当前位置起草"
+            } else {
+                "作用于当前段落"
+            };
             div()
                 .w_full()
-                .p(px(10.))
-                .rounded(px(11.))
+                .rounded(px(16.))
                 .bg(rgb(fp.paper))
                 .border_1()
-                .border_color(rgb(fp.edge))
-                .shadow_md()
+                .border_color(fp.accent_soft(if fp.dark { 0.48 } else { 0.34 }))
+                .shadow_lg()
+                .overflow_hidden()
                 .flex()
                 .flex_col()
-                .gap(px(8.))
+                .child(
+                    // Subtle luminous top shimmer bar
+                    div()
+                        .w_full()
+                        .h(px(2.))
+                        .bg(fp.accent_soft(if fp.dark { 0.65 } else { 0.48 })),
+                )
                 .child(
                     div()
                         .w_full()
+                        .px(px(12.))
+                        .pt(px(10.))
+                        .pb(px(11.))
                         .flex()
-                        .items_center()
-                        .gap(px(8.))
+                        .flex_col()
+                        .gap(px(9.))
                         .child(
+                            // Magic Wand scope header
                             div()
-                                .flex_shrink_0()
-                                .text_color(rgb(fp.accent))
-                                .child(icon("sparkles").with_size(px(15.))),
-                        )
-                        .when_some(writer.inline_ai_prompt.as_ref(), |d, input| {
-                            d.child(
-                                div().flex_1().min_w_0().child(
-                                    UiTextField::new("inline-ai-prompt-field", input, fp)
-                                        .height(32.)
-                                        .recessed()
-                                        .aria_label("AI 指令"),
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(7.))
+                                        .child(
+                                            div()
+                                                .size(px(22.))
+                                                .rounded_full()
+                                                .bg(fp.accent_soft(if fp.dark {
+                                                    0.24
+                                                } else {
+                                                    0.14
+                                                }))
+                                                .border_1()
+                                                .border_color(fp.accent_soft(if fp.dark {
+                                                    0.46
+                                                } else {
+                                                    0.30
+                                                }))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_color(rgb(fp.accent))
+                                                .child(icon("wand").with_size(px(12.))),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(fp.ink))
+                                                .child("魔法棒"),
+                                        )
+                                        .child(
+                                            div()
+                                                .px(px(7.))
+                                                .py(px(1.5))
+                                                .rounded_full()
+                                                .bg(rgb(fp.rail))
+                                                .text_size(px(10.5))
+                                                .text_color(rgb(fp.muted))
+                                                .child(scope_label),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .id("inline-ai-cancel")
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.))
+                                        .px(px(6.))
+                                        .py(px(2.))
+                                        .rounded(px(6.))
+                                        .hover(move |s| s.bg(rgb(fp.hover)))
+                                        .on_mouse_down(MouseButton::Left, |_, _, c| {
+                                            c.stop_propagation()
+                                        })
+                                        .on_click(
+                                            cx.listener(|s, _, w, c| s.dismiss_inline_ai(w, c)),
+                                        )
+                                        .child(UiKbd::new("Esc", fp).compact())
+                                        .child(
+                                            div()
+                                                .text_color(rgb(fp.muted))
+                                                .child(icon("close").with_size(px(11.))),
+                                        ),
                                 ),
-                            )
-                        })
-                        .child(
-                            UiButton::new("inline-ai-send", "生成", fp)
-                                .scale(ButtonScale::Sm)
-                                .tone(ButtonTone::Primary)
-                                .on_click(cx.listener(|s, _, w, c| s.submit_inline_ai_input(w, c))),
                         )
                         .child(
-                            UiButton::new("inline-ai-cancel", "关闭", fp)
-                                .scale(ButtonScale::Sm)
-                                .tone(ButtonTone::Ghost)
-                                .on_click(cx.listener(|s, _, w, c| s.dismiss_inline_ai(w, c))),
-                        ),
+                            // Prompt input + luminous pill trigger
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .when_some(writer.inline_ai_prompt.as_ref(), |d, input| {
+                                    d.child(
+                                        div().flex_1().min_w_0().child(
+                                            UiTextField::new("inline-ai-prompt-field", input, fp)
+                                                .height(34.)
+                                                .recessed()
+                                                .aria_label("魔法棒指令"),
+                                        ),
+                                    )
+                                })
+                                .child(
+                                    Button::new("inline-ai-send")
+                                        .h(px(32.))
+                                        .px(px(14.))
+                                        .rounded_full()
+                                        .custom(
+                                            ButtonCustomVariant::new(cx)
+                                                .color(rgb(fp.accent).into())
+                                                .foreground(rgb(0xffffff).into())
+                                                .hover(Hsla {
+                                                    a: 0.90,
+                                                    ..rgb(fp.accent).into()
+                                                })
+                                                .active(rgb(fp.accent).into()),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(5.))
+                                                .text_size(px(12.))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(icon("sparkles").with_size(px(12.5)))
+                                                .child("施法"),
+                                        )
+                                        .on_click(
+                                            cx.listener(|s, _, w, c| {
+                                                s.submit_inline_ai_input(w, c)
+                                            }),
+                                        ),
+                                ),
+                        )
+                        .child(preset_row),
                 )
-                .child(preset_row)
                 .into_any_element()
         }
         InlineAiPhase::Thinking { started_at } | InlineAiPhase::Streaming { started_at } => {
@@ -4833,7 +5018,7 @@ fn render_inline_ai_panel(
             let is_thinking = matches!(session.phase, InlineAiPhase::Thinking { .. });
             let short_inst: String = session.instruction.chars().take(26).collect();
             let status_text = if is_thinking {
-                format!("正在思索「{short_inst}」…")
+                format!("魔法棒施法中：「{short_inst}」…")
             } else {
                 "正在流式落笔…".into()
             };
@@ -4842,26 +5027,31 @@ fn render_inline_ai_panel(
                 .items_center()
                 .justify_between()
                 .gap(px(10.))
-                .px(px(12.))
-                .py(px(7.))
-                .rounded(px(9.))
+                .px(px(14.))
+                .py(px(8.))
+                .rounded_full()
                 .bg(rgb(fp.paper))
                 .border_1()
-                .border_color(rgb(fp.edge))
-                .shadow_sm()
+                .border_color(fp.accent_soft(dot_alpha * 0.65))
+                .shadow_md()
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .child(div().size(px(6.)).rounded_full().bg(Hsla {
-                            a: dot_alpha,
-                            ..rgb(fp.accent).into()
-                        }))
+                        .child(
+                            div()
+                                .text_color(Hsla {
+                                    a: dot_alpha,
+                                    ..rgb(fp.accent).into()
+                                })
+                                .child(icon("wand").with_size(px(13.5))),
+                        )
                         .child(
                             div()
                                 .text_size(px(12.))
-                                .text_color(rgb(fp.muted))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(fp.ink))
                                 .child(status_text),
                         ),
                 )

@@ -65,6 +65,7 @@ impl AssetSource for Assets {
             "table",
             "image",
             "sparkles",
+            "wand",
             "align-left",
             "align-center",
             "align-right",
