@@ -544,13 +544,16 @@ impl Workbench {
                         rgb(p.paper).into()
                     } else if hovered {
                         Hsla {
-                            a: 0.55,
+                            a: 0.65,
                             ..rgb(p.hover).into()
                         }
                     } else {
-                        transparent_black()
+                        Hsla {
+                            a: 0.0,
+                            ..rgb(p.hover).into()
+                        }
                     },
-                    Transition::new(Duration::from_millis(100)),
+                    Transition::new(Duration::from_millis(90)),
                     window,
                     cx,
                 );
@@ -604,12 +607,17 @@ impl Workbench {
                     })
                     .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
                     .on_hover(cx.listener(move |s, is_hovered: &bool, _, c| {
-                        if *is_hovered {
-                            s.hovered_tab = Some(id);
+                        let next = if *is_hovered {
+                            Some(id)
                         } else if s.hovered_tab == Some(id) {
-                            s.hovered_tab = None;
+                            None
+                        } else {
+                            s.hovered_tab
+                        };
+                        if next != s.hovered_tab {
+                            s.hovered_tab = next;
+                            c.notify();
                         }
-                        c.notify();
                     }))
                     .on_mouse_down(
                         MouseButton::Middle,
