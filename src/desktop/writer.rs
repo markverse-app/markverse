@@ -281,9 +281,11 @@ pub struct Writer {
         RefCell<std::collections::HashMap<std::path::PathBuf, Option<(u32, u32)>>>,
     pub(super) block_drag: Option<super::prose_view::BlockDrag>,
     pub(super) inline_ai: Option<crate::ai::InlineAiSession>,
-    pub(super) inline_ai_prompt: Option<Entity<gpui_kit::component::input::InputState>>,
+    pub(super) inline_ai_prompt: Option<Entity<gpui_kit::component::input::TextareaState>>,
     pub(super) inline_ai_input_open: bool,
     pub(super) inline_ai_refine_open: bool,
+    pub(super) inline_ai_morph: Option<(std::time::Instant, f32, f32)>,
+    pub(super) inline_ai_refine_morph: Option<(std::time::Instant, f32, f32)>,
     inline_ai_prompt_sub: Option<Subscription>,
     pub(super) ghost_ink: Option<crate::ai::GhostInkSession>,
     pub(super) ai_generation: u64,
@@ -562,6 +564,8 @@ impl Writer {
             inline_ai_prompt: None,
             inline_ai_input_open: false,
             inline_ai_refine_open: false,
+            inline_ai_morph: None,
+            inline_ai_refine_morph: None,
             inline_ai_prompt_sub: None,
             ghost_ink: None,
             ai_generation: 0,
@@ -761,18 +765,23 @@ impl Writer {
         };
         if self.inline_ai_prompt.is_none() {
             let input = cx.new(|c| {
-                gpui_kit::component::input::InputState::new(window, c).placeholder(placeholder)
+                gpui_kit::component::input::TextareaState::new(window, c)
+                    .placeholder(placeholder)
+                    .soft_wrap(true)
+                    .auto_grow(1, 5)
+                    .submit_on_enter(true)
             });
             let sub = cx.subscribe_in(
                 &input,
                 window,
-                |s, _, ev: &gpui_kit::component::input::InputEvent, w, c| {
-                    if matches!(
-                        ev,
-                        gpui_kit::component::input::InputEvent::PressEnter { .. }
-                    ) {
+                |s, _, ev: &gpui_kit::component::input::InputEvent, w, c| match ev {
+                    gpui_kit::component::input::InputEvent::PressEnter { shift: false, .. } => {
                         s.submit_inline_ai_input(w, c);
                     }
+                    gpui_kit::component::input::InputEvent::Change => {
+                        c.notify();
+                    }
+                    _ => {}
                 },
             );
             self.inline_ai_prompt = Some(input);
@@ -785,6 +794,8 @@ impl Writer {
         self.inline_ai = Some(session);
         self.inline_ai_input_open = open_input;
         self.inline_ai_refine_open = false;
+        self.inline_ai_morph = None;
+        self.inline_ai_refine_morph = None;
         if open_input {
             if let Some(input) = &self.inline_ai_prompt {
                 window.focus(&input.focus_handle(cx), cx);
@@ -795,13 +806,59 @@ impl Writer {
         cx.notify();
     }
 
+    pub(super) fn inline_ai_morph_t(&self, cx: &App) -> f32 {
+        let rest = if self.inline_ai_input_open { 1.0 } else { 0.0 };
+        let Some((started, from, to)) = self.inline_ai_morph else {
+            return rest;
+        };
+        if cx.reduce_motion() {
+            return to;
+        }
+        let u = (cx
+            .background_executor()
+            .now()
+            .saturating_duration_since(started)
+            .as_secs_f32()
+            / 0.28)
+            .clamp(0.0, 1.0);
+        // Silky quartic ease-out for crisp slide-and-expand choreography.
+        let eased = 1.0 - (1.0 - u).powi(4);
+        from + (to - from) * eased
+    }
+
+    pub(super) fn inline_ai_refine_morph_t(&self, cx: &App) -> f32 {
+        let rest = if self.inline_ai_refine_open { 1.0 } else { 0.0 };
+        let Some((started, from, to)) = self.inline_ai_refine_morph else {
+            return rest;
+        };
+        if cx.reduce_motion() {
+            return to;
+        }
+        let u = (cx
+            .background_executor()
+            .now()
+            .saturating_duration_since(started)
+            .as_secs_f32()
+            / 0.26)
+            .clamp(0.0, 1.0);
+        let eased = 1.0 - (1.0 - u).powi(4);
+        from + (to - from) * eased
+    }
+
     pub(super) fn set_inline_ai_input_open(
         &mut self,
         open: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let cur = self.inline_ai_morph_t(cx);
+        let target = if open { 1.0 } else { 0.0 };
         self.inline_ai_input_open = open;
+        self.inline_ai_morph = if cx.reduce_motion() {
+            None
+        } else {
+            Some((cx.background_executor().now(), cur, target))
+        };
         if open {
             if let Some(input) = &self.inline_ai_prompt {
                 window.focus(&input.focus_handle(cx), cx);
@@ -809,6 +866,7 @@ impl Writer {
         } else {
             self.focus(window, cx);
         }
+        window.request_animation_frame();
         cx.notify();
     }
 
@@ -818,7 +876,14 @@ impl Writer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let cur = self.inline_ai_refine_morph_t(cx);
+        let target = if open { 1.0 } else { 0.0 };
         self.inline_ai_refine_open = open;
+        self.inline_ai_refine_morph = if cx.reduce_motion() {
+            None
+        } else {
+            Some((cx.background_executor().now(), cur, target))
+        };
         if open {
             if let Some(input) = &self.inline_ai_prompt {
                 input.update(cx, |st, c| st.set_value("", window, c));
@@ -827,6 +892,7 @@ impl Writer {
         } else {
             self.focus(window, cx);
         }
+        window.request_animation_frame();
         cx.notify();
     }
 
@@ -2145,12 +2211,19 @@ impl EntityInputHandler for Writer {
                 Some(crate::ai::InlineAiPhase::Prompting)
             )
         {
+            let cur = self.inline_ai_morph_t(cx);
             self.inline_ai_input_open = true;
+            self.inline_ai_morph = if cx.reduce_motion() {
+                None
+            } else {
+                Some((cx.background_executor().now(), cur, 1.0))
+            };
             if let Some(input) = &self.inline_ai_prompt {
                 let initial = text.to_owned();
                 input.update(cx, |st, c| st.set_value(initial, window, c));
                 window.focus(&input.focus_handle(cx), cx);
             }
+            window.request_animation_frame();
             cx.notify();
             return;
         }
@@ -2362,6 +2435,30 @@ impl Render for Writer {
                 window.request_animation_frame();
             } else {
                 self.ai_settle_flash = None;
+            }
+        }
+        if let Some((started, _, _)) = self.inline_ai_morph {
+            let elapsed = cx
+                .background_executor()
+                .now()
+                .saturating_duration_since(started)
+                .as_secs_f32();
+            if elapsed < 0.28 && !cx.reduce_motion() {
+                window.request_animation_frame();
+            } else {
+                self.inline_ai_morph = None;
+            }
+        }
+        if let Some((started, _, _)) = self.inline_ai_refine_morph {
+            let elapsed = cx
+                .background_executor()
+                .now()
+                .saturating_duration_since(started)
+                .as_secs_f32();
+            if elapsed < 0.26 && !cx.reduce_motion() {
+                window.request_animation_frame();
+            } else {
+                self.inline_ai_refine_morph = None;
             }
         }
         if !cx.reduce_motion()

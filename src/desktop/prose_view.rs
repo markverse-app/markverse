@@ -4816,217 +4816,393 @@ fn render_inline_ai_panel(
             })
     };
 
+    let prompt_text = writer
+        .inline_ai_prompt
+        .as_ref()
+        .map(|i| i.read(cx).value().to_string())
+        .unwrap_or_default();
+    let visual_cols: f32 = prompt_text
+        .chars()
+        .map(|ch| if ch.is_ascii() { 0.54 } else { 1.0 })
+        .sum();
+    let is_multiline = prompt_text.contains('\n') || visual_cols > 24.0;
+
     let capsule: AnyElement = match &session.phase {
-        InlineAiPhase::Prompting if !writer.inline_ai_input_open => {
-            // Mode 1A · Pointer-first compact one-click Magic Wand spell pill
-            let mut bar = div()
-                .flex()
-                .items_center()
-                .gap(px(2.))
-                .h(px(38.))
-                .px(px(6.))
-                .rounded_full()
-                .bg(rgb(fp.paper))
-                .border_1()
-                .border_color(fp.accent_soft(if fp.dark { 0.42 } else { 0.28 }))
-                .shadow_md()
-                .child(wand_badge(0.24, 0.13))
-                .child(hairline());
-
-            if session.is_draft() {
-                for (idx, (label, prompt)) in [
-                    ("起草段落", "根据上下文起草一段清晰自然的 Markdown 正文"),
-                    ("生成大纲", "根据当前主题生成结构清晰的二级/三级标题大纲"),
-                    ("对比表格", "根据上下文整理一张简洁的 Markdown 对比表格"),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let cmd = prompt.to_owned();
-                    bar = bar.child(
-                        div()
-                            .id(("ai-draft-preset", idx))
-                            .h(px(26.))
-                            .px(px(10.))
-                            .rounded_full()
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(fp.ink))
-                            .hover(move |s| {
-                                s.bg(fp.accent_soft(if fp.dark { 0.22 } else { 0.12 }))
-                                    .text_color(rgb(fp.accent))
-                            })
-                            .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
-                            .on_click(cx.listener(move |s, _, w, c| {
-                                s.submit_inline_ai(cmd.clone(), w, c);
-                            }))
-                            .child(label),
-                    );
-                }
-            } else {
-                const SHORT_LABELS: [&str; 6] = ["润色", "精简", "扩写", "排版", "翻译", "纠错"];
-                for (idx, act) in InlineAiAction::presets_for_selection().iter().enumerate() {
-                    let directive = act.directive();
-                    let short_lbl = SHORT_LABELS
-                        .get(idx)
-                        .copied()
-                        .unwrap_or_else(|| act.label_zh());
-                    let full_tip = act.label_zh().to_owned();
-                    bar = bar.child(
-                        div()
-                            .id(("ai-sel-preset", idx))
-                            .h(px(26.))
-                            .px(px(9.))
-                            .rounded_full()
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(fp.ink))
-                            .hover(move |s| {
-                                s.bg(fp.accent_soft(if fp.dark { 0.22 } else { 0.12 }))
-                                    .text_color(rgb(fp.accent))
-                            })
-                            .tooltip(move |w, c| {
-                                gpui_kit::component::tooltip::Tooltip::new(full_tip.clone())
-                                    .build(w, c)
-                            })
-                            .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
-                            .on_click(cx.listener(move |s, _, w, c| {
-                                s.submit_inline_ai(directive.clone(), w, c);
-                            }))
-                            .child(short_lbl),
-                    );
-                }
-            }
-
-            bar = bar
-                .child(hairline())
-                .child(
-                    div()
-                        .id("inline-ai-expand-input")
-                        .h(px(26.))
-                        .px(px(9.))
-                        .rounded_full()
-                        .bg(rgb(fp.rail))
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(fp.muted))
-                        .hover(move |s| s.bg(rgb(fp.hover)).text_color(rgb(fp.ink)))
-                        .tooltip(|w, c| {
-                            gpui_kit::component::tooltip::Tooltip::new("自由输入指令（或直接打字）")
-                                .build(w, c)
-                        })
-                        .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
-                        .on_click(cx.listener(|s, _, w, c| {
-                            s.set_inline_ai_input_open(true, w, c);
-                        }))
-                        .child(icon("edit").with_size(px(11.)))
-                        .child("自定义"),
-                )
-                .child(
-                    div()
-                        .id("inline-ai-cancel")
-                        .size(px(24.))
-                        .rounded_full()
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_color(rgb(fp.muted))
-                        .hover(move |s| s.bg(rgb(fp.hover)).text_color(rgb(fp.ink)))
-                        .tooltip(|w, c| {
-                            gpui_kit::component::tooltip::Tooltip::new("关闭 (Esc)").build(w, c)
-                        })
-                        .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
-                        .on_click(cx.listener(|s, _, w, c| s.dismiss_inline_ai(w, c)))
-                        .child(icon("close").with_size(px(11.))),
-                );
-
-            div().flex().items_center().child(bar).into_any_element()
-        }
         InlineAiPhase::Prompting => {
-            // Mode 1B · Single-row borderless Spotlight command capsule
-            div()
-                .w_full()
-                .max_w(px(580.))
-                .h(px(40.))
-                .pl(px(7.))
-                .pr(px(5.))
-                .rounded_full()
-                .bg(rgb(fp.paper))
-                .border_1()
-                .border_color(fp.accent_soft(if fp.dark { 0.58 } else { 0.44 }))
-                .shadow_md()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .child(wand_badge(0.24, 0.14))
-                .when_some(writer.inline_ai_prompt.as_ref(), |d, input| {
-                    d.child(
+            let t = writer.inline_ai_morph_t(cx);
+            let pulse = (t * std::f32::consts::PI).sin();
+            let border_a = if fp.dark {
+                0.42 + 0.18 * t + 0.12 * pulse
+            } else {
+                0.28 + 0.16 * t + 0.10 * pulse
+            };
+
+            if t > 0.99 && is_multiline {
+                // Multi-line expanded Magic Wand composer (soft-wrapped, auto-growing 1..5 rows)
+                div()
+                    .w_full()
+                    .max_w(px(580.))
+                    .px(px(10.))
+                    .pt(px(8.))
+                    .pb(px(7.))
+                    .rounded(px(16.))
+                    .bg(rgb(fp.paper))
+                    .border_1()
+                    .border_color(fp.accent_soft(border_a))
+                    .shadow_md()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(
                         div()
-                            .id("inline-ai-prompt-wrap")
-                            .flex_1()
-                            .min_w_0()
-                            .aria_label("魔法棒指令")
+                            .w_full()
+                            .flex()
+                            .items_start()
+                            .gap(px(7.))
+                            .child(div().mt(px(2.)).child(wand_badge(0.24, 0.14)))
+                            .when_some(writer.inline_ai_prompt.as_ref(), |d, input| {
+                                d.child(
+                                    div()
+                                        .id("inline-ai-prompt-wrap")
+                                        .flex_1()
+                                        .min_w_0()
+                                        .aria_label("魔法棒指令")
+                                        .child(
+                                            gpui_kit::component::input::Textarea::new(input)
+                                                .appearance(false)
+                                                .bordered(false)
+                                                .text_size(px(13.)),
+                                        ),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .pl(px(33.))
                             .child(
-                                gpui_kit::component::input::Input::new(input)
-                                    .appearance(false)
-                                    .bordered(false)
-                                    .focus_bordered(false)
-                                    .h(px(28.))
-                                    .text_size(px(13.)),
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(fp.muted))
+                                    .child("Enter 施法 · Shift+Enter 换行"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .child(
+                                        div()
+                                            .id("inline-ai-back-presets")
+                                            .h(px(26.))
+                                            .px(px(8.))
+                                            .rounded_full()
+                                            .cursor_pointer()
+                                            .flex()
+                                            .items_center()
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(fp.muted))
+                                            .hover(move |s| {
+                                                s.bg(rgb(fp.hover)).text_color(rgb(fp.ink))
+                                            })
+                                            .on_mouse_down(MouseButton::Left, |_, _, c| {
+                                                c.stop_propagation()
+                                            })
+                                            .on_click(cx.listener(|s, _, w, c| {
+                                                s.set_inline_ai_input_open(false, w, c);
+                                            }))
+                                            .child("‹ 快捷"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("inline-ai-send")
+                                            .h(px(28.))
+                                            .px(px(12.))
+                                            .rounded_full()
+                                            .bg(rgb(fp.accent))
+                                            .text_color(rgb(fp.on_accent()))
+                                            .cursor_pointer()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(4.))
+                                            .text_size(px(12.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .hover(move |s| s.bg(rgb(fp.accent_hover())))
+                                            .active(move |s| s.bg(rgb(fp.accent_pressed())))
+                                            .on_mouse_down(MouseButton::Left, |_, _, c| {
+                                                c.stop_propagation()
+                                            })
+                                            .on_click(cx.listener(|s, _, w, c| {
+                                                s.submit_inline_ai_input(w, c)
+                                            }))
+                                            .child(icon("sparkles").with_size(px(11.5)))
+                                            .child("施法"),
+                                    ),
                             ),
                     )
-                })
-                .child(
-                    div()
-                        .id("inline-ai-back-presets")
-                        .h(px(26.))
-                        .px(px(8.))
-                        .rounded_full()
-                        .cursor_pointer()
+                    .into_any_element()
+            } else {
+                // Unified morphing single-row pill:
+                // t = 0.0 -> compact 1-click spell bar; t = 1.0 -> Spotlight input pill.
+                // Left spell chips slide leftward behind the glowing wand badge while input glides in.
+                let preset_track_w: f32 = if session.is_draft() { 326.0 } else { 408.0 };
+                let preset_capsule_w = 40.0 + preset_track_w;
+                let input_capsule_w: f32 = 568.0;
+                let capsule_w = preset_capsule_w + (input_capsule_w - preset_capsule_w) * t;
+                let preset_t = (1.0 - t * 1.45).clamp(0.0, 1.0);
+                let input_t = ((t - 0.10) / 0.90).clamp(0.0, 1.0);
+
+                let mut shell = div()
+                    .w(px(capsule_w))
+                    .max_w_full()
+                    .min_h(px(40.))
+                    .pl(px(6.))
+                    .pr(px(5.))
+                    .py(px(4.))
+                    .rounded(px(20.))
+                    .bg(rgb(fp.paper))
+                    .border_1()
+                    .border_color(fp.accent_soft(border_a))
+                    .shadow_md()
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(wand_badge(0.24 + 0.16 * pulse, 0.13 + 0.14 * pulse));
+
+                if preset_t > 0.01 {
+                    let mut track = div()
                         .flex()
                         .items_center()
-                        .text_size(px(11.5))
-                        .text_color(rgb(fp.muted))
-                        .hover(move |s| s.bg(rgb(fp.hover)).text_color(rgb(fp.ink)))
-                        .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
-                        .on_click(cx.listener(|s, _, w, c| {
-                            s.set_inline_ai_input_open(false, w, c);
-                        }))
-                        .child("‹ 快捷"),
-                )
-                .child(
-                    div()
-                        .id("inline-ai-send")
-                        .h(px(28.))
-                        .px(px(12.))
-                        .rounded_full()
-                        .bg(rgb(fp.accent))
-                        .text_color(rgb(fp.on_accent()))
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .hover(move |s| s.bg(rgb(fp.accent_hover())))
-                        .active(move |s| s.bg(rgb(fp.accent_pressed())))
-                        .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
-                        .on_click(cx.listener(|s, _, w, c| s.submit_inline_ai_input(w, c)))
-                        .child(icon("sparkles").with_size(px(11.5)))
-                        .child("施法"),
-                )
-                .into_any_element()
+                        .gap(px(2.))
+                        .flex_shrink_0()
+                        .ml(px(-28.0 * (1.0 - preset_t)))
+                        .child(hairline());
+
+                    if session.is_draft() {
+                        for (idx, (label, prompt)) in [
+                            ("起草段落", "根据上下文起草一段清晰自然的 Markdown 正文"),
+                            ("生成大纲", "根据当前主题生成结构清晰的二级/三级标题大纲"),
+                            ("对比表格", "根据上下文整理一张简洁的 Markdown 对比表格"),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            let cmd = prompt.to_owned();
+                            track = track.child(
+                                div()
+                                    .id(("ai-draft-preset", idx))
+                                    .h(px(26.))
+                                    .px(px(10.))
+                                    .flex_shrink_0()
+                                    .rounded_full()
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(fp.ink))
+                                    .hover(move |s| {
+                                        s.bg(fp.accent_soft(if fp.dark { 0.22 } else { 0.12 }))
+                                            .text_color(rgb(fp.accent))
+                                    })
+                                    .on_mouse_down(MouseButton::Left, |_, _, c| {
+                                        c.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(move |s, _, w, c| {
+                                        s.submit_inline_ai(cmd.clone(), w, c);
+                                    }))
+                                    .child(label),
+                            );
+                        }
+                    } else {
+                        const SHORT_LABELS: [&str; 6] =
+                            ["润色", "精简", "扩写", "排版", "翻译", "纠错"];
+                        for (idx, act) in InlineAiAction::presets_for_selection().iter().enumerate()
+                        {
+                            let directive = act.directive();
+                            let short_lbl = SHORT_LABELS
+                                .get(idx)
+                                .copied()
+                                .unwrap_or_else(|| act.label_zh());
+                            let full_tip = act.label_zh().to_owned();
+                            track = track.child(
+                                div()
+                                    .id(("ai-sel-preset", idx))
+                                    .h(px(26.))
+                                    .px(px(9.))
+                                    .flex_shrink_0()
+                                    .rounded_full()
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(fp.ink))
+                                    .hover(move |s| {
+                                        s.bg(fp.accent_soft(if fp.dark { 0.22 } else { 0.12 }))
+                                            .text_color(rgb(fp.accent))
+                                    })
+                                    .tooltip(move |w, c| {
+                                        gpui_kit::component::tooltip::Tooltip::new(full_tip.clone())
+                                            .build(w, c)
+                                    })
+                                    .on_mouse_down(MouseButton::Left, |_, _, c| {
+                                        c.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(move |s, _, w, c| {
+                                        s.submit_inline_ai(directive.clone(), w, c);
+                                    }))
+                                    .child(short_lbl),
+                            );
+                        }
+                    }
+
+                    track = track
+                        .child(hairline())
+                        .child(
+                            div()
+                                .id("inline-ai-expand-input")
+                                .h(px(26.))
+                                .px(px(9.))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .bg(rgb(fp.rail))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(fp.muted))
+                                .hover(move |s| s.bg(rgb(fp.hover)).text_color(rgb(fp.ink)))
+                                .tooltip(|w, c| {
+                                    gpui_kit::component::tooltip::Tooltip::new(
+                                        "自由输入指令（或直接打字）",
+                                    )
+                                    .build(w, c)
+                                })
+                                .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                                .on_click(cx.listener(|s, _, w, c| {
+                                    s.set_inline_ai_input_open(true, w, c);
+                                }))
+                                .child(icon("edit").with_size(px(11.)))
+                                .child("自定义"),
+                        )
+                        .child(
+                            div()
+                                .id("inline-ai-cancel")
+                                .size(px(24.))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_color(rgb(fp.muted))
+                                .hover(move |s| s.bg(rgb(fp.hover)).text_color(rgb(fp.ink)))
+                                .tooltip(|w, c| {
+                                    gpui_kit::component::tooltip::Tooltip::new("关闭 (Esc)")
+                                        .build(w, c)
+                                })
+                                .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                                .on_click(cx.listener(|s, _, w, c| s.dismiss_inline_ai(w, c)))
+                                .child(icon("close").with_size(px(11.))),
+                        );
+
+                    shell = shell.child(
+                        div()
+                            .overflow_hidden()
+                            .flex_shrink_0()
+                            .w(px(preset_track_w * preset_t))
+                            .opacity(preset_t)
+                            .flex()
+                            .items_center()
+                            .child(track),
+                    );
+                }
+
+                if input_t > 0.01 {
+                    shell = shell.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .opacity(input_t)
+                            .ml(px(18.0 * (1.0 - input_t)))
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .when_some(writer.inline_ai_prompt.as_ref(), |d, input| {
+                                d.child(
+                                    div()
+                                        .id("inline-ai-prompt-wrap")
+                                        .flex_1()
+                                        .min_w_0()
+                                        .aria_label("魔法棒指令")
+                                        .child(
+                                            gpui_kit::component::input::Textarea::new(input)
+                                                .appearance(false)
+                                                .bordered(false)
+                                                .text_size(px(13.)),
+                                        ),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id("inline-ai-back-presets")
+                                    .h(px(26.))
+                                    .px(px(8.))
+                                    .flex_shrink_0()
+                                    .rounded_full()
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(fp.muted))
+                                    .hover(move |s| s.bg(rgb(fp.hover)).text_color(rgb(fp.ink)))
+                                    .on_mouse_down(MouseButton::Left, |_, _, c| {
+                                        c.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(|s, _, w, c| {
+                                        s.set_inline_ai_input_open(false, w, c);
+                                    }))
+                                    .child("‹ 快捷"),
+                            )
+                            .child(
+                                div()
+                                    .id("inline-ai-send")
+                                    .h(px(28.))
+                                    .px(px(12.))
+                                    .flex_shrink_0()
+                                    .rounded_full()
+                                    .bg(rgb(fp.accent))
+                                    .text_color(rgb(fp.on_accent()))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .hover(move |s| s.bg(rgb(fp.accent_hover())))
+                                    .active(move |s| s.bg(rgb(fp.accent_pressed())))
+                                    .on_mouse_down(MouseButton::Left, |_, _, c| {
+                                        c.stop_propagation()
+                                    })
+                                    .on_click(
+                                        cx.listener(|s, _, w, c| s.submit_inline_ai_input(w, c)),
+                                    )
+                                    .child(icon("sparkles").with_size(px(11.5)))
+                                    .child("施法"),
+                            ),
+                    );
+                }
+
+                div().flex().items_center().child(shell).into_any_element()
+            }
         }
         InlineAiPhase::Thinking { started_at } | InlineAiPhase::Streaming { started_at } => {
             let dot_alpha = breath(*started_at);
@@ -5088,200 +5264,365 @@ fn render_inline_ai_panel(
                 )
                 .into_any_element()
         }
-        InlineAiPhase::Reviewing if !writer.inline_ai_refine_open => div()
-            .flex()
-            .items_center()
-            .child(
+        InlineAiPhase::Reviewing => {
+            let rt = writer.inline_ai_refine_morph_t(cx);
+            let pulse = (rt * std::f32::consts::PI).sin();
+            if rt > 0.99 && is_multiline {
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(px(2.))
-                    .h(px(38.))
-                    .px(px(5.))
-                    .rounded_full()
+                    .w_full()
+                    .max_w(px(560.))
+                    .px(px(10.))
+                    .pt(px(8.))
+                    .pb(px(7.))
+                    .rounded(px(16.))
                     .bg(rgb(fp.paper))
                     .border_1()
-                    .border_color(rgb(fp.edge))
+                    .border_color(fp.accent_soft(if fp.dark { 0.58 } else { 0.44 }))
                     .shadow_md()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
                     .child(
                         div()
-                            .id("inline-ai-accept")
-                            .h(px(28.))
-                            .px(px(12.))
-                            .rounded_full()
-                            .bg(rgb(fp.accent))
-                            .text_color(rgb(fp.on_accent()))
-                            .cursor_pointer()
+                            .w_full()
+                            .flex()
+                            .items_start()
+                            .gap(px(7.))
+                            .child(div().mt(px(2.)).child(wand_badge(0.24, 0.14)))
+                            .when_some(writer.inline_ai_prompt.as_ref(), |d, input| {
+                                d.child(
+                                    div()
+                                        .id("inline-ai-refine-wrap")
+                                        .flex_1()
+                                        .min_w_0()
+                                        .aria_label("继续微调指令")
+                                        .child(
+                                            gpui_kit::component::input::Textarea::new(input)
+                                                .appearance(false)
+                                                .bordered(false)
+                                                .text_size(px(13.)),
+                                        ),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .w_full()
                             .flex()
                             .items_center()
-                            .gap(px(5.))
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .hover(move |s| s.bg(rgb(fp.accent_hover())))
-                            .active(move |s| s.bg(rgb(fp.accent_pressed())))
-                            .tooltip(|w, c| {
-                                gpui_kit::component::tooltip::Tooltip::new("采纳并替换 (Tab)")
-                                    .build(w, c)
-                            })
-                            .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
-                            .on_click(cx.listener(|s, _, w, c| s.accept_inline_ai(false, w, c)))
-                            .child(icon("check").with_size(px(12.)))
-                            .child("采纳"),
+                            .justify_between()
+                            .pl(px(33.))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(fp.muted))
+                                    .child("Enter 微调 · Shift+Enter 换行"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .child(
+                                        div()
+                                            .id("inline-ai-refine-back")
+                                            .h(px(26.))
+                                            .px(px(8.))
+                                            .rounded_full()
+                                            .cursor_pointer()
+                                            .flex()
+                                            .items_center()
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(fp.muted))
+                                            .hover(move |s| {
+                                                s.bg(rgb(fp.hover)).text_color(rgb(fp.ink))
+                                            })
+                                            .on_mouse_down(MouseButton::Left, |_, _, c| {
+                                                c.stop_propagation()
+                                            })
+                                            .on_click(cx.listener(|s, _, w, c| {
+                                                s.set_inline_ai_refine_open(false, w, c)
+                                            }))
+                                            .child("‹ 返回"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("inline-ai-refine-send")
+                                            .h(px(28.))
+                                            .px(px(12.))
+                                            .rounded_full()
+                                            .bg(rgb(fp.accent))
+                                            .text_color(rgb(fp.on_accent()))
+                                            .cursor_pointer()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(4.))
+                                            .text_size(px(12.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .hover(move |s| s.bg(rgb(fp.accent_hover())))
+                                            .active(move |s| s.bg(rgb(fp.accent_pressed())))
+                                            .on_mouse_down(MouseButton::Left, |_, _, c| {
+                                                c.stop_propagation()
+                                            })
+                                            .on_click(cx.listener(|s, _, w, c| {
+                                                s.submit_inline_ai_input(w, c)
+                                            }))
+                                            .child(icon("sparkles").with_size(px(11.5)))
+                                            .child("微调"),
+                                    ),
+                            ),
                     )
-                    .when(!session.is_draft(), |d| {
-                        d.child(
+                    .into_any_element()
+            } else {
+                let actions_w: f32 = if session.is_draft() { 268.0 } else { 316.0 };
+                let refine_w: f32 = 560.0;
+                let capsule_w = actions_w + (refine_w - actions_w) * rt;
+                let act_t = (1.0 - rt * 1.45).clamp(0.0, 1.0);
+                let ref_t = ((rt - 0.10) / 0.90).clamp(0.0, 1.0);
+
+                let mut shell = div()
+                    .w(px(capsule_w))
+                    .max_w_full()
+                    .min_h(px(40.))
+                    .px(px(5.))
+                    .py(px(4.))
+                    .rounded(px(20.))
+                    .bg(rgb(fp.paper))
+                    .border_1()
+                    .border_color(if rt > 0.05 {
+                        fp.accent_soft(if fp.dark {
+                            0.44 + 0.14 * rt + 0.10 * pulse
+                        } else {
+                            0.30 + 0.14 * rt + 0.08 * pulse
+                        })
+                    } else {
+                        rgb(fp.edge).into()
+                    })
+                    .shadow_md()
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.));
+
+                if act_t > 0.01 {
+                    let act_row = div()
+                        .flex()
+                        .items_center()
+                        .gap(px(2.))
+                        .flex_shrink_0()
+                        .ml(px(-24.0 * (1.0 - act_t)))
+                        .child(
                             div()
-                                .id("inline-ai-append")
+                                .id("inline-ai-accept")
                                 .h(px(28.))
-                                .px(px(10.))
+                                .px(px(12.))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .bg(rgb(fp.accent))
+                                .text_color(rgb(fp.on_accent()))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.))
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .hover(move |s| s.bg(rgb(fp.accent_hover())))
+                                .active(move |s| s.bg(rgb(fp.accent_pressed())))
+                                .tooltip(|w, c| {
+                                    gpui_kit::component::tooltip::Tooltip::new("采纳并替换 (Tab)")
+                                        .build(w, c)
+                                })
+                                .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                                .on_click(cx.listener(|s, _, w, c| s.accept_inline_ai(false, w, c)))
+                                .child(icon("check").with_size(px(12.)))
+                                .child("采纳"),
+                        )
+                        .when(!session.is_draft(), |d| {
+                            d.child(
+                                div()
+                                    .id("inline-ai-append")
+                                    .h(px(28.))
+                                    .px(px(10.))
+                                    .flex_shrink_0()
+                                    .rounded_full()
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(fp.ink))
+                                    .hover(move |s| s.bg(rgb(fp.hover)))
+                                    .tooltip(|w, c| {
+                                        gpui_kit::component::tooltip::Tooltip::new(
+                                            "保留原文并追加到下方",
+                                        )
+                                        .build(w, c)
+                                    })
+                                    .on_mouse_down(MouseButton::Left, |_, _, c| {
+                                        c.stop_propagation()
+                                    })
+                                    .on_click(
+                                        cx.listener(|s, _, w, c| s.accept_inline_ai(true, w, c)),
+                                    )
+                                    .child("追加"),
+                            )
+                        })
+                        .child(
+                            div()
+                                .id("inline-ai-retry")
+                                .h(px(28.))
+                                .px(px(9.))
+                                .flex_shrink_0()
                                 .rounded_full()
                                 .cursor_pointer()
                                 .flex()
                                 .items_center()
+                                .gap(px(4.))
                                 .text_size(px(12.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(fp.ink))
-                                .hover(move |s| s.bg(rgb(fp.hover)))
+                                .text_color(rgb(fp.muted))
+                                .hover(move |s| s.bg(rgb(fp.hover)).text_color(rgb(fp.ink)))
+                                .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                                .on_click(cx.listener(|s, _, w, c| s.retry_inline_ai(w, c)))
+                                .child(icon("refresh").with_size(px(11.5)))
+                                .child("换一版"),
+                        )
+                        .child(
+                            div()
+                                .id("inline-ai-refine-btn")
+                                .h(px(28.))
+                                .px(px(9.))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .text_size(px(12.))
+                                .text_color(rgb(fp.muted))
+                                .hover(move |s| s.bg(rgb(fp.hover)).text_color(rgb(fp.ink)))
+                                .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                                .on_click(
+                                    cx.listener(|s, _, w, c| {
+                                        s.set_inline_ai_refine_open(true, w, c)
+                                    }),
+                                )
+                                .child(icon("edit").with_size(px(11.)))
+                                .child("微调"),
+                        )
+                        .child(hairline())
+                        .child(
+                            div()
+                                .id("inline-ai-discard")
+                                .size(px(26.))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_color(rgb(fp.muted))
+                                .hover(move |s| s.bg(rgb(fp.hover)).text_color(rgb(fp.ink)))
                                 .tooltip(|w, c| {
-                                    gpui_kit::component::tooltip::Tooltip::new(
-                                        "保留原文并追加到下方",
-                                    )
-                                    .build(w, c)
+                                    gpui_kit::component::tooltip::Tooltip::new("放弃 (Esc)")
+                                        .build(w, c)
                                 })
                                 .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
-                                .on_click(cx.listener(|s, _, w, c| s.accept_inline_ai(true, w, c)))
-                                .child("追加"),
-                        )
-                    })
-                    .child(
+                                .on_click(cx.listener(|s, _, w, c| s.dismiss_inline_ai(w, c)))
+                                .child(icon("close").with_size(px(11.5))),
+                        );
+
+                    shell = shell.child(
                         div()
-                            .id("inline-ai-retry")
-                            .h(px(28.))
-                            .px(px(9.))
-                            .rounded_full()
-                            .cursor_pointer()
+                            .overflow_hidden()
+                            .flex_shrink_0()
+                            .w(px((actions_w - 10.0) * act_t))
+                            .opacity(act_t)
                             .flex()
                             .items_center()
-                            .gap(px(4.))
-                            .text_size(px(12.))
-                            .text_color(rgb(fp.muted))
-                            .hover(move |s| s.bg(rgb(fp.hover)).text_color(rgb(fp.ink)))
-                            .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
-                            .on_click(cx.listener(|s, _, w, c| s.retry_inline_ai(w, c)))
-                            .child(icon("refresh").with_size(px(11.5)))
-                            .child("换一版"),
-                    )
-                    .child(
+                            .child(act_row),
+                    );
+                }
+
+                if ref_t > 0.01 {
+                    shell = shell.child(
                         div()
-                            .id("inline-ai-refine-btn")
-                            .h(px(28.))
-                            .px(px(9.))
-                            .rounded_full()
-                            .cursor_pointer()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .opacity(ref_t)
+                            .ml(px(16.0 * (1.0 - ref_t)))
                             .flex()
                             .items_center()
-                            .gap(px(4.))
-                            .text_size(px(12.))
-                            .text_color(rgb(fp.muted))
-                            .hover(move |s| s.bg(rgb(fp.hover)).text_color(rgb(fp.ink)))
-                            .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
-                            .on_click(
-                                cx.listener(|s, _, w, c| s.set_inline_ai_refine_open(true, w, c)),
-                            )
-                            .child(icon("edit").with_size(px(11.)))
-                            .child("微调"),
-                    )
-                    .child(hairline())
-                    .child(
-                        div()
-                            .id("inline-ai-discard")
-                            .size(px(26.))
-                            .rounded_full()
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_color(rgb(fp.muted))
-                            .hover(move |s| s.bg(rgb(fp.hover)).text_color(rgb(fp.ink)))
-                            .tooltip(|w, c| {
-                                gpui_kit::component::tooltip::Tooltip::new("放弃 (Esc)").build(w, c)
+                            .gap(px(5.))
+                            .child(wand_badge(0.24 + 0.14 * pulse, 0.14 + 0.12 * pulse))
+                            .when_some(writer.inline_ai_prompt.as_ref(), |d, input| {
+                                d.child(
+                                    div()
+                                        .id("inline-ai-refine-wrap")
+                                        .flex_1()
+                                        .min_w_0()
+                                        .aria_label("继续微调指令")
+                                        .child(
+                                            gpui_kit::component::input::Textarea::new(input)
+                                                .appearance(false)
+                                                .bordered(false)
+                                                .text_size(px(13.)),
+                                        ),
+                                )
                             })
-                            .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
-                            .on_click(cx.listener(|s, _, w, c| s.dismiss_inline_ai(w, c)))
-                            .child(icon("close").with_size(px(11.5))),
-                    ),
-            )
-            .into_any_element(),
-        InlineAiPhase::Reviewing => div()
-            .w_full()
-            .max_w(px(560.))
-            .h(px(40.))
-            .pl(px(7.))
-            .pr(px(5.))
-            .rounded_full()
-            .bg(rgb(fp.paper))
-            .border_1()
-            .border_color(fp.accent_soft(if fp.dark { 0.58 } else { 0.44 }))
-            .shadow_md()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .child(wand_badge(0.24, 0.14))
-            .when_some(writer.inline_ai_prompt.as_ref(), |d, input| {
-                d.child(
-                    div()
-                        .id("inline-ai-refine-wrap")
-                        .flex_1()
-                        .min_w_0()
-                        .aria_label("继续微调指令")
-                        .child(
-                            gpui_kit::component::input::Input::new(input)
-                                .appearance(false)
-                                .bordered(false)
-                                .focus_bordered(false)
-                                .h(px(28.))
-                                .text_size(px(13.)),
-                        ),
-                )
-            })
-            .child(
-                div()
-                    .id("inline-ai-refine-back")
-                    .h(px(26.))
-                    .px(px(8.))
-                    .rounded_full()
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .text_size(px(11.5))
-                    .text_color(rgb(fp.muted))
-                    .hover(move |s| s.bg(rgb(fp.hover)).text_color(rgb(fp.ink)))
-                    .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
-                    .on_click(cx.listener(|s, _, w, c| s.set_inline_ai_refine_open(false, w, c)))
-                    .child("‹ 返回"),
-            )
-            .child(
-                div()
-                    .id("inline-ai-refine-send")
-                    .h(px(28.))
-                    .px(px(12.))
-                    .rounded_full()
-                    .bg(rgb(fp.accent))
-                    .text_color(rgb(fp.on_accent()))
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .hover(move |s| s.bg(rgb(fp.accent_hover())))
-                    .active(move |s| s.bg(rgb(fp.accent_pressed())))
-                    .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
-                    .on_click(cx.listener(|s, _, w, c| s.submit_inline_ai_input(w, c)))
-                    .child(icon("sparkles").with_size(px(11.5)))
-                    .child("微调"),
-            )
-            .into_any_element(),
+                            .child(
+                                div()
+                                    .id("inline-ai-refine-back")
+                                    .h(px(26.))
+                                    .px(px(8.))
+                                    .flex_shrink_0()
+                                    .rounded_full()
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(fp.muted))
+                                    .hover(move |s| s.bg(rgb(fp.hover)).text_color(rgb(fp.ink)))
+                                    .on_mouse_down(MouseButton::Left, |_, _, c| {
+                                        c.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(|s, _, w, c| {
+                                        s.set_inline_ai_refine_open(false, w, c)
+                                    }))
+                                    .child("‹ 返回"),
+                            )
+                            .child(
+                                div()
+                                    .id("inline-ai-refine-send")
+                                    .h(px(28.))
+                                    .px(px(12.))
+                                    .flex_shrink_0()
+                                    .rounded_full()
+                                    .bg(rgb(fp.accent))
+                                    .text_color(rgb(fp.on_accent()))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .hover(move |s| s.bg(rgb(fp.accent_hover())))
+                                    .active(move |s| s.bg(rgb(fp.accent_pressed())))
+                                    .on_mouse_down(MouseButton::Left, |_, _, c| {
+                                        c.stop_propagation()
+                                    })
+                                    .on_click(
+                                        cx.listener(|s, _, w, c| s.submit_inline_ai_input(w, c)),
+                                    )
+                                    .child(icon("sparkles").with_size(px(11.5)))
+                                    .child("微调"),
+                            ),
+                    );
+                }
+
+                div().flex().items_center().child(shell).into_any_element()
+            }
+        }
         InlineAiPhase::Failed(msg) => div()
             .w_full()
             .flex()
