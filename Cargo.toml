@@ -19,6 +19,9 @@ desktop = [
     "dep:url",
     "dep:syntect",
     "dep:markverse-win-jumplist",
+    "dep:ureq",
+    "dep:keyring",
+    "dep:image",
 ]
 render-check = ["desktop", "gpui-kit/test-support"]
 
@@ -47,6 +50,23 @@ serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
 regex = "=1.13.2"
 url = { version = "=2.5.9", optional = true }
+sha2 = "=0.10.9"
+hmac = "=0.12.1"
+hex = "=0.4.3"
+chrono = { version = "=0.4.45", default-features = false, features = ["clock"] }
+ureq = { version = "=3.5.2", optional = true, default-features = false, features = [
+    "rustls",
+    "gzip",
+    "json",
+    "win-system-proxy",
+] }
+keyring = { version = "=4.2.0", optional = true }
+image = { version = "=0.25.10", optional = true, default-features = false, features = [
+    "png",
+    "jpeg",
+    "webp",
+    "gif",
+] }
 markverse-win-jumplist = { path = "crates/win-jumplist", optional = true }
 
 [profile.dev]

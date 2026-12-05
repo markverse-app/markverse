@@ -1,0 +1,303 @@
+//! Extensible image & media asset pipeline for MarkVerse.
+//!
+//! Designed around clean Strategy + Registry boundaries so new storage backends
+//! (Local, S3-compatible, WebDAV, GitHub, etc.) plug in without changing UI
+//! or document transaction logic.
+
+pub mod cache;
+pub mod local;
+pub mod s3;
+
+use crate::{
+    preferences::{ImageStorageMode, MediaPreferences},
+    secrets::{S3_SECRET_ACCESS_KEY, SecretStore},
+};
+use chrono::Utc;
+use sha2::{Digest, Sha256};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+pub use cache::{RemoteImageCache, RemoteImageState};
+pub use local::LocalMediaStore;
+pub use s3::{S3_PRESETS, S3MediaStore, S3Preset, s3_preset};
+
+/// Maximum accepted image payload size (20 MiB) to keep memory and disk bounded.
+pub const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaFormat {
+    Png,
+    Jpeg,
+    Webp,
+    Gif,
+    Svg,
+}
+
+impl MediaFormat {
+    pub const fn extension(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "jpg",
+            Self::Webp => "webp",
+            Self::Gif => "gif",
+            Self::Svg => "svg",
+        }
+    }
+
+    pub const fn mime_type(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+            Self::Webp => "image/webp",
+            Self::Gif => "image/gif",
+            Self::Svg => "image/svg+xml",
+        }
+    }
+
+    /// Sniff format from magic bytes first, then fall back to filename extension.
+    pub fn sniff(bytes: &[u8], file_name: Option<&str>) -> Option<Self> {
+        if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            return Some(Self::Png);
+        }
+        if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+            return Some(Self::Jpeg);
+        }
+        if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+            return Some(Self::Webp);
+        }
+        if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+            return Some(Self::Gif);
+        }
+        let head = std::str::from_utf8(&bytes[..bytes.len().min(512)]).ok();
+        if let Some(s) = head {
+            let trimmed = s.trim_start_matches('\u{feff}').trim_start();
+            if trimmed.starts_with("<svg")
+                || (trimmed.starts_with("<?xml") && trimmed.contains("<svg"))
+            {
+                return Some(Self::Svg);
+            }
+        }
+        file_name.and_then(Self::from_path_str)
+    }
+
+    pub fn from_path_str(path: &str) -> Option<Self> {
+        let ext = Path::new(path)
+            .extension()
+            .and_then(|e| e.to_str())?
+            .to_ascii_lowercase();
+        match ext.as_str() {
+            "png" => Some(Self::Png),
+            "jpg" | "jpeg" => Some(Self::Jpeg),
+            "webp" => Some(Self::Webp),
+            "gif" => Some(Self::Gif),
+            "svg" => Some(Self::Svg),
+            _ => None,
+        }
+    }
+}
+
+/// Returns `true` if `path` has a supported image file extension.
+pub fn is_image_path(path: &Path) -> bool {
+    path.to_str().and_then(MediaFormat::from_path_str).is_some()
+}
+
+/// Raw image bytes + metadata passed into a [`MediaStore`].
+#[derive(Clone, Debug)]
+pub struct ImagePayload {
+    pub bytes: Vec<u8>,
+    pub format: MediaFormat,
+    pub alt: String,
+    pub original_name: Option<String>,
+}
+
+impl ImagePayload {
+    pub fn from_file(path: &Path) -> Result<Self, String> {
+        let meta = std::fs::metadata(path).map_err(|e| format!("无法读取图片信息：{e}"))?;
+        if meta.len() as usize > MAX_IMAGE_BYTES {
+            return Err("图片体积超过 20 MB 上限，请压缩后再插入".into());
+        }
+        let bytes = std::fs::read(path).map_err(|e| format!("无法读取图片文件：{e}"))?;
+        let name = path.file_name().and_then(|n| n.to_str()).map(str::to_owned);
+        let format = MediaFormat::sniff(&bytes, name.as_deref())
+            .ok_or_else(|| "不支持的图片格式（支持 PNG / JPG / WebP / GIF / SVG）".to_owned())?;
+        let alt = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("image")
+            .to_owned();
+        Ok(Self {
+            bytes,
+            format,
+            alt,
+            original_name: name,
+        })
+    }
+}
+
+/// Document & runtime context needed to resolve relative asset paths safely.
+#[derive(Clone, Debug, Default)]
+pub struct StoreContext {
+    pub doc_path: Option<PathBuf>,
+    pub workspace_dir: Option<PathBuf>,
+    pub ephemeral: bool,
+}
+
+/// Result returned after storing an image in a backend.
+#[derive(Clone, Debug)]
+pub struct StoredImage {
+    pub markdown_url: String,
+    pub alt: String,
+    pub local_preview_path: Option<PathBuf>,
+    pub backend_label: &'static str,
+    pub fell_back_to_local: bool,
+    pub warning: Option<String>,
+}
+
+/// Result of testing connectivity for a [`MediaStore`] backend.
+#[derive(Clone, Debug)]
+pub struct ProbeResult {
+    pub ok: bool,
+    pub message: String,
+    pub latency_ms: u64,
+}
+
+/// Extensible Strategy trait for all MarkVerse image storage backends.
+pub trait MediaStore: Send + Sync {
+    fn kind(&self) -> &'static str;
+    fn put(&self, payload: &ImagePayload, ctx: &StoreContext) -> Result<StoredImage, String>;
+    fn probe(&self) -> Result<ProbeResult, String>;
+}
+
+/// Generates a deterministic, deduplicated filename `{YYYYMMDD}-{sha256_prefix8}.{ext}`.
+pub fn content_hash_filename(bytes: &[u8], format: MediaFormat) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    let digest = hasher.finalize();
+    let hash8 = &hex::encode(digest)[..8];
+    let date = Utc::now().format("%Y%m%d");
+    format!("{date}-{hash8}.{}", format.extension())
+}
+
+/// Expands date placeholders (`{YYYY}`, `{MM}`, `{DD}`) inside an object key prefix.
+pub fn expand_path_prefix(prefix: &str) -> String {
+    let now = Utc::now();
+    let expanded = prefix
+        .replace("{YYYY}", &now.format("%Y").to_string())
+        .replace("{MM}", &now.format("%m").to_string())
+        .replace("{DD}", &now.format("%d").to_string());
+    let trimmed = expanded.trim().trim_matches('/');
+    if trimmed.is_empty() {
+        String::new()
+    } else {
+        format!("{trimmed}/")
+    }
+}
+
+/// Coordinates active backend construction, secret lookup, and graceful S3 -> Local fallback.
+pub struct MediaManager;
+
+impl MediaManager {
+    pub fn build_store(
+        prefs: &MediaPreferences,
+        secrets: &Arc<dyn SecretStore>,
+    ) -> Result<Box<dyn MediaStore>, String> {
+        match prefs.storage {
+            ImageStorageMode::Local => Ok(Box::new(LocalMediaStore::new(
+                prefs.local_layout,
+                prefs.local_custom_dir.clone(),
+            ))),
+            ImageStorageMode::S3 => {
+                let secret_key = secrets
+                    .get(S3_SECRET_ACCESS_KEY)?
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned();
+                Ok(Box::new(S3MediaStore::new(prefs.s3.clone(), secret_key)))
+            }
+        }
+    }
+
+    /// Store an image using the active preference, falling back safely to Local
+    /// storage when S3 fails and `fallback_to_local` is enabled so images are never lost.
+    pub fn store_image(
+        prefs: &MediaPreferences,
+        secrets: &Arc<dyn SecretStore>,
+        payload: &ImagePayload,
+        ctx: &StoreContext,
+    ) -> Result<StoredImage, String> {
+        if payload.bytes.is_empty() {
+            return Err("图片数据为空".into());
+        }
+        if payload.bytes.len() > MAX_IMAGE_BYTES {
+            return Err("图片体积超过 20 MB 上限，请压缩后再插入".into());
+        }
+        let primary = Self::build_store(prefs, secrets)?;
+        match primary.put(payload, ctx) {
+            Ok(stored) => Ok(stored),
+            Err(err) if prefs.storage == ImageStorageMode::S3 && prefs.s3.fallback_to_local => {
+                let local =
+                    LocalMediaStore::new(prefs.local_layout, prefs.local_custom_dir.clone());
+                let mut fallback = local.put(payload, ctx)?;
+                fallback.fell_back_to_local = true;
+                fallback.warning = Some(format!("S3 上传失败，已自动回退存到本地：{err}"));
+                Ok(fallback)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Probe the currently configured S3 backend directly.
+    pub fn probe_s3(
+        prefs: &MediaPreferences,
+        secrets: &Arc<dyn SecretStore>,
+    ) -> Result<ProbeResult, String> {
+        let secret_key = secrets
+            .get(S3_SECRET_ACCESS_KEY)?
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        let store = S3MediaStore::new(prefs.s3.clone(), secret_key);
+        store.probe()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sniffs_common_image_formats_by_magic_bytes() {
+        assert_eq!(
+            MediaFormat::sniff(b"\x89PNG\r\n\x1a\nxxxx", None),
+            Some(MediaFormat::Png)
+        );
+        assert_eq!(
+            MediaFormat::sniff(&[0xFF, 0xD8, 0xFF, 0xE0], None),
+            Some(MediaFormat::Jpeg)
+        );
+        assert_eq!(
+            MediaFormat::sniff(b"RIFF\x00\x00\x00\x00WEBPxxxx", None),
+            Some(MediaFormat::Webp)
+        );
+        assert_eq!(
+            MediaFormat::sniff(b"GIF89a...", None),
+            Some(MediaFormat::Gif)
+        );
+        assert_eq!(
+            MediaFormat::sniff(b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>", None),
+            Some(MediaFormat::Svg)
+        );
+    }
+
+    #[test]
+    fn content_hash_filename_is_deterministic_for_identical_bytes() {
+        let a = content_hash_filename(b"hello-image", MediaFormat::Png);
+        let b = content_hash_filename(b"hello-image", MediaFormat::Png);
+        let c = content_hash_filename(b"other-image", MediaFormat::Png);
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+        assert!(a.ends_with(".png"));
+    }
+}

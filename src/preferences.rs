@@ -99,6 +99,140 @@ impl LineEndingPref {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageStorageMode {
+    Local,
+    S3,
+}
+
+impl ImageStorageMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::S3 => "s3",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "local" => Some(Self::Local),
+            "s3" => Some(Self::S3),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalImageLayout {
+    /// `./assets/` relative to the active Markdown document.
+    AdjacentAssets,
+    /// `./{doc_stem}.assets/` relative to the active Markdown document.
+    DocumentAssets,
+    /// User-configured absolute or workspace directory.
+    CustomDir,
+}
+
+impl LocalImageLayout {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AdjacentAssets => "adjacent",
+            Self::DocumentAssets => "document",
+            Self::CustomDir => "custom",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "adjacent" => Some(Self::AdjacentAssets),
+            "document" => Some(Self::DocumentAssets),
+            "custom" => Some(Self::CustomDir),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum S3PresetId {
+    CloudflareR2,
+    AliyunOss,
+    TencentCos,
+    AwsS3,
+    MinioCustom,
+}
+
+impl S3PresetId {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CloudflareR2 => "r2",
+            Self::AliyunOss => "oss",
+            Self::TencentCos => "cos",
+            Self::AwsS3 => "aws",
+            Self::MinioCustom => "minio",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "r2" => Some(Self::CloudflareR2),
+            "oss" => Some(Self::AliyunOss),
+            "cos" => Some(Self::TencentCos),
+            "aws" => Some(Self::AwsS3),
+            "minio" | "custom" => Some(Self::MinioCustom),
+            _ => None,
+        }
+    }
+}
+
+/// Non-secret S3-compatible object storage configuration.
+/// The `Secret Access Key` is stored separately in [`crate::secrets::SecretStore`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct S3Config {
+    pub preset: S3PresetId,
+    pub endpoint: String,
+    pub region: String,
+    pub bucket: String,
+    pub path_prefix: String,
+    pub public_domain: String,
+    pub access_key_id: String,
+    pub force_path_style: bool,
+    pub fallback_to_local: bool,
+}
+
+impl Default for S3Config {
+    fn default() -> Self {
+        Self {
+            preset: S3PresetId::CloudflareR2,
+            endpoint: String::new(),
+            region: "auto".into(),
+            bucket: String::new(),
+            path_prefix: "markverse/{YYYY}/{MM}/".into(),
+            public_domain: String::new(),
+            access_key_id: String::new(),
+            force_path_style: true,
+            fallback_to_local: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaPreferences {
+    pub storage: ImageStorageMode,
+    pub local_layout: LocalImageLayout,
+    pub local_custom_dir: String,
+    /// Load HTTPS remote images in prose automatically (with local LRU disk cache).
+    pub load_remote_images: bool,
+    pub s3: S3Config,
+}
+
+impl Default for MediaPreferences {
+    fn default() -> Self {
+        Self {
+            storage: ImageStorageMode::Local,
+            local_layout: LocalImageLayout::AdjacentAssets,
+            local_custom_dir: String::new(),
+            load_remote_images: true,
+            s3: S3Config::default(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Preferences {
     // ── Appearance ──────────────────────────────────────────────────────────
@@ -146,6 +280,9 @@ pub struct Preferences {
 
     // ── Files ───────────────────────────────────────────────────────────────
     pub line_ending: LineEndingPref,
+
+    // ── Media & Image Storage ───────────────────────────────────────────────
+    pub media: MediaPreferences,
 }
 
 impl Default for Preferences {
@@ -176,6 +313,7 @@ impl Default for Preferences {
             auto_pairs: true,
             tab_size: 2,
             line_ending: LineEndingPref::Auto,
+            media: MediaPreferences::default(),
         }
     }
 }
@@ -346,6 +484,69 @@ impl Preferences {
                     result.line_ending = LineEndingPref::parse(value)
                         .ok_or_else(|| io::Error::other("未知换行符配置"))?;
                 }
+                "media_storage" => {
+                    result.media.storage = ImageStorageMode::parse(value)
+                        .ok_or_else(|| io::Error::other("未知图片存储方式"))?;
+                }
+                "media_local_layout" => {
+                    result.media.local_layout = LocalImageLayout::parse(value)
+                        .ok_or_else(|| io::Error::other("未知本地图片目录策略"))?;
+                }
+                "media_local_custom_dir" => {
+                    if !valid_setting_str(value) {
+                        return Err(io::Error::other("自定义图片目录无效"));
+                    }
+                    result.media.local_custom_dir = value.to_owned();
+                }
+                "media_load_remote" => {
+                    result.media.load_remote_images = value.parse().map_err(io::Error::other)?;
+                }
+                "media_s3_preset" => {
+                    result.media.s3.preset = S3PresetId::parse(value)
+                        .ok_or_else(|| io::Error::other("未知 S3 平台预设"))?;
+                }
+                "media_s3_endpoint" => {
+                    if !valid_setting_str(value) {
+                        return Err(io::Error::other("S3 Endpoint 配置无效"));
+                    }
+                    result.media.s3.endpoint = value.to_owned();
+                }
+                "media_s3_region" => {
+                    if !valid_font_name(value) {
+                        return Err(io::Error::other("S3 Region 配置无效"));
+                    }
+                    result.media.s3.region = value.to_owned();
+                }
+                "media_s3_bucket" => {
+                    if !valid_setting_str(value) {
+                        return Err(io::Error::other("S3 Bucket 配置无效"));
+                    }
+                    result.media.s3.bucket = value.to_owned();
+                }
+                "media_s3_prefix" => {
+                    if !valid_setting_str(value) {
+                        return Err(io::Error::other("S3 路径前缀配置无效"));
+                    }
+                    result.media.s3.path_prefix = value.to_owned();
+                }
+                "media_s3_public_domain" => {
+                    if !valid_setting_str(value) {
+                        return Err(io::Error::other("S3 公开域名配置无效"));
+                    }
+                    result.media.s3.public_domain = value.to_owned();
+                }
+                "media_s3_access_key_id" => {
+                    if !valid_setting_str(value) {
+                        return Err(io::Error::other("S3 Access Key ID 无效"));
+                    }
+                    result.media.s3.access_key_id = value.to_owned();
+                }
+                "media_s3_path_style" => {
+                    result.media.s3.force_path_style = value.parse().map_err(io::Error::other)?;
+                }
+                "media_s3_fallback_local" => {
+                    result.media.s3.fallback_to_local = value.parse().map_err(io::Error::other)?;
+                }
                 _ => return Err(io::Error::other("未知外观配置，保留原文件")),
             }
         }
@@ -389,7 +590,20 @@ paragraph_focus={}\n\
 typewriter={}\n\
 auto_pairs={}\n\
 tab_size={}\n\
-line_ending={}\n",
+line_ending={}\n\
+media_storage={}\n\
+media_local_layout={}\n\
+media_local_custom_dir={}\n\
+media_load_remote={}\n\
+media_s3_preset={}\n\
+media_s3_endpoint={}\n\
+media_s3_region={}\n\
+media_s3_bucket={}\n\
+media_s3_prefix={}\n\
+media_s3_public_domain={}\n\
+media_s3_access_key_id={}\n\
+media_s3_path_style={}\n\
+media_s3_fallback_local={}\n",
             self.theme,
             self.appearance.as_str(),
             system,
@@ -415,6 +629,19 @@ line_ending={}\n",
             self.auto_pairs,
             self.tab_size,
             self.line_ending.as_str(),
+            self.media.storage.as_str(),
+            self.media.local_layout.as_str(),
+            sanitize_setting_str(&self.media.local_custom_dir),
+            self.media.load_remote_images,
+            self.media.s3.preset.as_str(),
+            sanitize_setting_str(&self.media.s3.endpoint),
+            sanitize_font_name(&self.media.s3.region),
+            sanitize_setting_str(&self.media.s3.bucket),
+            sanitize_setting_str(&self.media.s3.path_prefix),
+            sanitize_setting_str(&self.media.s3.public_domain),
+            sanitize_setting_str(&self.media.s3.access_key_id),
+            self.media.s3.force_path_style,
+            self.media.s3.fallback_to_local,
         )
         .into()
     }
@@ -426,6 +653,19 @@ fn valid_font_name(value: &str) -> bool {
 
 fn sanitize_font_name(value: &str) -> String {
     let cleaned: String = value.chars().filter(|c| !c.is_control()).take(96).collect();
+    cleaned.trim().to_owned()
+}
+
+fn valid_setting_str(value: &str) -> bool {
+    value.len() <= 512 && !value.chars().any(|c| c.is_control())
+}
+
+fn sanitize_setting_str(value: &str) -> String {
+    let cleaned: String = value
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(512)
+        .collect();
     cleaned.trim().to_owned()
 }
 
@@ -606,6 +846,23 @@ mod tests {
             tab_size: 4,
             line_ending: LineEndingPref::Lf,
             system: false,
+            media: MediaPreferences {
+                storage: ImageStorageMode::S3,
+                local_layout: LocalImageLayout::DocumentAssets,
+                local_custom_dir: "/notes/attachments".into(),
+                load_remote_images: false,
+                s3: S3Config {
+                    preset: S3PresetId::AliyunOss,
+                    endpoint: "https://oss-cn-hangzhou.aliyuncs.com".into(),
+                    region: "cn-hangzhou".into(),
+                    bucket: "markverse-notes".into(),
+                    path_prefix: "img/{YYYY}/{MM}/".into(),
+                    public_domain: "https://cdn.example.com".into(),
+                    access_key_id: "LTAI5tTestKey".into(),
+                    force_path_style: false,
+                    fallback_to_local: true,
+                },
+            },
         };
         let encoded = full.encode();
         assert_eq!(Preferences::parse(&encoded).unwrap(), full);

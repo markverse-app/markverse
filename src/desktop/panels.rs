@@ -1627,6 +1627,103 @@ impl Workbench {
                     .on_click(cx.listener(|s, _, w, c| s.apply_entry(false, w, c))),
             )
             .into_any_element(),
+
+            Panel::ImageLightbox { path, caption, url } => {
+                let viewport = window.viewport_size();
+                let max_w = (viewport.width - px(96.)).max(px(320.));
+                let max_h = (viewport.height - px(144.)).max(px(240.));
+                let url_copy = url.clone();
+                let title_text = if caption.trim().is_empty() {
+                    url.clone()
+                } else {
+                    caption
+                };
+                div()
+                    .id("lightbox-backdrop")
+                    .occlude()
+                    .track_focus(&self.panel_focus)
+                    .key_context("MarkVerseModal")
+                    .on_action(cx.listener(|s, _: &super::Dismiss, w, c| s.dismiss(w, c)))
+                    .absolute()
+                    .inset_0()
+                    .bg(Hsla {
+                        a: progress * 0.80,
+                        ..rgb(0x0B0C0E).into()
+                    })
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(14.))
+                    .p(px(28.))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|s, _, w, c| s.dismiss(w, c)))
+                    .on_scroll(|_, _, c| c.stop_propagation())
+                    .child(
+                        div()
+                            .id("lightbox-stage")
+                            .opacity(progress)
+                            .max_w(max_w)
+                            .max_h(max_h)
+                            .rounded(px(10.))
+                            .overflow_hidden()
+                            .shadow_lg()
+                            .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                            .child(
+                                img(ImageSource::from(path))
+                                    .max_w(max_w)
+                                    .max_h(max_h)
+                                    .object_fit(ObjectFit::Contain),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("lightbox-bar")
+                            .opacity(progress)
+                            .max_w(max_w)
+                            .px(px(12.))
+                            .py(px(6.))
+                            .rounded(px(10.))
+                            .bg(rgb(p.paper))
+                            .border_1()
+                            .border_color(rgb(p.edge))
+                            .shadow_md()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                            .child(
+                                div()
+                                    .max_w(px(360.))
+                                    .text_ellipsis()
+                                    .text_size(px(12.5))
+                                    .text_color(rgb(p.ink))
+                                    .child(title_text),
+                            )
+                            .when(!url.is_empty(), |d| {
+                                d.child(
+                                    UiButton::new("lightbox-copy-url", "复制地址", p)
+                                        .tone(ButtonTone::Ghost)
+                                        .scale(ButtonScale::Sm)
+                                        .icon("copy")
+                                        .on_click(cx.listener(move |s, _, w, c| {
+                                            c.write_to_clipboard(ClipboardItem::new_string(
+                                                url_copy.clone(),
+                                            ));
+                                            s.dismiss(w, c);
+                                            s.notice = Some("已复制图片地址".into());
+                                            c.notify();
+                                        })),
+                                )
+                            })
+                            .child(
+                                UiButton::new("lightbox-close", "关闭", p)
+                                    .tone(ButtonTone::Secondary)
+                                    .scale(ButtonScale::Sm)
+                                    .on_click(cx.listener(|s, _, w, c| s.dismiss(w, c))),
+                            ),
+                    )
+                    .into_any_element()
+            }
         }
     }
 }

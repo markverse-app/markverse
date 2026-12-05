@@ -58,6 +58,7 @@ impl AssetSource for Assets {
             "h3",
             "divider",
             "table",
+            "image",
             "copy",
             "outline",
             "grip",

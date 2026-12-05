@@ -1,0 +1,356 @@
+//! Media asset actions for [`Workbench`]: image insertion (clipboard, drop, file picker),
+//! background Local/S3 storage dispatch, OS Keyring secret sync, and S3 connectivity probing.
+
+use super::workbench::{Panel, Workbench};
+use crate::{
+    media::{ImagePayload, MediaManager, StoreContext, s3_preset},
+    preferences::{ImageStorageMode, LocalImageLayout, S3PresetId},
+    secrets::{MemorySecretStore, S3_SECRET_ACCESS_KEY, SecretStore},
+};
+use gpui_kit::*;
+use std::{path::PathBuf, sync::Arc};
+
+impl Workbench {
+    /// Load saved S3 Secret Access Key from the OS Keyring on a background worker.
+    pub(super) fn load_s3_secret(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        if self.ephemeral {
+            self.s3_secret_loaded = true;
+            return;
+        }
+        let secrets = self.secrets.clone();
+        let worker = c
+            .background_executor()
+            .spawn(async move { secrets.get(S3_SECRET_ACCESS_KEY) });
+        c.spawn_in(w, async move |this, c| {
+            let result = worker.await;
+            let _ = this.update_in(c, |s, w, c| {
+                s.s3_secret_loaded = true;
+                if let Ok(Some(secret)) = result
+                    && s.s3_secret_key.read(c).value().is_empty()
+                {
+                    s.s3_secret_key.update(c, |input, c| {
+                        input.set_value(secret, w, c);
+                    });
+                }
+                c.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Persist the current S3 Secret Access Key input to the OS Keyring (never to `appearance.conf`).
+    pub(super) fn persist_s3_secret(&mut self, c: &mut Context<Self>) {
+        if self.ephemeral {
+            let val = self.s3_secret_key.read(c).value().trim().to_owned();
+            if val.is_empty() {
+                let _ = self.secrets.delete(S3_SECRET_ACCESS_KEY);
+            } else {
+                let _ = self.secrets.set(S3_SECRET_ACCESS_KEY, &val);
+            }
+            return;
+        }
+        let val = self.s3_secret_key.read(c).value().trim().to_owned();
+        let secrets = self.secrets.clone();
+        let worker = c.background_executor().spawn(async move {
+            if val.is_empty() {
+                secrets.delete(S3_SECRET_ACCESS_KEY)
+            } else {
+                secrets.set(S3_SECRET_ACCESS_KEY, &val)
+            }
+        });
+        c.spawn(async move |this, c| {
+            let res = worker.await;
+            let _ = this.update(c, |s, c| {
+                if let Err(err) = res {
+                    s.notice = Some(format!("写入系统密钥链失败：{err}"));
+                    c.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Build a live snapshot of [`SecretStore`] incorporating any just-typed Secret Key
+    /// so immediate uploads / connection tests always reflect the current UI input.
+    fn effective_secret_store(&self, cx: &App) -> Arc<dyn SecretStore> {
+        let typed = self.s3_secret_key.read(cx).value().trim().to_owned();
+        if !typed.is_empty() {
+            let mem = MemorySecretStore::new();
+            let _ = mem.set(S3_SECRET_ACCESS_KEY, &typed);
+            Arc::new(mem)
+        } else {
+            self.secrets.clone()
+        }
+    }
+
+    /// Sync the media Settings `InputState` controls from `self.prefs.media`.
+    pub(super) fn sync_media_inputs_from_prefs(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        let media = self.prefs.media.clone();
+        self.media_custom_dir
+            .update(c, |i, c| i.set_value(media.local_custom_dir, w, c));
+        self.s3_endpoint
+            .update(c, |i, c| i.set_value(media.s3.endpoint, w, c));
+        self.s3_region
+            .update(c, |i, c| i.set_value(media.s3.region, w, c));
+        self.s3_bucket
+            .update(c, |i, c| i.set_value(media.s3.bucket, w, c));
+        self.s3_prefix
+            .update(c, |i, c| i.set_value(media.s3.path_prefix, w, c));
+        self.s3_public_domain
+            .update(c, |i, c| i.set_value(media.s3.public_domain, w, c));
+        self.s3_access_key
+            .update(c, |i, c| i.set_value(media.s3.access_key_id, w, c));
+    }
+
+    pub(super) fn set_image_storage_mode(&mut self, mode: ImageStorageMode, c: &mut Context<Self>) {
+        self.prefs.media.storage = mode;
+        self.s3_probe_status = None;
+        c.notify();
+        self.persist_preferences(c);
+    }
+
+    pub(super) fn set_local_image_layout(
+        &mut self,
+        layout: LocalImageLayout,
+        c: &mut Context<Self>,
+    ) {
+        self.prefs.media.local_layout = layout;
+        c.notify();
+        self.persist_preferences(c);
+    }
+
+    pub(super) fn toggle_load_remote_images(&mut self, c: &mut Context<Self>) {
+        self.prefs.media.load_remote_images = !self.prefs.media.load_remote_images;
+        self.sync_writers_preferences(c);
+        c.notify();
+        self.persist_preferences(c);
+    }
+
+    pub(super) fn apply_s3_preset(
+        &mut self,
+        preset_id: S3PresetId,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        let prev_default = s3_preset(self.prefs.media.s3.preset).default_region;
+        let next = s3_preset(preset_id);
+        self.prefs.media.s3.preset = preset_id;
+        self.prefs.media.s3.force_path_style = next.default_path_style;
+        let cur_region = self.prefs.media.s3.region.trim().to_owned();
+        if cur_region.is_empty() || cur_region == prev_default {
+            self.prefs.media.s3.region = next.default_region.to_owned();
+            self.s3_region
+                .update(c, |i, c| i.set_value(next.default_region, w, c));
+        }
+        self.s3_probe_status = None;
+        c.notify();
+        self.persist_preferences(c);
+    }
+
+    pub(super) fn toggle_s3_path_style(&mut self, c: &mut Context<Self>) {
+        self.prefs.media.s3.force_path_style = !self.prefs.media.s3.force_path_style;
+        self.s3_probe_status = None;
+        c.notify();
+        self.persist_preferences(c);
+    }
+
+    pub(super) fn toggle_s3_fallback(&mut self, c: &mut Context<Self>) {
+        self.prefs.media.s3.fallback_to_local = !self.prefs.media.s3.fallback_to_local;
+        c.notify();
+        self.persist_preferences(c);
+    }
+
+    /// Test S3 connectivity on a background worker thread and show live latency / diagnostics.
+    pub(super) fn probe_s3_connection(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        if self.s3_probe_busy {
+            return;
+        }
+        self.persist_s3_secret(c);
+        self.s3_probe_busy = true;
+        self.s3_probe_status = None;
+        c.notify();
+
+        let prefs = self.prefs.media.clone();
+        let secrets = self.effective_secret_store(c);
+        let worker = c
+            .background_executor()
+            .spawn(async move { MediaManager::probe_s3(&prefs, &secrets) });
+        c.spawn_in(w, async move |this, c| {
+            let result = worker.await;
+            let _ = this.update(c, |s, c| {
+                s.s3_probe_busy = false;
+                s.s3_probe_status = Some(match result {
+                    Ok(probe) => (true, probe.message),
+                    Err(err) => (false, err),
+                });
+                c.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Open native file picker to insert one or more local images through the active storage backend.
+    pub(super) fn prompt_insert_image(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        if self.writer().read(c).read_only {
+            self.notice = Some("当前处于只读预览模式，请先切换到写作模式".into());
+            c.notify();
+            return;
+        }
+        self.cancel_input(w, c);
+        let receiver = c.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("选择要插入的图片".into()),
+        });
+        c.spawn_in(w, async move |this, c| match receiver.await {
+            Ok(Ok(Some(paths))) => {
+                let _ = this.update_in(c, |s, w, c| {
+                    for path in paths {
+                        if crate::media::is_image_path(&path) {
+                            s.insert_image_file(path, w, c);
+                        } else {
+                            s.notice = Some(
+                                "请选择受支持的图片格式（PNG / JPG / WebP / GIF / SVG）".into(),
+                            );
+                            c.notify();
+                        }
+                    }
+                });
+            }
+            Ok(Err(error)) => {
+                let _ = this.update_in(c, |s, w, c| {
+                    s.show_panel(Panel::Error(error.to_string()), w, c)
+                });
+            }
+            _ => {
+                let _ = this.update_in(c, |s, w, c| {
+                    s.focus_writer(w, c);
+                    c.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Read a local image file on a background worker and store/insert it via [`MediaManager`].
+    pub(super) fn insert_image_file(
+        &mut self,
+        path: PathBuf,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        if self.writer().read(c).read_only {
+            return;
+        }
+        let tab_id = self.tabs[self.active].id;
+        let ctx = StoreContext {
+            doc_path: self.tabs[self.active].path.clone(),
+            workspace_dir: self.folder.clone(),
+            ephemeral: self.ephemeral,
+        };
+        let prefs = self.prefs.media.clone();
+        let secrets = self.effective_secret_store(c);
+
+        self.media_uploading = true;
+        self.notice = Some(if prefs.storage == ImageStorageMode::S3 {
+            format!("正在上传图片至 {}…", s3_preset(prefs.s3.preset).label_zh)
+        } else {
+            "正在导入图片…".into()
+        });
+        c.notify();
+
+        let worker = c.background_executor().spawn(async move {
+            let payload = ImagePayload::from_file(&path)?;
+            MediaManager::store_image(&prefs, &secrets, &payload, &ctx)
+        });
+        self.finish_image_store_task(tab_id, worker, w, c);
+    }
+
+    /// Store an in-memory [`ImagePayload`] (e.g. pasted screenshot) on a background worker and insert it.
+    pub(super) fn insert_image_payload(
+        &mut self,
+        payload: ImagePayload,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        if self.writer().read(c).read_only {
+            return;
+        }
+        let tab_id = self.tabs[self.active].id;
+        let ctx = StoreContext {
+            doc_path: self.tabs[self.active].path.clone(),
+            workspace_dir: self.folder.clone(),
+            ephemeral: self.ephemeral,
+        };
+        let prefs = self.prefs.media.clone();
+        let secrets = self.effective_secret_store(c);
+
+        self.media_uploading = true;
+        self.notice = Some(if prefs.storage == ImageStorageMode::S3 {
+            format!("正在上传图片至 {}…", s3_preset(prefs.s3.preset).label_zh)
+        } else {
+            "正在保存粘贴的图片…".into()
+        });
+        c.notify();
+
+        let worker = c
+            .background_executor()
+            .spawn(async move { MediaManager::store_image(&prefs, &secrets, &payload, &ctx) });
+        self.finish_image_store_task(tab_id, worker, w, c);
+    }
+
+    fn finish_image_store_task(
+        &mut self,
+        tab_id: usize,
+        worker: Task<Result<crate::media::StoredImage, String>>,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        c.spawn_in(w, async move |this, c| {
+            let result = worker.await;
+            let _ = this.update_in(c, |s, w, c| {
+                s.media_uploading = false;
+                let Some(tab_idx) = s.tabs.iter().position(|t| t.id == tab_id) else {
+                    s.notice = None;
+                    c.notify();
+                    return;
+                };
+                match result {
+                    Ok(stored) => {
+                        let snippet = format!("![{}]({})\n", stored.alt, stored.markdown_url);
+                        let is_active = tab_idx == s.active;
+                        s.tabs[tab_idx].writer.update(c, |writer, c| {
+                            if !writer.read_only {
+                                if writer.is_prose_mode() {
+                                    if writer.prose.insert_image(&stored.markdown_url, &stored.alt)
+                                    {
+                                        writer.after_prose_edit(w, c);
+                                    }
+                                } else {
+                                    let _ = writer.editor.insert(&snippet);
+                                    writer.changed(w, c);
+                                }
+                            }
+                            if is_active {
+                                writer.focus(w, c);
+                            }
+                        });
+                        s.notice = if let Some(warning) = stored.warning {
+                            Some(warning)
+                        } else if stored.backend_label == "本地存储" {
+                            Some(format!("已保存图片到 {}", stored.markdown_url))
+                        } else {
+                            Some(format!("已上传至 {}", stored.backend_label))
+                        };
+                    }
+                    Err(err) => {
+                        s.notice = Some(format!("图片插入失败：{err}"));
+                    }
+                }
+                c.notify();
+            });
+        })
+        .detach();
+    }
+}

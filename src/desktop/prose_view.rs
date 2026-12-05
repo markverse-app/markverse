@@ -10,7 +10,9 @@
 use super::assets::icon;
 use super::controls::IconButton;
 use super::theme::Palette;
+use super::ui::{ButtonScale, ButtonTone, UiButton};
 use super::writer::{Changed, Writer};
+use crate::media::RemoteImageState;
 use crate::rich_editor::model::{Node, utf16_len};
 use gpui_kit::{
     base::motion::{Presence, Transition},
@@ -1897,7 +1899,16 @@ fn render_block_node(
             // Check if this paragraph contains ONLY a standalone inline image node
             if node.child_count() == 1 && node.child(0).ty().name() == "image" {
                 let img_node = node.child(0);
-                return render_image_card(writer, img_node, node_pos + 1, p, cx);
+                return render_image_card(writer, img_node, node_pos + 1, Some(node_pos), p, cx);
+            }
+            let mut inline_images: Vec<(Node, usize)> = Vec::new();
+            let mut scan_pos = node_pos + 1;
+            for idx in 0..node.child_count() {
+                let child = node.child(idx);
+                if child.ty().name() == "image" {
+                    inline_images.push((child.clone(), scan_pos));
+                }
+                scan_pos += child.node_size();
             }
             let text_color: Hsla = if bctx.task_done {
                 Hsla {
@@ -1917,9 +1928,11 @@ fn render_block_node(
             } else {
                 FontWeight::NORMAL
             };
-            div()
+            let mut para_box = div()
                 .w_full()
                 .py(px(if bctx.in_table { 0. } else { 1. }))
+                .flex()
+                .flex_col()
                 .child(TextBlockElement {
                     writer: cx.entity(),
                     layout: writer.prose_layout.clone(),
@@ -1935,8 +1948,12 @@ fn render_block_node(
                     dimmed,
                     align: TextAlign::Left,
                     text_color,
-                })
-                .into_any_element()
+                });
+            for (img_node, img_pos) in inline_images {
+                para_box =
+                    para_box.child(render_image_card(writer, &img_node, img_pos, None, p, cx));
+            }
+            para_box.into_any_element()
         }
         "blockquote" => {
             let callout = detect_callout(node, p);
@@ -2538,7 +2555,7 @@ fn render_block_node(
                 ..rgb(p.edge).into()
             }))
             .into_any_element(),
-        "image" => render_image_card(writer, node, node_pos, p, cx),
+        "image" => render_image_card(writer, node, node_pos, Some(node_pos), p, cx),
         _ => {
             // Generic container fallback
             let mut box_div = div().w_full().flex().flex_col().gap(px(2.));
@@ -2566,10 +2583,34 @@ fn render_block_node(
     }
 }
 
+fn resolve_local_image_path(
+    src: &str,
+    base_dir: Option<&std::path::Path>,
+) -> Option<std::path::PathBuf> {
+    let trimmed = src.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let decoded = trimmed.replace("%20", " ");
+    for candidate_str in [trimmed, decoded.as_str()] {
+        let path = std::path::Path::new(candidate_str);
+        let candidate = if path.is_absolute() {
+            Some(path.to_path_buf())
+        } else {
+            base_dir.map(|b| b.join(path))
+        };
+        if let Some(found) = candidate.filter(|f| f.is_file()) {
+            return Some(found);
+        }
+    }
+    None
+}
+
 fn render_image_card(
     writer: &Writer,
     node: &Node,
     node_pos: usize,
+    delete_pos: Option<usize>,
     p: Palette,
     cx: &mut Context<Writer>,
 ) -> AnyElement {
@@ -2585,51 +2626,173 @@ fn render_image_card(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_owned();
-    let is_remote = src.contains("://") || src.starts_with("data:") || src.starts_with("//");
-    let local_file = if is_remote {
-        None
-    } else {
-        let path = std::path::Path::new(&src);
-        let candidate = if path.is_absolute() {
-            Some(path.to_path_buf())
-        } else {
-            writer.base_dir.as_ref().map(|b| b.join(path))
-        };
-        candidate.filter(|f| f.is_file())
-    };
+    let is_http = crate::media::cache::is_allowed_remote_url(&src);
+    let is_other_remote =
+        !is_http && (src.contains("://") || src.starts_with("data:") || src.starts_with("//"));
+    let fp = floating_palette(p);
+
+    // Resolve either a local file or a cached remote HTTPS image.
+    let mut ready_path: Option<std::path::PathBuf> = None;
+    let mut remote_loading = false;
+    let mut remote_disabled = false;
+    let mut remote_error: Option<String> = None;
+
+    if is_http {
+        match writer.image_cache.state(&src) {
+            RemoteImageState::Ready(path) => ready_path = Some(path),
+            RemoteImageState::Loading => remote_loading = true,
+            RemoteImageState::Idle => {
+                if writer.load_remote_images {
+                    remote_loading = true;
+                    let fetch_url = src.clone();
+                    let weak = cx.entity().downgrade();
+                    cx.defer(move |cx| {
+                        let _ =
+                            weak.update(cx, |w, cx| w.request_remote_image(fetch_url, false, cx));
+                    });
+                } else {
+                    remote_disabled = true;
+                }
+            }
+            RemoteImageState::Failed(err) => remote_error = Some(err),
+        }
+    } else if !is_other_remote {
+        ready_path = resolve_local_image_path(&src, writer.base_dir.as_deref());
+    }
+
     let card = div()
         .id(("pm-img", node_pos))
+        .group("img-card")
+        .relative()
         .w_full()
-        .my(px(10.))
+        .my(px(12.))
         .p(px(12.))
-        .bg(rgb(p.rail))
+        .bg(Hsla {
+            a: if p.dark { 0.55 } else { 0.65 },
+            ..rgb(p.rail).into()
+        })
         .border_1()
-        .border_color(rgb(p.edge))
+        .border_color(Hsla {
+            a: 0.60,
+            ..rgb(p.edge).into()
+        })
         .rounded(px(10.))
         .flex()
         .flex_col()
         .items_center()
         .justify_center()
         .gap(px(8.));
-    if let Some(path) = local_file {
+
+    if let Some(path) = ready_path {
+        let lb_path = path.clone();
+        let lb_alt = alt.clone();
+        let lb_url = src.clone();
+        let lb_path_btn = path.clone();
+        let lb_alt_btn = alt.clone();
+        let lb_url_btn = src.clone();
+        let copy_url = src.clone();
+
+        let actions_bar = div()
+            .id(("pm-img-actions", node_pos))
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+            .absolute()
+            .top(px(10.))
+            .right(px(10.))
+            .opacity(0.)
+            .group_hover("img-card", |s| s.opacity(1.))
+            .h(px(30.))
+            .px(px(4.))
+            .rounded(px(8.))
+            .bg(rgb(fp.paper))
+            .border_1()
+            .border_color(rgb(fp.edge))
+            .shadow_sm()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .child(
+                IconButton::new(("img-zoom", node_pos), "focus", "放大查看原图", fp)
+                    .compact()
+                    .quiet()
+                    .on_click(cx.listener(move |_, _, _, c| {
+                        c.emit(Changed::Lightbox {
+                            path: lb_path_btn.clone(),
+                            caption: lb_alt_btn.clone(),
+                            url: lb_url_btn.clone(),
+                        });
+                    })),
+            )
+            .child(
+                IconButton::new(("img-copy", node_pos), "copy", "复制图片地址", fp)
+                    .compact()
+                    .quiet()
+                    .on_click(cx.listener(move |_, _, _, c| {
+                        c.write_to_clipboard(ClipboardItem::new_string(copy_url.clone()));
+                    })),
+            )
+            .when_some(
+                (!writer.read_only).then_some(delete_pos).flatten(),
+                |d, dpos| {
+                    d.child(
+                        IconButton::new(("img-del", node_pos), "trash", "删除图片", fp)
+                            .compact()
+                            .quiet()
+                            .danger()
+                            .on_click(cx.listener(move |s, _, w, c| {
+                                if !s.read_only && s.prose.delete_block_at(dpos) {
+                                    s.after_prose_edit(w, c);
+                                }
+                                s.focus(w, c);
+                            })),
+                    )
+                },
+            );
+
         card.child(
-            img(ImageSource::from(path))
-                .max_h(px(360.))
+            div()
+                .id(("pm-img-hit", node_pos))
+                .occlude()
+                .cursor_pointer()
                 .max_w_full()
-                .object_fit(ObjectFit::Contain),
+                .rounded(px(6.))
+                .overflow_hidden()
+                .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                .on_click(cx.listener(move |_, _, _, c| {
+                    c.emit(Changed::Lightbox {
+                        path: lb_path.clone(),
+                        caption: lb_alt.clone(),
+                        url: lb_url.clone(),
+                    });
+                }))
+                .child(
+                    img(ImageSource::from(path))
+                        .max_h(px(460.))
+                        .max_w_full()
+                        .object_fit(ObjectFit::Contain),
+                ),
         )
+        .child(actions_bar)
         .when(!alt.is_empty(), |d| {
             d.child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(alt))
         })
         .into_any_element()
-    } else {
+    } else if remote_loading {
         let caption = if alt.is_empty() { src.clone() } else { alt };
-        let _ = cx;
         card.py(px(28.))
             .child(
                 div()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(Hsla {
+                        a: 0.65,
+                        ..rgb(p.muted).into()
+                    })
+                    .child(icon("image").with_size(px(22.))),
+            )
+            .child(
+                div()
+                    .max_w(px(480.))
+                    .text_ellipsis()
+                    .text_size(px(12.5))
                     .text_color(rgb(p.ink))
                     .child(caption),
             )
@@ -2637,11 +2800,134 @@ fn render_image_card(
                 div()
                     .text_size(px(11.5))
                     .text_color(rgb(p.muted))
-                    .child(if is_remote {
-                        "远程图片默认不自动联网加载（本地优先隐私保护）"
+                    .child("正在加载远程图片并缓存到本地…"),
+            )
+            .into_any_element()
+    } else if remote_disabled {
+        let fetch_url = src.clone();
+        let caption = if alt.is_empty() { src.clone() } else { alt };
+        card.py(px(24.))
+            .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+            .child(
+                div()
+                    .text_color(rgb(p.muted))
+                    .child(icon("image").with_size(px(20.))),
+            )
+            .child(
+                div()
+                    .max_w(px(480.))
+                    .text_ellipsis()
+                    .text_size(px(12.5))
+                    .text_color(rgb(p.ink))
+                    .child(caption),
+            )
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(rgb(p.muted))
+                    .child("已在设置中关闭远程图片自动加载"),
+            )
+            .child(
+                UiButton::new(("img-load-once", node_pos), "加载此图片", p)
+                    .tone(ButtonTone::Secondary)
+                    .scale(ButtonScale::Sm)
+                    .on_click(cx.listener(move |s, _, _, c| {
+                        s.request_remote_image(fetch_url.clone(), true, c);
+                        c.notify();
+                    })),
+            )
+            .into_any_element()
+    } else if let Some(err) = remote_error {
+        let retry_url = src.clone();
+        let copy_url = src.clone();
+        let caption = if alt.is_empty() { src.clone() } else { alt };
+        card.py(px(24.))
+            .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+            .child(
+                div()
+                    .max_w(px(480.))
+                    .text_ellipsis()
+                    .text_size(px(12.5))
+                    .text_color(rgb(p.ink))
+                    .child(caption),
+            )
+            .child(
+                div()
+                    .max_w(px(520.))
+                    .text_size(px(11.5))
+                    .text_color(rgb(p.danger()))
+                    .child(err),
+            )
+            .child(
+                div()
+                    .pt(px(2.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        UiButton::new(("img-retry", node_pos), "重试加载", p)
+                            .tone(ButtonTone::Secondary)
+                            .scale(ButtonScale::Sm)
+                            .icon("refresh")
+                            .on_click(cx.listener(move |s, _, _, c| {
+                                s.request_remote_image(retry_url.clone(), true, c);
+                                c.notify();
+                            })),
+                    )
+                    .child(
+                        UiButton::new(("img-copy-err", node_pos), "复制链接", p)
+                            .tone(ButtonTone::Ghost)
+                            .scale(ButtonScale::Sm)
+                            .icon("copy")
+                            .on_click(cx.listener(move |_, _, _, c| {
+                                c.write_to_clipboard(ClipboardItem::new_string(copy_url.clone()));
+                            })),
+                    ),
+            )
+            .into_any_element()
+    } else {
+        let caption = if alt.is_empty() { src.clone() } else { alt };
+        card.py(px(24.))
+            .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+            .child(
+                div()
+                    .text_color(rgb(p.muted))
+                    .child(icon("image").with_size(px(20.))),
+            )
+            .child(
+                div()
+                    .max_w(px(480.))
+                    .text_ellipsis()
+                    .text_size(px(12.5))
+                    .text_color(rgb(p.ink))
+                    .child(caption),
+            )
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(rgb(p.muted))
+                    .child(if is_other_remote {
+                        "暂不支持该协议的图片地址，请使用本地路径或 HTTPS 链接"
                     } else {
-                        "本地图片路径未找到 · 切到源码视图可编辑路径"
+                        "本地图片路径未找到 · 切到源码视图可检查路径"
                     }),
+            )
+            .when_some(
+                (!writer.read_only).then_some(delete_pos).flatten(),
+                |d, dpos| {
+                    d.child(
+                        UiButton::new(("img-missing-del", node_pos), "移除此图片块", p)
+                            .tone(ButtonTone::Ghost)
+                            .scale(ButtonScale::Sm)
+                            .icon("trash")
+                            .on_click(cx.listener(move |s, _, w, c| {
+                                if !s.read_only && s.prose.delete_block_at(dpos) {
+                                    s.after_prose_edit(w, c);
+                                }
+                                s.focus(w, c);
+                            })),
+                    )
+                },
             )
             .into_any_element()
     }

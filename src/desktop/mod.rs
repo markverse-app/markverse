@@ -1,6 +1,7 @@
 pub mod assets;
 mod controls;
 mod highlight;
+mod media_actions;
 mod navigation;
 mod panels;
 pub(super) mod platform;

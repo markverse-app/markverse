@@ -6,11 +6,14 @@ use super::theme::{
 };
 use super::ui::{
     ButtonScale, ButtonTone, SelectEntry, UiButton, UiKbd, UiSegmented, UiSelectPopover,
-    UiSelectTrigger, UiStepper, UiSwitch,
+    UiSelectTrigger, UiStepper, UiSwitch, UiTextField,
 };
 use super::views::button;
 use super::workbench::{FontPickerTarget, Workbench};
-use crate::preferences::{AppearanceMode, LineEndingPref, ProseFont, UiLanguage};
+use crate::media::{S3_PRESETS, s3_preset};
+use crate::preferences::{
+    AppearanceMode, ImageStorageMode, LineEndingPref, LocalImageLayout, ProseFont, UiLanguage,
+};
 use gpui_kit::{
     component::{
         Sizable,
@@ -404,7 +407,7 @@ impl Workbench {
             (1. - progress) * if interactive { -5. } else { -2. }
         };
 
-        let tabs: [(&str, &str, &str); 5] = if en {
+        let tabs: [(&str, &str, &str); 6] = if en {
             [
                 (
                     "appearance",
@@ -418,6 +421,11 @@ impl Workbench {
                 ),
                 ("read", "Reading", "Preview defaults, TOC & file shelf"),
                 ("edit", "Writing", "Focus, quiet chrome & editing habits"),
+                (
+                    "image",
+                    "Images & Media",
+                    "Local asset folder, S3 object storage & remote image cache",
+                ),
                 ("folder", "Files & Keys", "Line endings, reset & shortcuts"),
             ]
         } else {
@@ -434,6 +442,11 @@ impl Workbench {
                 ),
                 ("read", "阅读与预览", "打开默认模式、进度线、目录与书架"),
                 ("edit", "写作体验", "落笔隐退、段落聚焦、打字机与缩进"),
+                (
+                    "image",
+                    "图片与资源",
+                    "本地存储规则、S3 图床配置与远程图片自动缓存",
+                ),
                 ("folder", "文件与快捷键", "换行符、恢复默认与常用快捷键"),
             ]
         };
@@ -1128,8 +1141,438 @@ impl Workbench {
                         ),
                     ));
             }
+            4 => {
+                // ── Tab 4: 图片与资源（本地存储 + S3 对象存储 + 远程缓存）──────────
+                let media = &self.prefs.media;
+                let active_preset = s3_preset(media.s3.preset);
+                let field_block = |label: &'static str, hint: Option<&str>, field: UiTextField| {
+                    let hint_owned = hint.map(str::to_owned);
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(fp.ink))
+                                .child(label),
+                        )
+                        .child(field)
+                        .when_some(hint_owned, |d, h| {
+                            d.child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(Hsla {
+                                        a: 0.78,
+                                        ..rgb(fp.muted).into()
+                                    })
+                                    .child(h),
+                            )
+                        })
+                };
+
+                body = body
+                    .child(setting_row(
+                        if en {
+                            "Auto-load remote images"
+                        } else {
+                            "自动加载远程图片"
+                        },
+                        if en {
+                            "Fetches HTTPS images automatically and caches them locally for smooth scrolling"
+                        } else {
+                            "默认自动加载文档中的 HTTPS 远程图片，并缓存到本地磁盘以保持流畅滚动"
+                        },
+                        fp,
+                        UiSwitch::new(
+                            "pref-load-remote-img",
+                            media.load_remote_images,
+                            "自动加载远程图片",
+                            fp,
+                        )
+                        .on_click(cx.listener(|s, _, _, c| s.toggle_load_remote_images(c))),
+                    ))
+                    .child(setting_row(
+                        if en {
+                            "Image storage destination"
+                        } else {
+                            "图片存储位置"
+                        },
+                        if en {
+                            "Applied when pasting screenshots, dropping files, or using /image"
+                        } else {
+                            "粘贴截图、拖入图片或输入 /图片 时自动写入此处选定的存储后端"
+                        },
+                        fp,
+                        UiSegmented::render(
+                            "media-storage-mode",
+                            if en {
+                                &[
+                                    ("Local folder", ImageStorageMode::Local),
+                                    ("S3 Object Storage", ImageStorageMode::S3),
+                                ]
+                            } else {
+                                &[
+                                    ("本地存储", ImageStorageMode::Local),
+                                    ("S3 对象存储", ImageStorageMode::S3),
+                                ]
+                            },
+                            media.storage,
+                            fp,
+                            |s, mode, _, c| s.set_image_storage_mode(mode, c),
+                            window,
+                            cx,
+                        ),
+                    ));
+
+                if media.storage == ImageStorageMode::Local {
+                    body = body
+                        .child(section_heading(
+                            if en {
+                                "Local Asset Rules"
+                            } else {
+                                "本地图片目录规则"
+                            },
+                            fp,
+                        ))
+                        .child(setting_row(
+                            if en {
+                                "Folder layout"
+                            } else {
+                                "保存目录规则"
+                            },
+                            if en {
+                                "Images are named with SHA-256 content hashes to avoid duplicates"
+                            } else {
+                                "自动按内容哈希命名去重，生成干净标准的相对路径 Markdown"
+                            },
+                            fp,
+                            UiSegmented::render(
+                                "media-local-layout",
+                                if en {
+                                    &[
+                                        ("./assets/", LocalImageLayout::AdjacentAssets),
+                                        ("./{doc}.assets/", LocalImageLayout::DocumentAssets),
+                                        ("Custom", LocalImageLayout::CustomDir),
+                                    ]
+                                } else {
+                                    &[
+                                        ("./assets/", LocalImageLayout::AdjacentAssets),
+                                        ("./文档名.assets/", LocalImageLayout::DocumentAssets),
+                                        ("自定义目录", LocalImageLayout::CustomDir),
+                                    ]
+                                },
+                                media.local_layout,
+                                fp,
+                                |s, layout, _, c| s.set_local_image_layout(layout, c),
+                                window,
+                                cx,
+                            ),
+                        ))
+                        .when(media.local_layout == LocalImageLayout::CustomDir, |d| {
+                            d.child(
+                                div().pt(px(10.)).child(field_block(
+                                    if en {
+                                        "Custom asset directory"
+                                    } else {
+                                        "自定义图片目录"
+                                    },
+                                    Some(if en {
+                                        "Relative paths resolve against the current document; absolute paths store all images in one folder"
+                                    } else {
+                                        "支持相对路径（基于当前文档目录）或绝对路径（统一存放全部图片）"
+                                    }),
+                                    UiTextField::new("media-custom-dir-field", &self.media_custom_dir, fp)
+                                        .icon("folder")
+                                        .height(34.)
+                                        .clearable()
+                                        .recessed()
+                                        .aria_label("自定义图片目录"),
+                                )),
+                            )
+                        })
+                        .child(
+                            div()
+                                .mt(px(12.))
+                                .px(px(13.))
+                                .py(px(10.))
+                                .rounded(px(9.))
+                                .bg(rgb(base.rail))
+                                .border_1()
+                                .border_color(Hsla {
+                                    a: 0.55,
+                                    ..rgb(fp.edge).into()
+                                })
+                                .text_size(px(11.5))
+                                .line_height(px(18.))
+                                .text_color(rgb(fp.muted))
+                                .child(if en {
+                                    "Tip: Paste screenshots (Ctrl+V / ⌘V), drag image files onto the editor, or type /image in a blank paragraph to insert immediately."
+                                } else {
+                                    "提示：可直接粘贴截图（Ctrl+V / ⌘V）、拖拽图片文件到编辑区，或在空行输入 /图片 立即插入。"
+                                }),
+                        );
+                } else {
+                    // ── S3 Provider Preset Pills ─────────────────────────────
+                    let mut preset_row = div().flex().flex_wrap().gap(px(6.)).pb(px(10.));
+                    for (preset_idx, preset) in S3_PRESETS.iter().enumerate() {
+                        let selected = media.s3.preset == preset.id;
+                        let bg: Hsla = if selected {
+                            rgb(fp.nav_selected_bg(true)).into()
+                        } else {
+                            rgb(base.rail).into()
+                        };
+                        let hover_bg: Hsla = if selected {
+                            rgb(fp.nav_selected_hover_bg(true)).into()
+                        } else {
+                            rgb(fp.hover).into()
+                        };
+                        let preset_id = preset.id;
+                        preset_row = preset_row.child(
+                            Button::new(("s3-preset", preset_idx))
+                                .h(px(28.))
+                                .px(px(10.))
+                                .rounded(px(7.))
+                                .border_1()
+                                .border_color(if selected {
+                                    rgb(fp.accent)
+                                } else {
+                                    rgb(fp.edge)
+                                })
+                                .custom(
+                                    ButtonCustomVariant::new(cx)
+                                        .color(bg)
+                                        .foreground(
+                                            rgb(if selected { fp.ink } else { fp.muted }).into(),
+                                        )
+                                        .hover(hover_bg)
+                                        .active(rgb(fp.pressed).into()),
+                                )
+                                .bg(bg)
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::NORMAL)
+                                .label(if en { preset.label_en } else { preset.label_zh })
+                                .on_click(cx.listener(move |s, _, w, c| {
+                                    s.apply_s3_preset(preset_id, w, c);
+                                })),
+                        );
+                    }
+
+                    body = body
+                        .child(section_heading(
+                            if en {
+                                "S3-Compatible Provider Preset"
+                            } else {
+                                "选择 S3 兼容服务商"
+                            },
+                            fp,
+                        ))
+                        .child(preset_row)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(10.))
+                                .child(field_block(
+                                    "Endpoint",
+                                    Some(active_preset.endpoint_hint),
+                                    UiTextField::new("s3-endpoint-field", &self.s3_endpoint, fp)
+                                        .icon("link")
+                                        .height(34.)
+                                        .clearable()
+                                        .recessed()
+                                        .aria_label("S3 Endpoint"),
+                                ))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .items_start()
+                                        .gap(px(10.))
+                                        .child(field_block(
+                                            "Bucket",
+                                            None,
+                                            UiTextField::new("s3-bucket-field", &self.s3_bucket, fp)
+                                                .height(34.)
+                                                .clearable()
+                                                .recessed()
+                                                .aria_label("S3 Bucket"),
+                                        ))
+                                        .child(field_block(
+                                            "Region",
+                                            None,
+                                            UiTextField::new("s3-region-field", &self.s3_region, fp)
+                                                .height(34.)
+                                                .clearable()
+                                                .recessed()
+                                                .aria_label("S3 Region"),
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .items_start()
+                                        .gap(px(10.))
+                                        .child(field_block(
+                                            "Access Key ID",
+                                            None,
+                                            UiTextField::new(
+                                                "s3-access-key-field",
+                                                &self.s3_access_key,
+                                                fp,
+                                            )
+                                            .height(34.)
+                                            .clearable()
+                                            .recessed()
+                                            .aria_label("Access Key ID"),
+                                        ))
+                                        .child(field_block(
+                                            "Secret Access Key",
+                                            Some(if en {
+                                                "Stored securely in OS Keyring, never saved in plain text"
+                                            } else {
+                                                "安全存储于系统密钥链（Keychain / 凭据管理器），不写入明文配置"
+                                            }),
+                                            UiTextField::new(
+                                                "s3-secret-key-field",
+                                                &self.s3_secret_key,
+                                                fp,
+                                            )
+                                            .height(34.)
+                                            .mask_toggle()
+                                            .recessed()
+                                            .aria_label("Secret Access Key"),
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .items_start()
+                                        .gap(px(10.))
+                                        .child(field_block(
+                                            if en { "Object Path Prefix" } else { "对象路径前缀" },
+                                            Some(if en {
+                                                "Supports {YYYY}, {MM}, {DD} placeholders"
+                                            } else {
+                                                "支持 {YYYY}、{MM}、{DD} 日期变量"
+                                            }),
+                                            UiTextField::new("s3-prefix-field", &self.s3_prefix, fp)
+                                                .height(34.)
+                                                .clearable()
+                                                .recessed()
+                                                .aria_label("对象路径前缀"),
+                                        ))
+                                        .child(field_block(
+                                            if en {
+                                                "Public Custom Domain / CDN"
+                                            } else {
+                                                "公开访问域名 / CDN"
+                                            },
+                                            Some(active_preset.domain_hint),
+                                            UiTextField::new(
+                                                "s3-public-domain-field",
+                                                &self.s3_public_domain,
+                                                fp,
+                                            )
+                                            .height(34.)
+                                            .clearable()
+                                            .recessed()
+                                            .aria_label("公开访问域名"),
+                                        )),
+                                ),
+                        )
+                        .child(div().h(px(4.)))
+                        .child(setting_row(
+                            if en {
+                                "Force Path-Style requests"
+                            } else {
+                                "Path-Style 路径风格访问"
+                            },
+                            if en {
+                                "Recommended for Cloudflare R2 and self-hosted MinIO; off for OSS/COS/AWS S3"
+                            } else {
+                                "Cloudflare R2 与自建 MinIO 推荐开启；阿里云 OSS / 腾讯云 COS / AWS S3 通常关闭"
+                            },
+                            fp,
+                            UiSwitch::new(
+                                "pref-s3-path-style",
+                                media.s3.force_path_style,
+                                "Path-Style 路径风格",
+                                fp,
+                            )
+                            .on_click(cx.listener(|s, _, _, c| s.toggle_s3_path_style(c))),
+                        ))
+                        .child(setting_row(
+                            if en {
+                                "Fallback to local folder on upload error"
+                            } else {
+                                "上传失败时自动回退保存到本地"
+                            },
+                            if en {
+                                "Keeps writing uninterrupted offline so pasted images are never lost"
+                            } else {
+                                "断网或配置异常时自动转存本地，保证灵感与图片永不丢失"
+                            },
+                            fp,
+                            UiSwitch::new(
+                                "pref-s3-fallback",
+                                media.s3.fallback_to_local,
+                                "上传失败自动回退本地",
+                                fp,
+                            )
+                            .on_click(cx.listener(|s, _, _, c| s.toggle_s3_fallback(c))),
+                        ))
+                        .child(
+                            div()
+                                .pt(px(12.))
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .child(
+                                    UiButton::new(
+                                        "s3-probe-btn",
+                                        if self.s3_probe_busy {
+                                            if en { "Testing…" } else { "正在测试连接…" }
+                                        } else if en {
+                                            "Test S3 Connection"
+                                        } else {
+                                            "测试连接"
+                                        },
+                                        fp,
+                                    )
+                                    .tone(ButtonTone::Primary)
+                                    .scale(ButtonScale::Md)
+                                    .icon("refresh")
+                                    .disabled(self.s3_probe_busy)
+                                    .on_click(cx.listener(|s, _, w, c| s.probe_s3_connection(w, c))),
+                                )
+                                .when_some(self.s3_probe_status.clone(), |d, (ok, msg)| {
+                                    let status_color = if ok { 0x2F7D4A } else { fp.danger() };
+                                    d.child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .px(px(10.))
+                                            .py(px(6.))
+                                            .rounded(px(7.))
+                                            .bg(Hsla {
+                                                a: if fp.dark { 0.18 } else { 0.10 },
+                                                ..rgb(status_color).into()
+                                            })
+                                            .text_size(px(12.))
+                                            .text_color(rgb(status_color))
+                                            .child(msg),
+                                    )
+                                }),
+                        );
+                }
+            }
             _ => {
-                // ── Tab 4: 文件与快捷键 ──────────────────────────────────────
+                // ── Tab 5: 文件与快捷键 ──────────────────────────────────────
                 let mod_key = if cfg!(target_os = "macos") {
                     "⌘"
                 } else {

@@ -1464,19 +1464,64 @@ impl ProseEngine {
         preview_label_for_node(doc.child(child_index), None)
     }
 
-    /// Insert a Markdown image node at the current selection.
+    /// Insert a standalone Markdown image block at the current selection (in one
+    /// undoable transaction) and place the caret ready to continue writing below it.
     pub fn insert_image(&mut self, src: &str, alt: &str) -> bool {
-        let Some(img_ty) = self.state.schema().node_type("image") else {
+        let schema = self.state.schema();
+        let Some(img_ty) = schema.node_type("image") else {
+            return false;
+        };
+        let Some(para_ty) = schema.node_type("paragraph") else {
             return false;
         };
         let mut attrs = Attrs::new();
         attrs.insert("src".into(), Value::String(src.to_owned()));
         attrs.insert("alt".into(), Value::String(alt.to_owned()));
-        let Ok(node) = img_ty.create(Some(attrs), Fragment::empty(), vec![]) else {
+        let Ok(img_node) = img_ty.create(Some(attrs), Fragment::empty(), vec![]) else {
             return false;
         };
+        let Ok(img_para) = para_ty.create(None, Fragment::from(img_node), vec![]) else {
+            return false;
+        };
+        let Some(trailing_para) = para_ty.create_and_fill(None, Fragment::empty(), vec![]) else {
+            return false;
+        };
+
+        let sel = self.state.selection();
+        let head = sel.head();
+        let Ok(rpos) = self.state.doc().resolve(head) else {
+            return false;
+        };
+
         let mut tr = self.state.tr();
-        tr.replace_selection_with(node, true);
+        tr.set_origin(TransactionOrigin::Paste);
+        if rpos.depth >= 1
+            && rpos.parent().ty().name() == "paragraph"
+            && rpos.parent().content().size() == 0
+        {
+            let before = rpos.before(rpos.depth);
+            let after = rpos.after(rpos.depth);
+            let frag = Fragment::from(vec![img_para.clone(), trailing_para]);
+            if tr.replace_with(before, after, frag).is_err() {
+                return false;
+            }
+            let caret = (before + img_para.node_size() + 1).min(tr.doc().content().size());
+            if let Ok(r) = tr.doc().resolve(caret) {
+                tr.set_selection(Selection::near(&r, 1));
+            }
+        } else if rpos.depth >= 1 {
+            let insert_at = rpos.after(1);
+            let frag = Fragment::from(vec![img_para.clone(), trailing_para]);
+            if tr.insert(insert_at, frag).is_err() {
+                return false;
+            }
+            let caret = (insert_at + img_para.node_size() + 1).min(tr.doc().content().size());
+            if let Ok(r) = tr.doc().resolve(caret) {
+                tr.set_selection(Selection::near(&r, 1));
+            }
+        } else {
+            tr.replace_selection_with(img_para, true);
+        }
         self.apply(tr)
     }
 
@@ -2016,5 +2061,32 @@ mod tests {
             "dragged list item caret should land at end: {:?}",
             drag_doc.to_markdown()
         );
+    }
+
+    #[test]
+    fn insert_image_creates_standalone_block_and_undoes_cleanly() {
+        // 1. Inserting into an empty document places the image block + writable paragraph below
+        let mut empty = ProseEngine::from_markdown("");
+        assert!(empty.insert_image("./assets/demo.png", "封面图"));
+        assert!(empty.insert_text("图片说明"));
+        let md = empty.to_markdown();
+        assert!(
+            md.contains("![封面图](./assets/demo.png)") && md.contains("图片说明"),
+            "md={md:?}"
+        );
+
+        // 2. Inserting from a non-empty paragraph creates a standalone image block below & undoes in one step
+        let mut doc = ProseEngine::from_markdown("第一段文字\n");
+        let end = doc.textblock_end(1);
+        doc.set_text_selection(end, end);
+        assert!(doc.insert_image("https://img.example.com/a.webp", "架构图"));
+        let after = doc.to_markdown();
+        assert!(
+            after.contains("第一段文字")
+                && after.contains("![架构图](https://img.example.com/a.webp)"),
+            "after={after:?}"
+        );
+        assert!(doc.undo());
+        assert_eq!(doc.to_markdown().trim(), "第一段文字");
     }
 }

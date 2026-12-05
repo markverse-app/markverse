@@ -27,6 +27,7 @@ pub(crate) struct UiTextField {
     clearable: bool,
     invalid: bool,
     recessed: bool,
+    mask_toggle: bool,
     aria_label: Option<SharedString>,
 }
 
@@ -41,6 +42,7 @@ impl UiTextField {
             clearable: false,
             invalid: false,
             recessed: false,
+            mask_toggle: false,
             aria_label: None,
         }
     }
@@ -68,6 +70,12 @@ impl UiTextField {
     /// Use a slightly tinted surface (ideal on pure `paper` backgrounds).
     pub fn recessed(mut self) -> Self {
         self.recessed = true;
+        self
+    }
+
+    /// Show a password visibility toggle button (for masked secret inputs).
+    pub fn mask_toggle(mut self) -> Self {
+        self.mask_toggle = true;
         self
     }
 
@@ -161,6 +169,9 @@ impl RenderOnce for UiTextField {
             .bordered(false)
             .focus_bordered(false)
             .h(px((self.height - 4.).max(20.)));
+        if self.mask_toggle {
+            input = input.mask_toggle();
+        }
         if let Some(label) = self.aria_label {
             input = input.aria_label(label);
         }

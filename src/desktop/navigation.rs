@@ -133,8 +133,8 @@ impl Workbench {
                 for (path, directory) in paths {
                     if directory {
                         s.load_folder(path, w, c);
-                    } else if is_image_path(&path) {
-                        s.insert_image_path(&path, w, c);
+                    } else if crate::media::is_image_path(&path) {
+                        s.insert_image_file(path, w, c);
                     } else {
                         s.open_path(path, w, c);
                     }
@@ -143,46 +143,4 @@ impl Workbench {
         })
         .detach();
     }
-    pub(super) fn insert_image_path(
-        &mut self,
-        path: &std::path::Path,
-        w: &mut Window,
-        c: &mut Context<Self>,
-    ) {
-        let base = self.tabs[self.active]
-            .path
-            .as_ref()
-            .and_then(|p| p.parent());
-        let display = base
-            .and_then(|b| path.strip_prefix(b).ok())
-            .map(|rel| rel.to_string_lossy().replace('\\', "/"))
-            .unwrap_or_else(|| crate::storage::display_path(path).replace('\\', "/"));
-        let alt = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "图片".into());
-        let snippet = format!("![{alt}]({display})\n");
-        self.writer().update(c, |writer, c| {
-            if !writer.read_only {
-                if writer.is_prose_mode() {
-                    if writer.prose.insert_image(&display, &alt) {
-                        writer.after_prose_edit(w, c);
-                    }
-                } else {
-                    let _ = writer.editor.insert(&snippet);
-                    writer.changed(w, c);
-                }
-            }
-            writer.focus(w, c);
-        });
-    }
-}
-
-fn is_image_path(path: &std::path::Path) -> bool {
-    path.extension().is_some_and(|ext| {
-        matches!(
-            ext.to_string_lossy().to_ascii_lowercase().as_str(),
-            "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg"
-        )
-    })
 }

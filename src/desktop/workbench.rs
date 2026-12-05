@@ -62,6 +62,11 @@ pub(super) enum Panel {
     CommandPalette,
     ContextMenu,
     NewFile,
+    ImageLightbox {
+        path: PathBuf,
+        caption: String,
+        url: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,6 +155,20 @@ pub struct Workbench {
     pub(super) loading: bool,
     pub(super) ephemeral: bool,
     pub(super) notice: Option<String>,
+    pub(super) secrets: Arc<dyn crate::secrets::SecretStore>,
+    pub(super) image_cache: crate::media::RemoteImageCache,
+    pub(super) media_uploading: bool,
+    pub(super) s3_secret_loaded: bool,
+    pub(super) s3_probe_busy: bool,
+    pub(super) s3_probe_status: Option<(bool, String)>,
+    pub(super) media_custom_dir: Entity<InputState>,
+    pub(super) s3_endpoint: Entity<InputState>,
+    pub(super) s3_region: Entity<InputState>,
+    pub(super) s3_bucket: Entity<InputState>,
+    pub(super) s3_prefix: Entity<InputState>,
+    pub(super) s3_public_domain: Entity<InputState>,
+    pub(super) s3_access_key: Entity<InputState>,
+    pub(super) s3_secret_key: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
     preferences_store: Option<preferences::Store>,
     preferences_generation: u64,
@@ -262,6 +281,25 @@ impl Workbench {
             cx.new(|c| InputState::new(window, c).placeholder("搜索命令、文档、大纲或主题…"));
         let new_file_name = cx.new(|c| InputState::new(window, c).placeholder("例如 读书笔记.md"));
         let font_search = cx.new(|c| InputState::new(window, c).placeholder("搜索字体…"));
+        let media_custom_dir =
+            cx.new(|c| InputState::new(window, c).placeholder("例如 ./images 或 D:/Notes/Assets"));
+        let s3_endpoint = cx.new(|c| {
+            InputState::new(window, c).placeholder("https://<account>.r2.cloudflarestorage.com")
+        });
+        let s3_region = cx.new(|c| InputState::new(window, c).placeholder("auto"));
+        let s3_bucket = cx.new(|c| InputState::new(window, c).placeholder("例如 markverse-images"));
+        let s3_prefix =
+            cx.new(|c| InputState::new(window, c).placeholder("markverse/{YYYY}/{MM}/"));
+        let s3_public_domain =
+            cx.new(|c| InputState::new(window, c).placeholder("https://img.example.com（可选）"));
+        let s3_access_key = cx.new(|c| InputState::new(window, c).placeholder("Access Key ID"));
+        let s3_secret_key = cx.new(|c| {
+            InputState::new(window, c)
+                .masked(true)
+                .placeholder("保存在系统密钥链，不写入明文配置")
+        });
+        let secrets = crate::secrets::default_store(preview);
+        let image_cache = crate::media::RemoteImageCache::new(preview);
         let subscriptions = vec![
             cx.on_app_quit(|s, c| s.shutdown_checkpoint(c)),
             cx.observe_window_appearance(window, |s, w, c| {
@@ -321,6 +359,79 @@ impl Workbench {
                 }
                 InputEvent::PressEnter { shift, .. } => s.next_match(!shift, w, c),
                 _ => {}
+            }),
+            cx.subscribe(&media_custom_dir, |s, state, event: &InputEvent, c| {
+                if matches!(event, InputEvent::Change | InputEvent::Blur) {
+                    let val = state.read(c).value().trim().to_owned();
+                    if s.prefs.media.local_custom_dir != val {
+                        s.prefs.media.local_custom_dir = val;
+                        s.persist_preferences(c);
+                    }
+                }
+            }),
+            cx.subscribe(&s3_endpoint, |s, state, event: &InputEvent, c| {
+                if matches!(event, InputEvent::Change | InputEvent::Blur) {
+                    let val = state.read(c).value().trim().to_owned();
+                    if s.prefs.media.s3.endpoint != val {
+                        s.prefs.media.s3.endpoint = val;
+                        s.s3_probe_status = None;
+                        s.persist_preferences(c);
+                    }
+                }
+            }),
+            cx.subscribe(&s3_region, |s, state, event: &InputEvent, c| {
+                if matches!(event, InputEvent::Change | InputEvent::Blur) {
+                    let val = state.read(c).value().trim().to_owned();
+                    if s.prefs.media.s3.region != val {
+                        s.prefs.media.s3.region = val;
+                        s.s3_probe_status = None;
+                        s.persist_preferences(c);
+                    }
+                }
+            }),
+            cx.subscribe(&s3_bucket, |s, state, event: &InputEvent, c| {
+                if matches!(event, InputEvent::Change | InputEvent::Blur) {
+                    let val = state.read(c).value().trim().to_owned();
+                    if s.prefs.media.s3.bucket != val {
+                        s.prefs.media.s3.bucket = val;
+                        s.s3_probe_status = None;
+                        s.persist_preferences(c);
+                    }
+                }
+            }),
+            cx.subscribe(&s3_prefix, |s, state, event: &InputEvent, c| {
+                if matches!(event, InputEvent::Change | InputEvent::Blur) {
+                    let val = state.read(c).value().trim().to_owned();
+                    if s.prefs.media.s3.path_prefix != val {
+                        s.prefs.media.s3.path_prefix = val;
+                        s.persist_preferences(c);
+                    }
+                }
+            }),
+            cx.subscribe(&s3_public_domain, |s, state, event: &InputEvent, c| {
+                if matches!(event, InputEvent::Change | InputEvent::Blur) {
+                    let val = state.read(c).value().trim().to_owned();
+                    if s.prefs.media.s3.public_domain != val {
+                        s.prefs.media.s3.public_domain = val;
+                        s.persist_preferences(c);
+                    }
+                }
+            }),
+            cx.subscribe(&s3_access_key, |s, state, event: &InputEvent, c| {
+                if matches!(event, InputEvent::Change | InputEvent::Blur) {
+                    let val = state.read(c).value().trim().to_owned();
+                    if s.prefs.media.s3.access_key_id != val {
+                        s.prefs.media.s3.access_key_id = val;
+                        s.s3_probe_status = None;
+                        s.persist_preferences(c);
+                    }
+                }
+            }),
+            cx.subscribe(&s3_secret_key, |s, _, event: &InputEvent, c| {
+                if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                    s.s3_probe_status = None;
+                    s.persist_s3_secret(c);
+                }
             }),
         ];
         let mut s = Self {
@@ -396,6 +507,20 @@ impl Workbench {
             loading: false,
             ephemeral: preview,
             notice: None,
+            secrets,
+            image_cache,
+            media_uploading: false,
+            s3_secret_loaded: preview,
+            s3_probe_busy: false,
+            s3_probe_status: None,
+            media_custom_dir,
+            s3_endpoint,
+            s3_region,
+            s3_bucket,
+            s3_prefix,
+            s3_public_domain,
+            s3_access_key,
+            s3_secret_key,
             _subscriptions: subscriptions,
             preferences_store: None,
             preferences_generation: 0,
@@ -446,8 +571,10 @@ impl Workbench {
         });
         s.focus_writer(window, cx);
         s.restoring = false;
+        s.sync_media_inputs_from_prefs(window, cx);
         if !preview {
             s.load_preferences(window, cx);
+            s.load_s3_secret(window, cx);
             s.load_session(window, cx);
         }
         s
@@ -561,6 +688,8 @@ impl Workbench {
             writer.base_dir = file
                 .as_ref()
                 .and_then(|f| f.path.parent().map(PathBuf::from));
+            writer.image_cache = self.image_cache.clone();
+            writer.load_remote_images = self.prefs.media.load_remote_images;
         });
         let id = self.next_id;
         self.next_id += 1;
@@ -580,6 +709,32 @@ impl Workbench {
                     s.panel = Some(Panel::ContextMenu);
                     w.focus(&s.panel_focus, c);
                     c.notify();
+                    return;
+                }
+                super::writer::Changed::PasteImage(payload) => {
+                    s.insert_image_payload(payload.clone(), w, c);
+                    return;
+                }
+                super::writer::Changed::PasteImageFiles(paths) => {
+                    for path in paths.clone() {
+                        s.insert_image_file(path, w, c);
+                    }
+                    return;
+                }
+                super::writer::Changed::PickImage => {
+                    s.prompt_insert_image(w, c);
+                    return;
+                }
+                super::writer::Changed::Lightbox { path, caption, url } => {
+                    s.show_panel(
+                        Panel::ImageLightbox {
+                            path: path.clone(),
+                            caption: caption.clone(),
+                            url: url.clone(),
+                        },
+                        w,
+                        c,
+                    );
                     return;
                 }
                 super::writer::Changed::Text => {
@@ -634,7 +789,7 @@ impl Workbench {
             c,
         );
     }
-    fn cancel_input(&mut self, w: &mut Window, c: &mut Context<Self>) {
+    pub(super) fn cancel_input(&mut self, w: &mut Window, c: &mut Context<Self>) {
         self.typing_quiet = false;
         self.toc_narrow_open = false;
         self.toc_hover = false;
@@ -1376,6 +1531,7 @@ impl Workbench {
             &self.prefs.code_font_family,
             c,
         );
+        self.sync_media_inputs_from_prefs(w, c);
         self.sync_writers_preferences(c);
     }
     fn apply_active_palette(&mut self, w: &mut Window, c: &mut Context<Self>) {
@@ -1395,7 +1551,7 @@ impl Workbench {
         }
         c.notify();
     }
-    fn sync_writers_preferences(&mut self, c: &mut Context<Self>) {
+    pub(super) fn sync_writers_preferences(&mut self, c: &mut Context<Self>) {
         let p = self.p();
         let lh = f32::from(self.prefs.line_height_x100) / 100.;
         let code_size = f32::from(self.prefs.code_size);
@@ -1405,6 +1561,7 @@ impl Workbench {
         let reading_ribbon = self.prefs.reading_ribbon;
         let auto_pairs = self.prefs.auto_pairs;
         let tab_size = self.prefs.tab_size;
+        let load_remote_images = self.prefs.media.load_remote_images;
         for tab in &self.tabs {
             tab.writer.update(c, |writer, c| {
                 writer.palette = p;
@@ -1421,6 +1578,7 @@ impl Workbench {
                 writer.tab_size = tab_size;
                 writer.paragraph_focus = self.paragraph_focus;
                 writer.typewriter = self.typewriter;
+                writer.load_remote_images = load_remote_images;
                 c.notify();
             });
         }
@@ -1947,6 +2105,7 @@ impl Workbench {
                 "F9",
                 CommandAction::ToggleTypewriter,
             ),
+            ("image", "插入图片…", "/image", CommandAction::InsertImage),
             (
                 "table",
                 "插入表格",
@@ -2097,6 +2256,7 @@ impl Workbench {
                 self.toggle_typewriter(w, c);
                 self.focus_writer(w, c);
             }
+            CommandAction::InsertImage => self.prompt_insert_image(w, c),
             CommandAction::InsertBlock(idx) => {
                 self.writer().update(c, |writer, c| writer.block(idx, w, c));
                 self.focus_writer(w, c);
@@ -2148,6 +2308,7 @@ pub(super) enum CommandAction {
     OpenFolder,
     ToggleParagraphFocus,
     ToggleTypewriter,
+    InsertImage,
     InsertBlock(usize),
     ExportHtml,
     ToggleSidebar,

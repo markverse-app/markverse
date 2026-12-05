@@ -192,6 +192,14 @@ pub enum Changed {
     Code(usize),
     Link,
     ContextMenu(Point<Pixels>),
+    PasteImage(crate::media::ImagePayload),
+    PasteImageFiles(Vec<std::path::PathBuf>),
+    PickImage,
+    Lightbox {
+        path: std::path::PathBuf,
+        caption: String,
+        url: String,
+    },
 }
 impl EventEmitter<Changed> for Writer {}
 
@@ -222,6 +230,8 @@ pub struct Writer {
     pub paragraph_focus: bool,
     pub typewriter: bool,
     pub base_dir: Option<std::path::PathBuf>,
+    pub image_cache: crate::media::RemoteImageCache,
+    pub load_remote_images: bool,
     focus: FocusHandle,
     pub(super) scroll: ScrollHandle,
     layout: Vec<Row>,
@@ -273,7 +283,7 @@ pub struct BlockEntry {
     pub suffix: &'static str,
 }
 
-pub const BLOCKS: [BlockEntry; 11] = [
+pub const BLOCKS: [BlockEntry; 12] = [
     BlockEntry {
         group: "基础块",
         icon: "paragraph",
@@ -400,11 +410,21 @@ pub const BLOCKS: [BlockEntry; 11] = [
         prefix: "| 列 1 | 列 2 |\n| --- | --- |\n| ",
         suffix: " |  |",
     },
+    BlockEntry {
+        group: "插入",
+        icon: "image",
+        title: "图片",
+        description: "从本地选择图片并按配置存储或上传 S3",
+        keywords: "图片 图像 image img photo picture",
+        hint: "![ ]",
+        prefix: "![图片](",
+        suffix: ")",
+    },
 ];
 
 /// Display order for the grouped `/` Slash Menu (Style -> Lists -> Insert),
 /// matching Notion & NSH Block editor while preserving `BLOCKS` indices.
-const SLASH_ORDER: [usize; 11] = [0, 1, 2, 3, 6, 4, 5, 8, 7, 10, 9];
+const SLASH_ORDER: [usize; 12] = [0, 1, 2, 3, 6, 4, 5, 8, 11, 7, 10, 9];
 
 /// Table operations, offered by the format menu while the caret is in a
 /// table. Indices passed to `block` start at `BLOCKS.len()`.
@@ -461,6 +481,8 @@ impl Writer {
             paragraph_focus: false,
             typewriter: false,
             base_dir: None,
+            image_cache: crate::media::RemoteImageCache::new(true),
+            load_remote_images: true,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             layout: vec![],
@@ -526,6 +548,25 @@ impl Writer {
             self.after_prose_edit(window, cx);
         }
         self.focus(window, cx);
+    }
+    pub(super) fn request_remote_image(
+        &mut self,
+        url: String,
+        force_retry: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.image_cache.begin_fetch(&url, force_retry) {
+            return;
+        }
+        let cache = self.image_cache.clone();
+        let worker = cx
+            .background_executor()
+            .spawn(async move { cache.fetch_blocking(&url) });
+        cx.spawn(async move |this, cx| {
+            let _ = worker.await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
     }
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         window.focus(&self.focus, cx);
@@ -736,6 +777,12 @@ impl Writer {
                         "insertTable",
                         serde_json::json!({ "rows": 3, "cols": 3, "withHeaderRow": true }),
                     ),
+                    11 => {
+                        self.slash = None;
+                        self.after_prose_edit(window, cx);
+                        cx.emit(Changed::PickImage);
+                        return;
+                    }
                     op if op >= BLOCKS.len() => {
                         let cmd = match op - BLOCKS.len() {
                             0 => Some("addRowAfter"),
@@ -757,6 +804,11 @@ impl Writer {
                     self.changed(window, cx);
                 }
             } else {
+                if index == 11 {
+                    self.slash = None;
+                    cx.emit(Changed::PickImage);
+                    return;
+                }
                 if index < BLOCKS.len() {
                     let block = &BLOCKS[index];
                     self.editor.block(block.prefix, block.suffix);
@@ -1822,9 +1874,55 @@ impl Render for Writer {
             .on_action(cx.listener(|s, _: &Copy, w, c| s.copy(false, w, c)))
             .on_action(cx.listener(|s, _: &Cut, w, c| s.copy(true, w, c)))
             .on_action(cx.listener(|s, _: &Paste, w, c| {
-                if !s.read_only
-                    && let Some(text) = c.read_from_clipboard().and_then(|i| i.text())
-                {
+                if s.read_only {
+                    return;
+                }
+                let Some(item) = c.read_from_clipboard() else {
+                    return;
+                };
+                // 1. Clipboard bitmap image (e.g. screenshot / copied image)
+                for entry in item.entries() {
+                    if let ClipboardEntry::Image(img) = entry
+                        && !img.bytes.is_empty()
+                        && let Some(format) = crate::media::MediaFormat::sniff(&img.bytes, None).or(
+                            match img.format {
+                                ImageFormat::Png => Some(crate::media::MediaFormat::Png),
+                                ImageFormat::Jpeg => Some(crate::media::MediaFormat::Jpeg),
+                                ImageFormat::Webp => Some(crate::media::MediaFormat::Webp),
+                                ImageFormat::Gif => Some(crate::media::MediaFormat::Gif),
+                                ImageFormat::Svg => Some(crate::media::MediaFormat::Svg),
+                                _ => None,
+                            },
+                        )
+                    {
+                        s.slash = None;
+                        c.emit(Changed::PasteImage(crate::media::ImagePayload {
+                            bytes: img.bytes.clone(),
+                            format,
+                            alt: "图片".into(),
+                            original_name: None,
+                        }));
+                        return;
+                    }
+                }
+                // 2. Copied image file(s) from Finder / File Explorer
+                let mut pasted_images = Vec::new();
+                for entry in item.entries() {
+                    if let ClipboardEntry::ExternalPaths(ext) = entry {
+                        for path in ext.paths() {
+                            if crate::media::is_image_path(path) {
+                                pasted_images.push(path.clone());
+                            }
+                        }
+                    }
+                }
+                if !pasted_images.is_empty() {
+                    s.slash = None;
+                    c.emit(Changed::PasteImageFiles(pasted_images));
+                    return;
+                }
+                // 3. Standard text / Markdown paste
+                if let Some(text) = item.text() {
                     s.slash = None;
                     if s.is_prose_mode() {
                         if s.prose.paste_text(&text) {
