@@ -2424,7 +2424,7 @@ impl Workbench {
                 } else {
                     "Ctrl+"
                 };
-                let shortcuts: [(&str, String); 12] = if en {
+                let shortcuts: [(&str, String); 15] = if en {
                     [
                         ("New document", format!("{mod_key}N")),
                         ("Open file", format!("{mod_key}O")),
@@ -2432,6 +2432,9 @@ impl Workbench {
                         ("Close tab", format!("{mod_key}W")),
                         ("Command palette", format!("{mod_key}P")),
                         ("Toggle sidebar", format!("{mod_key}\\")),
+                        ("AI Companion drawer", format!("{mod_key}J")),
+                        ("Inline AI rewrite", format!("{mod_key}Shift+K")),
+                        ("AI Ghost continuation", "Alt+\\".into()),
                         ("Find & replace", format!("{mod_key}F")),
                         ("Settings", format!("{mod_key},")),
                         ("Markdown source", format!("{mod_key}Shift+M")),
@@ -2447,6 +2450,9 @@ impl Workbench {
                         ("关闭标签", format!("{mod_key}W")),
                         ("命令面板", format!("{mod_key}P")),
                         ("展开 / 收起书架", format!("{mod_key}\\")),
+                        ("打开 / 收起 AI 伴写", format!("{mod_key}J")),
+                        ("行内 AI 改写 / 写作", format!("{mod_key}Shift+K")),
+                        ("AI 淡墨续写", "Alt+\\".into()),
                         ("查找与替换", format!("{mod_key}F")),
                         ("打开设置", format!("{mod_key},")),
                         ("切换源码模式", format!("{mod_key}Shift+M")),

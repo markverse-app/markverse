@@ -449,6 +449,21 @@ impl Workbench {
                             .pr(px(actions_right_pad))
                             .flex_shrink_0()
                             .child(mode_button)
+                            .when(self.prefs.ai.enabled, |d| {
+                                d.child(
+                                    button(
+                                        "ai-drawer-toggle",
+                                        "sparkles",
+                                        platform::labeled_shortcut("AI 伴写对话", "J"),
+                                        p,
+                                        cx,
+                                    )
+                                    .compact()
+                                    .quiet()
+                                    .active(self.ai_drawer_open)
+                                    .on_click(cx.listener(|s, _, w, c| s.toggle_ai_drawer(w, c))),
+                                )
+                            })
                             .child(
                                 button(
                                     "search",
@@ -1883,7 +1898,34 @@ impl Render for Workbench {
         let is_preview = writer.read(cx).read_only;
         let (toc_headings, active_heading) = self.toc_headings(cx);
         let has_headings = !toc_headings.is_empty();
-        let canvas_w = f32::from(viewport.width) - sidebar_w;
+        let ai_drawer_max_w = (f32::from(viewport.width) - sidebar_w - 420.0).clamp(
+            super::ai_drawer::AI_DRAWER_WIDTH_MIN,
+            super::ai_drawer::AI_DRAWER_WIDTH_MAX,
+        );
+        let ai_drawer_inner_w = self
+            .ai_drawer_width
+            .clamp(super::ai_drawer::AI_DRAWER_WIDTH_MIN, ai_drawer_max_w);
+        let ai_drawer_target = if self.ai_drawer_open && self.prefs.ai.enabled && !self.focus_mode {
+            ai_drawer_inner_w
+        } else {
+            0.0_f32
+        };
+        let ai_drawer_w = if cx.reduce_motion() {
+            ai_drawer_target
+        } else {
+            motion::transition(
+                ElementId::from("ai-drawer-slide-w"),
+                ai_drawer_target,
+                Transition::new(if self.ai_drawer_resizing {
+                    Duration::ZERO
+                } else {
+                    Duration::from_millis(180)
+                }),
+                window,
+                cx,
+            )
+        };
+        let canvas_w = f32::from(viewport.width) - sidebar_w - ai_drawer_w;
         let wide_canvas = canvas_w >= 1120.0;
         let wide_toc_open = has_headings && !self.focus_mode && wide_canvas && self.toc_pinned;
         let toc_dock_target = if wide_toc_open { 216.0_f32 } else { 0.0_f32 };
@@ -1955,7 +1997,9 @@ impl Render for Workbench {
             .text_color(rgb(p.ink))
             .text_size(px(f32::from(self.prefs.ui_scale)))
             .font_family(cx.theme().font_family.clone())
-            .when(self.sidebar_resizing, |d| d.cursor_col_resize())
+            .when(self.sidebar_resizing || self.ai_drawer_resizing, |d| {
+                d.cursor_col_resize()
+            })
             .on_mouse_move(cx.listener(|s, event: &MouseMoveEvent, w, c| {
                 if s.sidebar_resizing {
                     if event.pressed_button != Some(MouseButton::Left) {
@@ -1972,6 +2016,27 @@ impl Render for Workbench {
                             .round();
                         if (next - s.sidebar_width).abs() >= 0.5 {
                             s.sidebar_width = next;
+                            c.notify();
+                        }
+                    }
+                    return;
+                }
+                if s.ai_drawer_resizing {
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        s.finish_ai_drawer_resize(c);
+                        return;
+                    }
+                    if let Some((start_x, start_w)) = s.ai_drawer_resize_anchor {
+                        let min_w = super::ai_drawer::AI_DRAWER_WIDTH_MIN;
+                        let max_w = (f32::from(w.viewport_size().width) - 420.0)
+                            .min(super::ai_drawer::AI_DRAWER_WIDTH_MAX)
+                            .max(min_w);
+                        // Dragging left widens the right-side drawer.
+                        let next = (start_w - (f32::from(event.position.x) - start_x))
+                            .clamp(min_w, max_w)
+                            .round();
+                        if (next - s.ai_drawer_width).abs() >= 0.5 {
+                            s.ai_drawer_width = next;
                             c.notify();
                         }
                     }
@@ -1996,11 +2061,17 @@ impl Render for Workbench {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|s, _, _, c| s.finish_sidebar_resize(c)),
+                cx.listener(|s, _, _, c| {
+                    s.finish_sidebar_resize(c);
+                    s.finish_ai_drawer_resize(c);
+                }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|s, _, _, c| s.finish_sidebar_resize(c)),
+                cx.listener(|s, _, _, c| {
+                    s.finish_sidebar_resize(c);
+                    s.finish_ai_drawer_resize(c);
+                }),
             )
             .on_drop::<ExternalPaths>(cx.listener(|s, paths: &ExternalPaths, w, c| {
                 s.open_external(paths.paths().to_vec(), w, c)
@@ -2049,6 +2120,7 @@ impl Render for Workbench {
                 }
                 c.notify();
             }))
+            .on_action(cx.listener(|s, _: &ToggleAiDrawer, w, c| s.toggle_ai_drawer(w, c)))
             .on_action(cx.listener(|s, _: &Dismiss, w, c| s.dismiss(w, c)))
             .on_action(cx.listener(|s, _: &Quit, w, c| {
                 if s.request_window_close(w, c) {
@@ -2280,7 +2352,21 @@ impl Render for Workbench {
                                     ),
                             )
                             .when(self.search_open, |d| d.child(self.search_view(cx))),
-                    ),
+                    )
+                    .when(ai_drawer_w > 0.5, |d| {
+                        d.child(
+                            div()
+                                .id("ai-drawer-pane")
+                                .w(px(ai_drawer_w))
+                                .h_full()
+                                .overflow_hidden()
+                                .flex_shrink_0()
+                                .bg(rgb(p.rail))
+                                .border_l_1()
+                                .border_color(rgb(p.edge))
+                                .child(self.ai_drawer_view(ai_drawer_inner_w, cx)),
+                        )
+                    }),
             )
             .when(!self.focus_mode, |d| {
                 d.child(self.footer(chrome_opacity, wide_canvas, has_headings, cx))
@@ -2333,6 +2419,67 @@ impl Render for Workbench {
                                         s.sidebar_resizing = true;
                                         s.sidebar_resize_anchor =
                                             Some((f32::from(ev.position.x), s.sidebar_width));
+                                    }
+                                    c.notify();
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .w(px(if divider_active { 2. } else { 0. }))
+                                    .h_full()
+                                    .bg(divider_color),
+                            ),
+                    )
+                },
+            )
+            .when(
+                self.ai_drawer_open
+                    && self.prefs.ai.enabled
+                    && !self.focus_mode
+                    && !has_panel
+                    && ai_drawer_w > 0.5,
+                |d| {
+                    let divider_active = self.ai_drawer_resizing || self.ai_drawer_resize_hover;
+                    let divider_color: Hsla = if self.ai_drawer_resizing {
+                        rgb(p.accent).into()
+                    } else if self.ai_drawer_resize_hover {
+                        Hsla {
+                            a: if p.dark { 0.58 } else { 0.52 },
+                            ..rgb(p.muted).into()
+                        }
+                    } else {
+                        transparent_black()
+                    };
+                    d.child(
+                        div()
+                            .id("ai-drawer-resize-handle")
+                            .absolute()
+                            .top(px(38.))
+                            .bottom(px(26.))
+                            .right(px(ai_drawer_w - 3.5))
+                            .w(px(7.))
+                            .cursor_col_resize()
+                            .flex()
+                            .justify_center()
+                            .on_hover(cx.listener(|s, hovered: &bool, _, c| {
+                                if s.ai_drawer_resize_hover != *hovered {
+                                    s.ai_drawer_resize_hover = *hovered;
+                                    c.notify();
+                                }
+                            }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|s, ev: &MouseDownEvent, _, c| {
+                                    c.stop_propagation();
+                                    if ev.click_count >= 2 {
+                                        s.ai_drawer_resizing = false;
+                                        s.ai_drawer_resize_anchor = None;
+                                        s.ai_drawer_width =
+                                            super::ai_drawer::AI_DRAWER_WIDTH_DEFAULT;
+                                    } else {
+                                        s.ai_drawer_resizing = true;
+                                        s.ai_drawer_resize_anchor =
+                                            Some((f32::from(ev.position.x), s.ai_drawer_width));
                                     }
                                     c.notify();
                                 }),

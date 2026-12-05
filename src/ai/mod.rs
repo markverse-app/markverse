@@ -7,12 +7,14 @@
 //!   (never stored in plain `appearance.conf`).
 //! - Bounded, transparent context assembly in [`context`].
 
+pub mod chat;
 pub mod context;
 pub mod inline;
 pub mod provider;
 pub mod registry;
 pub mod sse;
 
+pub use chat::{ChatAttachment, ChatConversation, ChatTurn, extract_insertable_markdown};
 pub use context::{ContextBudget, ContextItem, ContextKind, assemble_context_block};
 pub use inline::{GhostInkSession, InlineAiAction, InlineAiPhase, InlineAiSession};
 pub use provider::{AiProvider, HttpAiProvider};

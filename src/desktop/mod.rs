@@ -1,4 +1,5 @@
 mod ai_actions;
+mod ai_drawer;
 pub mod assets;
 mod controls;
 mod highlight;
@@ -34,6 +35,7 @@ actions!(
         Search,
         Appearance,
         ToggleSidebar,
+        ToggleAiDrawer,
         Dismiss,
         Quit,
         EditLink,
@@ -138,6 +140,10 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("f9", ToggleTypewriter, Some("MarkVerse")),
         KeyBinding::new("cmd-shift-m", ToggleSource, Some("MarkVerse")),
         KeyBinding::new("ctrl-shift-m", ToggleSource, Some("MarkVerse")),
+        KeyBinding::new("cmd-j", ToggleAiDrawer, Some("MarkVerse")),
+        KeyBinding::new("ctrl-j", ToggleAiDrawer, Some("MarkVerse")),
+        KeyBinding::new("cmd-l", ToggleAiDrawer, Some("MarkVerse")),
+        KeyBinding::new("ctrl-l", ToggleAiDrawer, Some("MarkVerse")),
         KeyBinding::new("cmd-q", Quit, Some("MarkVerse")),
         KeyBinding::new("escape", Dismiss, Some("MarkVerseModal")),
         KeyBinding::new("ctrl-tab", NextDocument, Some("MarkVerse")),
@@ -344,6 +350,7 @@ pub fn run() {
             ]),
             Menu::new("视图").items([
                 MenuItem::action("切换文件栏", ToggleSidebar),
+                MenuItem::action("AI 伴写对话", ToggleAiDrawer),
                 MenuItem::action("切换 Markdown 源码", ToggleSource),
                 MenuItem::separator(),
                 MenuItem::action("段落聚焦模式", ToggleParagraphFocus),

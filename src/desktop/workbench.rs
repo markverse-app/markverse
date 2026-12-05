@@ -193,6 +193,18 @@ pub struct Workbench {
     pub(super) ai_base_url: Entity<InputState>,
     pub(super) ai_api_key: Entity<InputState>,
     pub(super) ai_system_prompt: Entity<TextareaState>,
+    pub(super) ai_drawer_open: bool,
+    pub(super) ai_drawer_width: f32,
+    pub(super) ai_drawer_resizing: bool,
+    pub(super) ai_drawer_resize_hover: bool,
+    pub(super) ai_drawer_resize_anchor: Option<(f32, f32)>,
+    pub(super) ai_context_picker_open: bool,
+    pub(super) ai_chat: crate::ai::ChatConversation,
+    pub(super) ai_chat_input: Entity<TextareaState>,
+    pub(super) ai_chat_scroll: ScrollHandle,
+    pub(super) ai_chat_busy: bool,
+    pub(super) ai_chat_abort: Option<crate::ai::AbortHandle>,
+    pub(super) ai_chat_active_turn: Option<u64>,
     _subscriptions: Vec<Subscription>,
     preferences_store: Option<preferences::Store>,
     preferences_generation: u64,
@@ -336,6 +348,10 @@ impl Workbench {
         let ai_system_prompt = cx.new(|c| {
             TextareaState::new(window, c)
                 .placeholder("例如：\n- 保持克制、准确的中文技术写作风格\n- 优先使用简洁短句与清晰列表（支持多行）")
+        });
+        let ai_chat_input = cx.new(|c| {
+            TextareaState::new(window, c)
+                .placeholder("向 AI 提问、讨论或起草内容…（点下方 @ 添加文档，Ctrl+Enter 发送）")
         });
         let secrets = crate::secrets::default_store(preview);
         let image_cache = crate::media::RemoteImageCache::new(preview);
@@ -509,6 +525,15 @@ impl Workbench {
                     }
                 }
             }),
+            cx.subscribe(&ai_chat_input, |s, state, event: &InputEvent, c| {
+                if matches!(event, InputEvent::Change) {
+                    let val = state.read(c).value();
+                    if val.ends_with('@') && !s.ai_context_picker_open {
+                        s.ai_context_picker_open = true;
+                        c.notify();
+                    }
+                }
+            }),
         ];
         let mut s = Self {
             tabs: vec![],
@@ -617,6 +642,18 @@ impl Workbench {
             ai_base_url,
             ai_api_key,
             ai_system_prompt,
+            ai_drawer_open: false,
+            ai_drawer_width: super::ai_drawer::AI_DRAWER_WIDTH_DEFAULT,
+            ai_drawer_resizing: false,
+            ai_drawer_resize_hover: false,
+            ai_drawer_resize_anchor: None,
+            ai_context_picker_open: false,
+            ai_chat: crate::ai::ChatConversation::new(),
+            ai_chat_input,
+            ai_chat_scroll: ScrollHandle::new(),
+            ai_chat_busy: false,
+            ai_chat_abort: None,
+            ai_chat_active_turn: None,
             _subscriptions: subscriptions,
             preferences_store: None,
             preferences_generation: 0,
@@ -2300,6 +2337,16 @@ impl Workbench {
                 CommandAction::ToggleSidebar,
             ),
             (
+                "sparkles",
+                if self.ai_drawer_open {
+                    "收起 AI 伴写对话"
+                } else {
+                    "打开 AI 伴写对话"
+                },
+                if mac { "⌘J" } else { "Ctrl+J" },
+                CommandAction::ToggleAiDrawer,
+            ),
+            (
                 "format",
                 if self.show_toolbar {
                     "隐藏格式工具栏"
@@ -2431,6 +2478,7 @@ impl Workbench {
                 self.focus_writer(w, c);
                 c.notify();
             }
+            CommandAction::ToggleAiDrawer => self.toggle_ai_drawer(w, c),
             CommandAction::ToggleToolbar => {
                 self.show_toolbar = !self.show_toolbar;
                 self.focus_writer(w, c);
@@ -2476,6 +2524,7 @@ pub(super) enum CommandAction {
     InsertBlock(usize),
     ExportHtml,
     ToggleSidebar,
+    ToggleAiDrawer,
     ToggleToolbar,
     ToggleSource,
     OpenAppearance,

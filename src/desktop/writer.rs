@@ -449,7 +449,7 @@ pub const BLOCKS: [BlockEntry; 13] = [
         suffix: ")",
     },
     BlockEntry {
-        group: "AI",
+        group: "插入",
         icon: "sparkles",
         title: "AI 写作",
         description: "根据上下文起草段落、整理结构或生成表格",
@@ -460,9 +460,9 @@ pub const BLOCKS: [BlockEntry; 13] = [
     },
 ];
 
-/// Display order for the grouped `/` Slash Menu (AI -> Style -> Lists -> Insert),
-/// preserving `BLOCKS` indices.
-const SLASH_ORDER: [usize; 13] = [12, 0, 1, 2, 3, 6, 4, 5, 8, 11, 7, 10, 9];
+/// Display order for the grouped `/` Slash Menu (Style -> Lists -> Insert),
+/// preserving `BLOCKS` indices and top Style muscle-memory positions.
+const SLASH_ORDER: [usize; 13] = [0, 1, 2, 3, 6, 4, 5, 8, 12, 11, 7, 10, 9];
 
 /// Table operations, offered by the format menu while the caret is in a
 /// table. Indices passed to `block` start at `BLOCKS.len()`.
