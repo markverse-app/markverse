@@ -1190,12 +1190,17 @@ impl Workbench {
             closed += 1;
         }
         self.panel = None;
-        self.notice = Some(match (closed, skipped_dirty) {
-            (0, 0) => "没有可关闭的标签".into(),
-            (0, d) => format!("已保留 {d} 个有未保存修改的文档"),
-            (n, 0) => format!("已批量关闭 {n} 个标签"),
-            (n, d) => format!("已关闭 {n} 个标签（保留 {d} 个未保存文档）"),
-        });
+        // Visually obvious batch closes need no noisy toast; only notify when
+        // unsaved dirty tabs were intentionally kept safe.
+        if skipped_dirty > 0 {
+            self.notice = Some(if closed == 0 {
+                format!("已保留 {skipped_dirty} 个有未保存修改的文档")
+            } else {
+                format!("已保留 {skipped_dirty} 个未保存文档，其余已关闭")
+            });
+        } else {
+            self.notice = None;
+        }
         c.notify();
     }
     pub(super) fn close_other_tabs(
@@ -2804,12 +2809,42 @@ impl Workbench {
     }
     fn start_external_file_watcher(&self, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
+            let mut last_notice_seen: Option<(String, std::time::Instant)> = None;
             loop {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(2500))
                     .await;
-                // Optional idle autosave for named, clean-conflict dirty tabs.
+                // Auto-dismiss transient toasts (~2.5s for info/success, ~5s for errors)
+                // and run optional idle autosave for named, clean-conflict dirty tabs.
                 let _ = this.update_in(cx, |s, w, c| {
+                    match s.notice.as_deref() {
+                        Some(msg) => {
+                            let is_error = msg.contains("失败")
+                                || msg.contains("无法")
+                                || msg.contains("错误")
+                                || msg.contains("异常");
+                            let ttl = if is_error {
+                                std::time::Duration::from_secs(5)
+                            } else {
+                                std::time::Duration::from_millis(2400)
+                            };
+                            match &last_notice_seen {
+                                Some((prev, since)) if prev == msg && since.elapsed() >= ttl => {
+                                    s.notice = None;
+                                    last_notice_seen = None;
+                                    c.notify();
+                                }
+                                Some((prev, _)) if prev == msg => {}
+                                _ => {
+                                    last_notice_seen =
+                                        Some((msg.to_owned(), std::time::Instant::now()));
+                                }
+                            }
+                        }
+                        None => {
+                            last_notice_seen = None;
+                        }
+                    }
                     if s.prefs.autosave
                         && s.session_last_change.elapsed() >= std::time::Duration::from_millis(1500)
                     {

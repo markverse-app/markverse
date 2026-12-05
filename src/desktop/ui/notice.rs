@@ -190,35 +190,38 @@ impl UiToast {
 
 impl RenderOnce for UiToast {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let fp = self.palette.floating();
-        let accent = self.tone.color(fp);
+        let p = self.palette;
+        let accent = match self.tone {
+            FeedbackTone::Error | FeedbackTone::Warning => self.tone.color(p),
+            FeedbackTone::Info | FeedbackTone::Success => p.accent,
+        };
         let dismiss_id = ElementId::NamedChild(self.id.clone().into(), "dismiss".into());
 
         div()
             .id(self.id)
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
-            .max_w(px(400.))
+            .max_w(px(360.))
             .px(px(12.))
             .py(px(8.))
             .rounded(px(10.))
-            .bg(rgb(fp.paper))
+            .bg(rgb(p.paper))
             .border_1()
             .border_color(Hsla {
-                a: if fp.dark { 0.42 } else { 0.28 },
-                ..rgb(accent).into()
+                a: if p.dark { 0.68 } else { 0.78 },
+                ..rgb(p.edge).into()
             })
             .shadow_md()
             .flex()
             .items_center()
-            .gap(px(9.))
+            .gap(px(8.))
             .child(
                 div()
                     .size(px(20.))
                     .rounded_full()
                     .flex_shrink_0()
                     .bg(Hsla {
-                        a: if fp.dark { 0.22 } else { 0.13 },
+                        a: if p.dark { 0.22 } else { 0.13 },
                         ..rgb(accent).into()
                     })
                     .flex()
@@ -233,7 +236,7 @@ impl RenderOnce for UiToast {
                     .min_w_0()
                     .text_size(px(12.5))
                     .line_height(px(17.5))
-                    .text_color(rgb(fp.ink))
+                    .text_color(rgb(p.ink))
                     .child(self.message),
             )
             .when_some(self.on_dismiss, |d, cb| {
@@ -246,9 +249,9 @@ impl RenderOnce for UiToast {
                         .custom(
                             ButtonCustomVariant::new(cx)
                                 .color(transparent_black())
-                                .foreground(rgb(fp.muted).into())
-                                .hover(rgb(fp.hover).into())
-                                .active(rgb(fp.pressed).into()),
+                                .foreground(rgb(p.muted).into())
+                                .hover(rgb(p.hover).into())
+                                .active(rgb(p.pressed).into()),
                         )
                         .bg(transparent_black())
                         .child(icon("close").with_size(px(11.5)))
