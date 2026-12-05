@@ -9,14 +9,19 @@ pub mod local;
 pub mod s3;
 
 use crate::{
-    preferences::{ImageStorageMode, MediaPreferences},
+    preferences::{ImageNamingRule, ImageStorageMode, MediaPreferences},
     secrets::{S3_SECRET_ACCESS_KEY, SecretStore},
 };
 use chrono::Utc;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::hash_map::RandomState,
+    hash::{BuildHasher, Hasher},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 pub use cache::{RemoteImageCache, RemoteImageState};
@@ -172,12 +177,211 @@ pub trait MediaStore: Send + Sync {
 
 /// Generates a deterministic, deduplicated filename `{YYYYMMDD}-{sha256_prefix8}.{ext}`.
 pub fn content_hash_filename(bytes: &[u8], format: MediaFormat) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    let digest = hasher.finalize();
-    let hash8 = &hex::encode(digest)[..8];
+    let hash8 = payload_sha256_prefix(bytes, 8);
     let date = Utc::now().format("%Y%m%d");
     format!("{date}-{hash8}.{}", format.extension())
+}
+
+/// First `hex_chars` lowercase hex characters of SHA-256(`bytes`).
+pub fn payload_sha256_prefix(bytes: &[u8], hex_chars: usize) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    let digest = hex::encode(hasher.finalize());
+    digest[..hex_chars.min(digest.len())].to_owned()
+}
+
+/// Generate a pure-Rust RFC 4122 UUID v4 string without extra external dependencies.
+pub fn generate_uuid_v4(salt: &[u8]) -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let mut r1 = RandomState::new().build_hasher();
+    r1.write_u64(seq);
+    let mut r2 = RandomState::new().build_hasher();
+    r2.write_u128(nanos);
+
+    let mut hasher = Sha256::new();
+    hasher.update(nanos.to_le_bytes());
+    hasher.update(seq.to_le_bytes());
+    hasher.update(std::process::id().to_le_bytes());
+    hasher.update(r1.finish().to_le_bytes());
+    hasher.update(r2.finish().to_le_bytes());
+    hasher.update(salt);
+    let digest = hasher.finalize();
+
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40; // version 4
+    bytes[8] = (bytes[8] & 0x3f) | 0x80; // RFC 4122 variant
+
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        bytes[0],
+        bytes[1],
+        bytes[2],
+        bytes[3],
+        bytes[4],
+        bytes[5],
+        bytes[6],
+        bytes[7],
+        bytes[8],
+        bytes[9],
+        bytes[10],
+        bytes[11],
+        bytes[12],
+        bytes[13],
+        bytes[14],
+        bytes[15]
+    )
+}
+
+/// Sanitize a filename stem (preserving CJK and alphanumeric characters while stripping
+/// path separators and OS-forbidden punctuation).
+pub fn sanitize_filename_stem(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut last_dash = false;
+    for ch in raw.trim().chars() {
+        if matches!(
+            ch,
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0'
+        ) || ch.is_control()
+            || ch.is_whitespace()
+        {
+            if !last_dash && !out.is_empty() {
+                out.push('-');
+                last_dash = true;
+            }
+        } else {
+            out.push(ch);
+            last_dash = false;
+        }
+        if out.chars().count() >= 64 {
+            break;
+        }
+    }
+    let trimmed = out.trim_matches(['-', '.', ' ']).to_owned();
+    if trimmed.is_empty() {
+        "image".into()
+    } else {
+        trimmed
+    }
+}
+
+/// Generate a saved image filename according to the user's [`ImageNamingRule`].
+pub fn generate_filename(
+    payload: &ImagePayload,
+    rule: ImageNamingRule,
+    doc_stem: Option<&str>,
+) -> String {
+    let ext = payload.format.extension();
+    let now = Utc::now();
+    match rule {
+        ImageNamingRule::DateHash => content_hash_filename(&payload.bytes, payload.format),
+        ImageNamingRule::Uuid => format!("{}.{ext}", generate_uuid_v4(&payload.bytes)),
+        ImageNamingRule::OriginalName => {
+            let raw_stem = payload
+                .original_name
+                .as_deref()
+                .and_then(|n| Path::new(n).file_stem())
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    let alt = payload.alt.trim();
+                    (!alt.is_empty() && alt != "图片" && alt != "image").then_some(alt)
+                });
+            if let Some(stem) = raw_stem {
+                format!("{}.{ext}", sanitize_filename_stem(stem))
+            } else {
+                // Clipboard screenshot without an original filename falls back to clean timestamp
+                let ts = now.format("%Y%m%d-%H%M%S");
+                let h4 = payload_sha256_prefix(&payload.bytes, 4);
+                format!("image-{ts}-{h4}.{ext}")
+            }
+        }
+        ImageNamingRule::Timestamp => {
+            let ts = now.format("%Y%m%d-%H%M%S");
+            let h4 = payload_sha256_prefix(&payload.bytes, 4);
+            format!("{ts}-{h4}.{ext}")
+        }
+        ImageNamingRule::DocPrefix => {
+            let prefix = doc_stem
+                .filter(|s| !s.trim().is_empty())
+                .map(sanitize_filename_stem)
+                .unwrap_or_else(|| "note".into());
+            let h8 = payload_sha256_prefix(&payload.bytes, 8);
+            format!("{prefix}-{h8}.{ext}")
+        }
+    }
+}
+
+/// Expands date & document placeholders (`{YYYY}`, `{MM}`, `{DD}`, `{doc}`, `{filename}`)
+/// inside a local directory template.
+pub fn expand_local_template(template: &str, doc_stem: &str) -> String {
+    let now = Utc::now();
+    let safe_doc = sanitize_filename_stem(doc_stem);
+    template
+        .replace("{YYYY}", &now.format("%Y").to_string())
+        .replace("{MM}", &now.format("%m").to_string())
+        .replace("{DD}", &now.format("%d").to_string())
+        .replace("{doc}", &safe_doc)
+        .replace("{filename}", &safe_doc)
+}
+
+/// Live Markdown snippet preview for the Settings panel using the exact same rules
+/// as [`LocalMediaStore`].
+pub fn preview_local_markdown_path(
+    prefs: &MediaPreferences,
+    sample_doc_stem: &str,
+    sample_image_name: &str,
+) -> String {
+    let now = Utc::now();
+    let yyyy = now.format("%Y").to_string();
+    let mm = now.format("%m").to_string();
+    let ymd = now.format("%Y%m%d").to_string();
+    let hms = now.format("%H%M%S").to_string();
+
+    let dir_prefix = match prefs.local_layout {
+        crate::preferences::LocalImageLayout::AdjacentAssets => "./assets".to_owned(),
+        crate::preferences::LocalImageLayout::DocumentAssets => {
+            format!("./{}.assets", sanitize_filename_stem(sample_doc_stem))
+        }
+        crate::preferences::LocalImageLayout::DateSubdir => {
+            format!("./assets/{yyyy}/{mm}")
+        }
+        crate::preferences::LocalImageLayout::CustomDir => {
+            let raw = prefs.local_custom_dir.trim();
+            if raw.is_empty() {
+                "./assets".to_owned()
+            } else {
+                let expanded = expand_local_template(raw, sample_doc_stem);
+                let norm = expanded.replace('\\', "/");
+                if Path::new(&expanded).is_absolute() {
+                    norm.trim_end_matches('/').to_owned()
+                } else {
+                    let cleaned = norm.trim_start_matches("./").trim_end_matches('/');
+                    format!("./{cleaned}")
+                }
+            }
+        }
+    };
+
+    let stem = Path::new(sample_image_name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("架构图");
+    let filename = match prefs.naming {
+        ImageNamingRule::DateHash => format!("{ymd}-a1b2c3d4.png"),
+        ImageNamingRule::Uuid => "550e8400-e29b-41d4-a716-446655440000.png".to_owned(),
+        ImageNamingRule::OriginalName => format!("{}.png", sanitize_filename_stem(stem)),
+        ImageNamingRule::Timestamp => format!("{ymd}-{hms}-a1b2.png"),
+        ImageNamingRule::DocPrefix => {
+            format!("{}-a1b2c3d4.png", sanitize_filename_stem(sample_doc_stem))
+        }
+    };
+
+    format!("![{stem}]({dir_prefix}/{filename})")
 }
 
 /// Expands date placeholders (`{YYYY}`, `{MM}`, `{DD}`) inside an object key prefix.
@@ -207,6 +411,7 @@ impl MediaManager {
             ImageStorageMode::Local => Ok(Box::new(LocalMediaStore::new(
                 prefs.local_layout,
                 prefs.local_custom_dir.clone(),
+                prefs.naming,
             ))),
             ImageStorageMode::S3 => {
                 let secret_key = secrets
@@ -214,7 +419,11 @@ impl MediaManager {
                     .unwrap_or_default()
                     .trim()
                     .to_owned();
-                Ok(Box::new(S3MediaStore::new(prefs.s3.clone(), secret_key)))
+                Ok(Box::new(S3MediaStore::new(
+                    prefs.s3.clone(),
+                    secret_key,
+                    prefs.naming,
+                )))
             }
         }
     }
@@ -237,8 +446,11 @@ impl MediaManager {
         match primary.put(payload, ctx) {
             Ok(stored) => Ok(stored),
             Err(err) if prefs.storage == ImageStorageMode::S3 && prefs.s3.fallback_to_local => {
-                let local =
-                    LocalMediaStore::new(prefs.local_layout, prefs.local_custom_dir.clone());
+                let local = LocalMediaStore::new(
+                    prefs.local_layout,
+                    prefs.local_custom_dir.clone(),
+                    prefs.naming,
+                );
                 let mut fallback = local.put(payload, ctx)?;
                 fallback.fell_back_to_local = true;
                 fallback.warning = Some(format!("S3 上传失败，已自动回退存到本地：{err}"));
@@ -258,7 +470,7 @@ impl MediaManager {
             .unwrap_or_default()
             .trim()
             .to_owned();
-        let store = S3MediaStore::new(prefs.s3.clone(), secret_key);
+        let store = S3MediaStore::new(prefs.s3.clone(), secret_key, prefs.naming);
         store.probe()
     }
 }

@@ -10,9 +10,10 @@ use super::ui::{
 };
 use super::views::button;
 use super::workbench::{FontPickerTarget, Workbench};
-use crate::media::{S3_PRESETS, s3_preset};
+use crate::media::{S3_PRESETS, preview_local_markdown_path, s3_preset};
 use crate::preferences::{
-    AppearanceMode, ImageStorageMode, LineEndingPref, LocalImageLayout, ProseFont, UiLanguage,
+    AppearanceMode, ImageNamingRule, ImageStorageMode, LineEndingPref, LocalImageLayout, ProseFont,
+    UiLanguage,
 };
 use gpui_kit::{
     component::{
@@ -1229,75 +1230,217 @@ impl Workbench {
                         ),
                     ));
 
+                let make_naming_pills = |cx: &mut Context<Self>| {
+                    let naming_options: [(ImageNamingRule, &str, &str); 5] = [
+                        (ImageNamingRule::DateHash, "日期 + 哈希", "Date + Hash"),
+                        (ImageNamingRule::Uuid, "随机 UUID", "Random UUID"),
+                        (
+                            ImageNamingRule::OriginalName,
+                            "保留原文件名",
+                            "Original Name",
+                        ),
+                        (ImageNamingRule::Timestamp, "精确时间戳", "Timestamp"),
+                        (ImageNamingRule::DocPrefix, "文档名 + 哈希", "Doc + Hash"),
+                    ];
+                    let mut row = div().flex().flex_wrap().gap(px(6.)).pb(px(4.));
+                    for (idx, (rule, zh, en_lbl)) in naming_options.into_iter().enumerate() {
+                        let selected = media.naming == rule;
+                        let bg: Hsla = if selected {
+                            rgb(fp.nav_selected_bg(true)).into()
+                        } else {
+                            rgb(base.rail).into()
+                        };
+                        let hover_bg: Hsla = if selected {
+                            rgb(fp.nav_selected_hover_bg(true)).into()
+                        } else {
+                            rgb(fp.hover).into()
+                        };
+                        row = row.child(
+                            Button::new(("media-naming", idx))
+                                .h(px(28.))
+                                .px(px(10.))
+                                .rounded(px(7.))
+                                .border_1()
+                                .border_color(if selected {
+                                    rgb(fp.accent)
+                                } else {
+                                    rgb(fp.edge)
+                                })
+                                .custom(
+                                    ButtonCustomVariant::new(cx)
+                                        .color(bg)
+                                        .foreground(
+                                            rgb(if selected { fp.ink } else { fp.muted }).into(),
+                                        )
+                                        .hover(hover_bg)
+                                        .active(rgb(fp.pressed).into()),
+                                )
+                                .bg(bg)
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::NORMAL)
+                                .label(if en { en_lbl } else { zh })
+                                .on_click(cx.listener(move |s, _, _, c| {
+                                    s.set_image_naming_rule(rule, c);
+                                })),
+                        );
+                    }
+                    row
+                };
+
                 if media.storage == ImageStorageMode::Local {
+                    let layout_options: [(LocalImageLayout, &str, &str); 4] = [
+                        (LocalImageLayout::AdjacentAssets, "./assets/", "./assets/"),
+                        (
+                            LocalImageLayout::DocumentAssets,
+                            "./文档名.assets/",
+                            "./{doc}.assets/",
+                        ),
+                        (
+                            LocalImageLayout::DateSubdir,
+                            "./assets/年/月/",
+                            "./assets/YYYY/MM/",
+                        ),
+                        (LocalImageLayout::CustomDir, "自定义目录", "Custom Folder"),
+                    ];
+                    let mut layout_row = div().flex().flex_wrap().gap(px(6.)).pb(px(6.));
+                    for (idx, (layout, zh, en_lbl)) in layout_options.into_iter().enumerate() {
+                        let selected = media.local_layout == layout;
+                        let bg: Hsla = if selected {
+                            rgb(fp.nav_selected_bg(true)).into()
+                        } else {
+                            rgb(base.rail).into()
+                        };
+                        let hover_bg: Hsla = if selected {
+                            rgb(fp.nav_selected_hover_bg(true)).into()
+                        } else {
+                            rgb(fp.hover).into()
+                        };
+                        layout_row = layout_row.child(
+                            Button::new(("media-local-layout", idx))
+                                .h(px(28.))
+                                .px(px(10.))
+                                .rounded(px(7.))
+                                .border_1()
+                                .border_color(if selected {
+                                    rgb(fp.accent)
+                                } else {
+                                    rgb(fp.edge)
+                                })
+                                .custom(
+                                    ButtonCustomVariant::new(cx)
+                                        .color(bg)
+                                        .foreground(
+                                            rgb(if selected { fp.ink } else { fp.muted }).into(),
+                                        )
+                                        .hover(hover_bg)
+                                        .active(rgb(fp.pressed).into()),
+                                )
+                                .bg(bg)
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::NORMAL)
+                                .label(if en { en_lbl } else { zh })
+                                .on_click(cx.listener(move |s, _, _, c| {
+                                    s.set_local_image_layout(layout, c);
+                                })),
+                        );
+                    }
+
+                    let preview_snippet = preview_local_markdown_path(
+                        media,
+                        if en { "note" } else { "笔记" },
+                        if en { "diagram.png" } else { "架构图.png" },
+                    );
+                    let mono_font = resolve_code_font(&self.prefs.code_font_family, cx);
+
                     body = body
                         .child(section_heading(
                             if en {
-                                "Local Asset Rules"
-                            } else {
-                                "本地图片目录规则"
-                            },
-                            fp,
-                        ))
-                        .child(setting_row(
-                            if en {
-                                "Folder layout"
+                                "Local Folder Rule"
                             } else {
                                 "保存目录规则"
                             },
-                            if en {
-                                "Images are named with SHA-256 content hashes to avoid duplicates"
-                            } else {
-                                "自动按内容哈希命名去重，生成干净标准的相对路径 Markdown"
-                            },
                             fp,
-                            UiSegmented::render(
-                                "media-local-layout",
-                                if en {
-                                    &[
-                                        ("./assets/", LocalImageLayout::AdjacentAssets),
-                                        ("./{doc}.assets/", LocalImageLayout::DocumentAssets),
-                                        ("Custom", LocalImageLayout::CustomDir),
-                                    ]
-                                } else {
-                                    &[
-                                        ("./assets/", LocalImageLayout::AdjacentAssets),
-                                        ("./文档名.assets/", LocalImageLayout::DocumentAssets),
-                                        ("自定义目录", LocalImageLayout::CustomDir),
-                                    ]
-                                },
-                                media.local_layout,
-                                fp,
-                                |s, layout, _, c| s.set_local_image_layout(layout, c),
-                                window,
-                                cx,
-                            ),
                         ))
+                        .child(layout_row)
                         .when(media.local_layout == LocalImageLayout::CustomDir, |d| {
                             d.child(
-                                div().pt(px(10.)).child(field_block(
-                                    if en {
-                                        "Custom asset directory"
-                                    } else {
-                                        "自定义图片目录"
-                                    },
-                                    Some(if en {
-                                        "Relative paths resolve against the current document; absolute paths store all images in one folder"
-                                    } else {
-                                        "支持相对路径（基于当前文档目录）或绝对路径（统一存放全部图片）"
-                                    }),
-                                    UiTextField::new("media-custom-dir-field", &self.media_custom_dir, fp)
-                                        .icon("folder")
-                                        .height(34.)
-                                        .clearable()
-                                        .recessed()
-                                        .aria_label("自定义图片目录"),
-                                )),
+                                div()
+                                    .pt(px(6.))
+                                    .pb(px(4.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(5.))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .text_color(rgb(fp.ink))
+                                            .child(if en {
+                                                "Custom asset directory"
+                                            } else {
+                                                "自定义图片保存目录"
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(8.))
+                                            .child(
+                                                div().flex_1().min_w_0().child(
+                                                    UiTextField::new(
+                                                        "media-custom-dir-field",
+                                                        &self.media_custom_dir,
+                                                        fp,
+                                                    )
+                                                    .icon("folder")
+                                                    .height(34.)
+                                                    .clearable()
+                                                    .recessed()
+                                                    .aria_label("自定义图片目录"),
+                                                ),
+                                            )
+                                            .child(
+                                                UiButton::new(
+                                                    "media-pick-dir-btn",
+                                                    if en { "Choose…" } else { "选择目录…" },
+                                                    fp,
+                                                )
+                                                .tone(ButtonTone::Secondary)
+                                                .scale(ButtonScale::Lg)
+                                                .icon("folder")
+                                                .on_click(cx.listener(|s, _, w, c| {
+                                                    s.pick_local_media_dir(w, c);
+                                                })),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(Hsla {
+                                                a: 0.78,
+                                                ..rgb(fp.muted).into()
+                                            })
+                                            .child(if en {
+                                                "Click Choose to pick any local folder, or type a relative template supporting {doc}, {YYYY}, {MM}, {DD}"
+                                            } else {
+                                                "点击「选择目录…」可弹窗选取本地文件夹；也可手填相对路径模板，支持 {doc}、{YYYY}、{MM}、{DD} 变量"
+                                            }),
+                                    ),
                             )
                         })
+                        .child(section_heading(
+                            if en {
+                                "Filename Rule"
+                            } else {
+                                "图片文件命名规则"
+                            },
+                            fp,
+                        ))
+                        .child(make_naming_pills(cx))
                         .child(
                             div()
-                                .mt(px(12.))
+                                .mt(px(10.))
                                 .px(px(13.))
                                 .py(px(10.))
                                 .rounded(px(9.))
@@ -1307,9 +1450,49 @@ impl Workbench {
                                     a: 0.55,
                                     ..rgb(fp.edge).into()
                                 })
+                                .flex()
+                                .flex_col()
+                                .gap(px(5.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .text_size(px(11.))
+                                        .text_color(Hsla {
+                                            a: 0.78,
+                                            ..rgb(fp.muted).into()
+                                        })
+                                        .child(if en {
+                                            "Live Markdown path preview"
+                                        } else {
+                                            "实时写入路径预览"
+                                        })
+                                        .child(if en {
+                                            "Same-name conflicts auto-append short hash"
+                                        } else {
+                                            "同名不同图自动追加短哈希防覆盖"
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .text_ellipsis()
+                                        .font_family(mono_font)
+                                        .text_size(px(12.))
+                                        .text_color(rgb(fp.ink))
+                                        .child(preview_snippet),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .pt(px(8.))
                                 .text_size(px(11.5))
                                 .line_height(px(18.))
-                                .text_color(rgb(fp.muted))
+                                .text_color(Hsla {
+                                    a: 0.80,
+                                    ..rgb(fp.muted).into()
+                                })
                                 .child(if en {
                                     "Tip: Paste screenshots (Ctrl+V / ⌘V), drag image files onto the editor, or type /image in a blank paragraph to insert immediately."
                                 } else {
@@ -1487,6 +1670,15 @@ impl Workbench {
                                         )),
                                 ),
                         )
+                        .child(section_heading(
+                            if en {
+                                "Filename Rule"
+                            } else {
+                                "上传文件命名规则"
+                            },
+                            fp,
+                        ))
+                        .child(make_naming_pills(cx))
                         .child(div().h(px(4.)))
                         .child(setting_row(
                             if en {

@@ -127,7 +127,9 @@ pub enum LocalImageLayout {
     AdjacentAssets,
     /// `./{doc_stem}.assets/` relative to the active Markdown document.
     DocumentAssets,
-    /// User-configured absolute or workspace directory.
+    /// `./assets/{YYYY}/{MM}/` grouped by year and month.
+    DateSubdir,
+    /// User-configured absolute or relative directory (supports `{doc}` / `{YYYY}` / `{MM}` / `{DD}`).
     CustomDir,
 }
 
@@ -136,6 +138,7 @@ impl LocalImageLayout {
         match self {
             Self::AdjacentAssets => "adjacent",
             Self::DocumentAssets => "document",
+            Self::DateSubdir => "date",
             Self::CustomDir => "custom",
         }
     }
@@ -143,7 +146,45 @@ impl LocalImageLayout {
         match s {
             "adjacent" => Some(Self::AdjacentAssets),
             "document" => Some(Self::DocumentAssets),
+            "date" | "date-subdir" => Some(Self::DateSubdir),
             "custom" => Some(Self::CustomDir),
+            _ => None,
+        }
+    }
+}
+
+/// Naming strategy for saved image filenames (extensible for both local and S3 backends).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageNamingRule {
+    /// `{YYYYMMDD}-{sha256_8}.{ext}` (default, content-deduplicated).
+    DateHash,
+    /// RFC 4122 random UUID v4 `{uuid}.{ext}`.
+    Uuid,
+    /// Keep original filename (sanitized, collision-safe suffix if contents differ).
+    OriginalName,
+    /// `{YYYYMMDD}-{HHMMSS}-{sha256_4}.{ext}` precise timestamp.
+    Timestamp,
+    /// `{doc_stem}-{sha256_8}.{ext}` prefixed by the active document name.
+    DocPrefix,
+}
+
+impl ImageNamingRule {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DateHash => "date-hash",
+            Self::Uuid => "uuid",
+            Self::OriginalName => "original",
+            Self::Timestamp => "timestamp",
+            Self::DocPrefix => "doc-prefix",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "date-hash" => Some(Self::DateHash),
+            "uuid" => Some(Self::Uuid),
+            "original" => Some(Self::OriginalName),
+            "timestamp" => Some(Self::Timestamp),
+            "doc-prefix" => Some(Self::DocPrefix),
             _ => None,
         }
     }
@@ -216,6 +257,7 @@ pub struct MediaPreferences {
     pub storage: ImageStorageMode,
     pub local_layout: LocalImageLayout,
     pub local_custom_dir: String,
+    pub naming: ImageNamingRule,
     /// Load HTTPS remote images in prose automatically (with local LRU disk cache).
     pub load_remote_images: bool,
     pub s3: S3Config,
@@ -227,6 +269,7 @@ impl Default for MediaPreferences {
             storage: ImageStorageMode::Local,
             local_layout: LocalImageLayout::AdjacentAssets,
             local_custom_dir: String::new(),
+            naming: ImageNamingRule::DateHash,
             load_remote_images: true,
             s3: S3Config::default(),
         }
@@ -498,6 +541,10 @@ impl Preferences {
                     }
                     result.media.local_custom_dir = value.to_owned();
                 }
+                "media_naming" => {
+                    result.media.naming = ImageNamingRule::parse(value)
+                        .ok_or_else(|| io::Error::other("未知图片命名规则"))?;
+                }
                 "media_load_remote" => {
                     result.media.load_remote_images = value.parse().map_err(io::Error::other)?;
                 }
@@ -594,6 +641,7 @@ line_ending={}\n\
 media_storage={}\n\
 media_local_layout={}\n\
 media_local_custom_dir={}\n\
+media_naming={}\n\
 media_load_remote={}\n\
 media_s3_preset={}\n\
 media_s3_endpoint={}\n\
@@ -632,6 +680,7 @@ media_s3_fallback_local={}\n",
             self.media.storage.as_str(),
             self.media.local_layout.as_str(),
             sanitize_setting_str(&self.media.local_custom_dir),
+            self.media.naming.as_str(),
             self.media.load_remote_images,
             self.media.s3.preset.as_str(),
             sanitize_setting_str(&self.media.s3.endpoint),
@@ -848,8 +897,9 @@ mod tests {
             system: false,
             media: MediaPreferences {
                 storage: ImageStorageMode::S3,
-                local_layout: LocalImageLayout::DocumentAssets,
+                local_layout: LocalImageLayout::DateSubdir,
                 local_custom_dir: "/notes/attachments".into(),
+                naming: ImageNamingRule::Uuid,
                 load_remote_images: false,
                 s3: S3Config {
                     preset: S3PresetId::AliyunOss,

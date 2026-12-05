@@ -5,10 +5,10 @@
 //! requires only adding one declarative entry.
 
 use super::{
-    ImagePayload, MediaStore, ProbeResult, StoreContext, StoredImage, content_hash_filename,
-    expand_path_prefix,
+    ImagePayload, MediaStore, ProbeResult, StoreContext, StoredImage, expand_path_prefix,
+    generate_filename,
 };
-use crate::preferences::{S3Config, S3PresetId};
+use crate::preferences::{ImageNamingRule, S3Config, S3PresetId};
 #[cfg(feature = "desktop")]
 use chrono::Utc;
 use hmac::{Hmac, Mac};
@@ -87,13 +87,15 @@ pub fn s3_preset(id: S3PresetId) -> &'static S3Preset {
 pub struct S3MediaStore {
     config: S3Config,
     secret_access_key: String,
+    naming: ImageNamingRule,
 }
 
 impl S3MediaStore {
-    pub fn new(config: S3Config, secret_access_key: String) -> Self {
+    pub fn new(config: S3Config, secret_access_key: String, naming: ImageNamingRule) -> Self {
         Self {
             config,
             secret_access_key,
+            naming,
         }
     }
 
@@ -283,10 +285,15 @@ impl MediaStore for S3MediaStore {
         s3_preset(self.config.preset).label_zh
     }
 
-    fn put(&self, payload: &ImagePayload, _ctx: &StoreContext) -> Result<StoredImage, String> {
+    fn put(&self, payload: &ImagePayload, ctx: &StoreContext) -> Result<StoredImage, String> {
         self.validate()?;
         let prefix = expand_path_prefix(&self.config.path_prefix);
-        let filename = content_hash_filename(&payload.bytes, payload.format);
+        let doc_stem = ctx
+            .doc_path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .and_then(|s| s.to_str());
+        let filename = generate_filename(payload, self.naming, doc_stem);
         let object_key = format!("{prefix}{filename}");
 
         #[cfg(feature = "desktop")]
@@ -439,6 +446,7 @@ mod tests {
                 fallback_to_local: true,
             },
             "sk".into(),
+            ImageNamingRule::DateHash,
         );
         let (url, host, uri) = r2.resolve_request_target("img/a.png").unwrap();
         assert_eq!(
@@ -465,6 +473,7 @@ mod tests {
                 fallback_to_local: true,
             },
             "sk".into(),
+            ImageNamingRule::DateHash,
         );
         let (url, host, uri) = oss.resolve_request_target("dir/pic 1.png").unwrap();
         assert_eq!(

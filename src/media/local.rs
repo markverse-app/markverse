@@ -1,22 +1,39 @@
 use super::{
-    ImagePayload, MediaStore, ProbeResult, StoreContext, StoredImage, content_hash_filename,
+    ImagePayload, MediaStore, ProbeResult, StoreContext, StoredImage, expand_local_template,
+    generate_filename, payload_sha256_prefix, sanitize_filename_stem,
 };
-use crate::preferences::LocalImageLayout;
+use crate::preferences::{ImageNamingRule, LocalImageLayout};
+use chrono::Utc;
 use std::{
     path::{Path, PathBuf},
     time::Instant,
 };
 
 /// Local filesystem image backend supporting adjacent `assets/`, per-document
-/// `{doc}.assets/`, and custom attachment directories with SHA-256 deduplication.
+/// `{doc}.assets/`, year/month `assets/{YYYY}/{MM}/`, and custom template/absolute
+/// directories with configurable naming rules and safe collision handling.
 pub struct LocalMediaStore {
     layout: LocalImageLayout,
     custom_dir: String,
+    naming: ImageNamingRule,
 }
 
 impl LocalMediaStore {
-    pub fn new(layout: LocalImageLayout, custom_dir: String) -> Self {
-        Self { layout, custom_dir }
+    pub fn new(layout: LocalImageLayout, custom_dir: String, naming: ImageNamingRule) -> Self {
+        Self {
+            layout,
+            custom_dir,
+            naming,
+        }
+    }
+
+    fn doc_stem<'a>(&self, ctx: &'a StoreContext) -> &'a str {
+        ctx.doc_path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("document")
     }
 
     fn resolve_target_dir(&self, ctx: &StoreContext) -> Result<(PathBuf, Option<String>), String> {
@@ -31,6 +48,7 @@ impl LocalMediaStore {
             .and_then(|p| p.parent())
             .map(Path::to_path_buf)
             .or_else(|| ctx.workspace_dir.clone());
+        let stem = self.doc_stem(ctx);
 
         match self.layout {
             LocalImageLayout::AdjacentAssets => {
@@ -42,17 +60,23 @@ impl LocalMediaStore {
             }
             LocalImageLayout::DocumentAssets => {
                 if let Some(base) = doc_dir {
-                    let stem = ctx
-                        .doc_path
-                        .as_ref()
-                        .and_then(|p| p.file_stem())
-                        .and_then(|s| s.to_str())
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("document");
-                    let folder_name = format!("{stem}.assets");
+                    let folder_name = format!("{}.assets", sanitize_filename_stem(stem));
                     Ok((base.join(&folder_name), Some(format!("./{folder_name}"))))
                 } else {
                     Ok((draft_assets_dir(), None))
+                }
+            }
+            LocalImageLayout::DateSubdir => {
+                let now = Utc::now();
+                let yyyy = now.format("%Y").to_string();
+                let mm = now.format("%m").to_string();
+                if let Some(base) = doc_dir {
+                    Ok((
+                        base.join("assets").join(&yyyy).join(&mm),
+                        Some(format!("./assets/{yyyy}/{mm}")),
+                    ))
+                } else {
+                    Ok((draft_assets_dir().join(&yyyy).join(&mm), None))
                 }
             }
             LocalImageLayout::CustomDir => {
@@ -64,11 +88,26 @@ impl LocalMediaStore {
                         Ok((draft_assets_dir(), None))
                     }
                 } else {
-                    let p = PathBuf::from(raw);
+                    let expanded = expand_local_template(raw, stem);
+                    let p = PathBuf::from(&expanded);
                     if p.is_absolute() {
-                        Ok((p, None))
+                        // If the absolute custom dir happens to be inside doc_dir, emit a clean relative link
+                        let rel = doc_dir.as_ref().and_then(|base| {
+                            p.strip_prefix(base).ok().map(|r| {
+                                let s = r.to_string_lossy().replace('\\', "/");
+                                if s.is_empty() {
+                                    ".".to_owned()
+                                } else {
+                                    format!("./{s}")
+                                }
+                            })
+                        });
+                        Ok((p, rel))
                     } else if let Some(base) = doc_dir {
-                        let cleaned = raw.trim_start_matches("./").trim_start_matches(".\\");
+                        let cleaned = expanded
+                            .trim_start_matches("./")
+                            .trim_start_matches(".\\")
+                            .trim_end_matches(['/', '\\']);
                         Ok((
                             base.join(cleaned),
                             Some(format!("./{}", cleaned.replace('\\', "/"))),
@@ -114,10 +153,31 @@ impl MediaStore for LocalMediaStore {
         std::fs::create_dir_all(&target_dir)
             .map_err(|e| format!("无法创建本地图片目录（{}）：{e}", target_dir.display()))?;
 
-        let file_name = content_hash_filename(&payload.bytes, payload.format);
-        let full_path = target_dir.join(&file_name);
+        let doc_stem = ctx
+            .doc_path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .and_then(|s| s.to_str());
+        let mut file_name = generate_filename(payload, self.naming, doc_stem);
+        let mut full_path = target_dir.join(&file_name);
 
-        // Deduplicate by content hash: avoid rewriting an identical file
+        // Collision safety: if a file with the same name already exists, reuse it only
+        // when the bytes are identical; otherwise append a short content-hash suffix so
+        // an existing image is never silently overwritten.
+        if full_path.is_file() {
+            let same_bytes =
+                std::fs::read(&full_path).is_ok_and(|existing| existing == payload.bytes);
+            if !same_bytes {
+                let stem = Path::new(&file_name)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("image");
+                let h6 = payload_sha256_prefix(&payload.bytes, 6);
+                file_name = format!("{stem}-{h6}.{}", payload.format.extension());
+                full_path = target_dir.join(&file_name);
+            }
+        }
+
         if !full_path.is_file() {
             std::fs::write(&full_path, &payload.bytes)
                 .map_err(|e| format!("保存本地图片失败：{e}"))?;
@@ -146,6 +206,7 @@ impl MediaStore for LocalMediaStore {
             LocalImageLayout::DocumentAssets => {
                 "本地存储就绪（按文档分目录 ./文档名.assets/）".into()
             }
+            LocalImageLayout::DateSubdir => "本地存储就绪（按年月归档 ./assets/年/月/）".into(),
             LocalImageLayout::CustomDir => {
                 if self.custom_dir.trim().is_empty() {
                     "未填写自定义目录，将默认使用 ./assets/".into()
@@ -168,7 +229,7 @@ mod tests {
     use crate::media::MediaFormat;
 
     #[test]
-    fn local_store_writes_deduplicated_adjacent_and_document_assets() {
+    fn local_store_supports_layouts_naming_rules_and_collision_safety() {
         let dir = std::env::temp_dir().join(format!("mv-media-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -178,7 +239,7 @@ mod tests {
             bytes: b"\x89PNG\r\n\x1a\nfake-png-content".to_vec(),
             format: MediaFormat::Png,
             alt: "架构图".into(),
-            original_name: Some("arch.png".into()),
+            original_name: Some("架构图.png".into()),
         };
         let ctx = StoreContext {
             doc_path: Some(doc),
@@ -186,20 +247,59 @@ mod tests {
             ephemeral: false,
         };
 
-        let store = LocalMediaStore::new(LocalImageLayout::AdjacentAssets, String::new());
+        // 1. AdjacentAssets + DateHash deduplicates identical bytes
+        let store = LocalMediaStore::new(
+            LocalImageLayout::AdjacentAssets,
+            String::new(),
+            ImageNamingRule::DateHash,
+        );
         let first = store.put(&payload, &ctx).unwrap();
         assert!(first.markdown_url.starts_with("./assets/"));
         assert!(first.markdown_url.ends_with(".png"));
         assert!(first.local_preview_path.as_ref().unwrap().is_file());
-
-        // Second insert of identical bytes reuses exact same path
         let second = store.put(&payload, &ctx).unwrap();
         assert_eq!(first.markdown_url, second.markdown_url);
 
-        // DocumentAssets layout
-        let doc_store = LocalMediaStore::new(LocalImageLayout::DocumentAssets, String::new());
+        // 2. DocumentAssets + DocPrefix
+        let doc_store = LocalMediaStore::new(
+            LocalImageLayout::DocumentAssets,
+            String::new(),
+            ImageNamingRule::DocPrefix,
+        );
         let doc_res = doc_store.put(&payload, &ctx).unwrap();
-        assert!(doc_res.markdown_url.starts_with("./笔记.assets/"));
+        assert!(doc_res.markdown_url.starts_with("./笔记.assets/笔记-"));
+
+        // 3. DateSubdir + Uuid
+        let date_store = LocalMediaStore::new(
+            LocalImageLayout::DateSubdir,
+            String::new(),
+            ImageNamingRule::Uuid,
+        );
+        let uuid_res = date_store.put(&payload, &ctx).unwrap();
+        assert!(uuid_res.markdown_url.starts_with("./assets/"));
+        let uuid_stem = Path::new(&uuid_res.markdown_url)
+            .file_stem()
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert_eq!(uuid_stem.len(), 36);
+        assert_eq!(&uuid_stem[14..15], "4");
+
+        // 4. CustomDir with template + OriginalName collision safety
+        let custom_store = LocalMediaStore::new(
+            LocalImageLayout::CustomDir,
+            "./imgs/{doc}/{YYYY}".into(),
+            ImageNamingRule::OriginalName,
+        );
+        let orig_a = custom_store.put(&payload, &ctx).unwrap();
+        assert!(orig_a.markdown_url.contains("./imgs/笔记/"));
+        assert!(orig_a.markdown_url.ends_with("/架构图.png"));
+
+        let mut payload_b = payload.clone();
+        payload_b.bytes = b"\x89PNG\r\n\x1a\ndifferent-png-content".to_vec();
+        let orig_b = custom_store.put(&payload_b, &ctx).unwrap();
+        assert_ne!(orig_a.markdown_url, orig_b.markdown_url);
+        assert!(orig_b.markdown_url.contains("架构图-"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -4,7 +4,7 @@
 use super::workbench::{Panel, Workbench};
 use crate::{
     media::{ImagePayload, MediaManager, StoreContext, s3_preset},
-    preferences::{ImageStorageMode, LocalImageLayout, S3PresetId},
+    preferences::{ImageNamingRule, ImageStorageMode, LocalImageLayout, S3PresetId},
     secrets::{MemorySecretStore, S3_SECRET_ACCESS_KEY, SecretStore},
 };
 use gpui_kit::*;
@@ -117,6 +117,38 @@ impl Workbench {
         self.prefs.media.local_layout = layout;
         c.notify();
         self.persist_preferences(c);
+    }
+
+    pub(super) fn set_image_naming_rule(&mut self, naming: ImageNamingRule, c: &mut Context<Self>) {
+        self.prefs.media.naming = naming;
+        c.notify();
+        self.persist_preferences(c);
+    }
+
+    /// Open native OS folder chooser to select a custom local image storage directory.
+    pub(super) fn pick_local_media_dir(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        let receiver = c.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("选择本地图片保存目录".into()),
+        });
+        c.spawn_in(w, async move |this, c| {
+            if let Ok(Ok(Some(paths))) = receiver.await
+                && let Some(dir) = paths.into_iter().next()
+            {
+                let display = crate::storage::display_path(&dir);
+                let _ = this.update_in(c, |s, w, c| {
+                    s.prefs.media.local_layout = LocalImageLayout::CustomDir;
+                    s.prefs.media.local_custom_dir = display.clone();
+                    s.media_custom_dir
+                        .update(c, |input, c| input.set_value(display, w, c));
+                    s.persist_preferences(c);
+                    c.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     pub(super) fn toggle_load_remote_images(&mut self, c: &mut Context<Self>) {
