@@ -2081,6 +2081,13 @@ impl Render for Writer {
                             c.notify();
                         }
                     }))
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|_, event: &MouseDownEvent, _, c| {
+                            c.emit(Changed::ContextMenu(event.position));
+                        }),
+                    )
                     .child(
                         div()
                             .w_full()
@@ -2107,13 +2114,6 @@ impl Render for Writer {
                                         }
                                     })
                                     .when(self.block_drag.is_none(), |d| d.cursor_text())
-                                    .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
-                                    .on_mouse_down(
-                                        MouseButton::Right,
-                                        cx.listener(|_, event: &MouseDownEvent, _, c| {
-                                            c.emit(Changed::ContextMenu(event.position));
-                                        }),
-                                    )
                                     .child(canvas_body)
                                     .when(
                                         canvas_empty && !self.read_only && self.slash.is_none(),

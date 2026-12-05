@@ -2111,6 +2111,16 @@ impl Render for Workbench {
                                                 .overflow_hidden()
                                                 .flex_shrink_0()
                                                 .bg(rgb(p.paper))
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(|s, _, _, c| {
+                                                        s.writer().update(c, |w, c| {
+                                                            if w.selected_image.take().is_some() {
+                                                                c.notify();
+                                                            }
+                                                        });
+                                                    }),
+                                                )
                                                 .child(
                                                     div()
                                                         .w(px(216.))
