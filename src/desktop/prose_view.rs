@@ -376,16 +376,21 @@ impl Element for TextBlockElement {
         let view = self.writer.read(cx);
         let p = view.palette;
         let prose_font = view.prose_font;
-        let prose_family = super::theme::resolve_prose_font(
+        let effective_prose_font =
             if view.serif && prose_font == crate::preferences::ProseFont::System {
                 crate::preferences::ProseFont::Serif
             } else {
                 prose_font
-            },
+            };
+        let prose_family = super::theme::resolve_prose_font(
+            effective_prose_font,
             &view.prose_font_family,
             &view.code_font_family,
             cx,
         );
+        let prose_fallbacks = super::theme::prose_font_fallbacks(effective_prose_font, cx);
+        let code_fallbacks =
+            super::theme::prose_font_fallbacks(crate::preferences::ProseFont::Mono, cx);
         let mono_font = super::theme::resolve_code_font(&view.code_font_family, cx);
 
         let mut style = Style::default();
@@ -410,6 +415,11 @@ impl Element for TextBlockElement {
             };
             let mut base_font = font(base_family);
             base_font.weight = base_weight;
+            base_font.fallbacks = if is_code {
+                code_fallbacks.clone()
+            } else {
+                prose_fallbacks.clone()
+            };
 
             let mut segments = Vec::new();
             let mut top = px(0.);
@@ -469,7 +479,9 @@ impl Element for TextBlockElement {
                         }
                         let take = remaining.min(avail);
                         let mut r_font = if sp.code {
-                            font(mono_font.clone())
+                            let mut cf = font(mono_font.clone());
+                            cf.fallbacks = code_fallbacks.clone();
+                            cf
                         } else {
                             base_font.clone()
                         };
@@ -484,7 +496,12 @@ impl Element for TextBlockElement {
                         } else if sp.link {
                             rgb(p.accent).into()
                         } else if sp.code {
-                            rgb(p.ink).into()
+                            rgb(p.heading_ink()).into()
+                        } else if sp.bold {
+                            Hsla {
+                                a: text_color.a,
+                                ..rgb(p.heading_ink()).into()
+                            }
                         } else {
                             text_color
                         };
@@ -1871,10 +1888,10 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
                     px(0.)
                 } else {
                     match level {
-                        1 => px(24.),
-                        2 => px(20.),
-                        3 => px(15.),
-                        _ => px(10.),
+                        1 => px(28.),
+                        2 => px(22.),
+                        3 => px(16.),
+                        _ => px(12.),
                     }
                 };
                 let scale = match level {
@@ -1893,10 +1910,10 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
                 let first_h = (prose_size * scale * lh_mult).max(28.);
                 (mt, px(0.), px(first_h))
             }
-            "blockquote" => (px(0.), px(4.), px((prose_size * 1.68).max(28.))),
+            "blockquote" => (px(0.), px(4.), px((prose_size * lh_ratio).max(28.))),
             "codeBlock" | "table" => (px(6.), px(8.), px(32.)),
             "horizontalRule" => (px(0.), px(0.), px(29.)),
-            _ => (px(0.), px(0.), px((prose_size * 1.68 + 2.).max(28.))),
+            _ => (px(0.), px(0.), px((prose_size * lh_ratio + 2.).max(28.))),
         };
 
         let is_active_empty_para = !writer.read_only
@@ -1930,7 +1947,7 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
             node_pos,
             outer_mt,
             px(0.),
-            px(if name == "paragraph" { 3.5 } else { 2.5 }),
+            px(if name == "paragraph" { 6.5 } else { 2.5 }),
             handle_top,
             handle_h,
             block_el,
@@ -2021,7 +2038,7 @@ fn render_block_node(
             let heading_color: Hsla = if level >= 5 {
                 rgb(p.muted).into()
             } else {
-                rgb(p.ink).into()
+                rgb(p.heading_ink()).into()
             };
             let (text, runs_spec) = collect_inline_spans(node);
             let content_start = node_pos + 1;
@@ -2039,10 +2056,10 @@ fn render_block_node(
             div()
                 .w_full()
                 .mb(px(match level {
-                    1 => 8.,
-                    2 => 6.,
-                    3 => 4.,
-                    _ => 2.,
+                    1 => 6.,
+                    2 => 4.,
+                    3 => 2.,
+                    _ => 0.,
                 }))
                 .child(TextBlockElement {
                     writer: cx.entity(),
@@ -2099,15 +2116,15 @@ fn render_block_node(
             let text_color: Hsla = if bctx.task_done {
                 Hsla {
                     a: 0.78,
-                    ..rgb(p.ink).into()
+                    ..rgb(p.prose_ink()).into()
                 }
             } else if bctx.in_quote {
                 Hsla {
-                    a: 0.84,
-                    ..rgb(p.ink).into()
+                    a: 0.86,
+                    ..rgb(p.prose_ink()).into()
                 }
             } else {
-                rgb(p.ink).into()
+                rgb(p.prose_ink()).into()
             };
             let base_weight = if bctx.in_table_header {
                 FontWeight::SEMIBOLD
@@ -4535,7 +4552,7 @@ fn render_preview_node(
                 .text_size(px(prose_size * scale))
                 .font_weight(FontWeight::SEMIBOLD)
                 .line_height(relative(1.32))
-                .text_color(rgb(p.ink))
+                .text_color(rgb(p.heading_ink()))
                 .child(node.text_content())
                 .into_any_element()
         }
@@ -4697,7 +4714,7 @@ fn render_preview_node(
             .w_full()
             .text_size(px(prose_size))
             .line_height(relative(lh_ratio))
-            .text_color(rgb(p.ink))
+            .text_color(rgb(p.prose_ink()))
             .child(node.text_content())
             .into_any_element(),
     }

@@ -1,8 +1,8 @@
 use super::assets::icon;
 use super::theme::{
     Palette, THEME_FAMILIES, curated_code_fonts, curated_prose_fonts, curated_ui_fonts,
-    default_mono_font, default_serif_font, default_ui_font, installed_fonts, resolve_code_font,
-    resolve_prose_font, resolve_ui_font,
+    default_mono_font, default_prose_font, default_serif_font, default_ui_font, installed_fonts,
+    resolve_code_font, resolve_prose_font, resolve_ui_font,
 };
 use super::ui::{
     ButtonScale, ButtonTone, FeedbackTone, SelectEntry, UiButton, UiInlineNotice, UiKbd,
@@ -355,7 +355,7 @@ impl Workbench {
                     (
                         ProseFont::System,
                         if en { "Default" } else { "默认" },
-                        default_ui_font(cx),
+                        default_prose_font(cx),
                     ),
                     (
                         ProseFont::Serif,

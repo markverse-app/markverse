@@ -1,5 +1,5 @@
 use gpui_kit::{
-    App, Hsla, SharedString, Window,
+    App, FontFallbacks, Hsla, SharedString, Window,
     component::{Theme, ThemeMode},
     px, rgb, transparent_black,
 };
@@ -51,6 +51,89 @@ pub fn default_ui_font(cx: &App) -> SharedString {
     }
 }
 
+/// Editorial sans-serif primary font for long-form prose reading & writing.
+/// On Windows, avoids the horizontally cramped `Microsoft YaHei UI` control font by
+/// pairing an open humanist Latin face (`Inter` / `Segoe UI`) with a clean non-UI CJK
+/// fallback chain (`PingFang SC` / `HarmonyOS Sans SC` / `MiSans` / `Source Han Sans SC`
+/// / `Noto Sans CJK SC` / standard `Microsoft YaHei`).
+pub fn default_prose_font(cx: &App) -> SharedString {
+    if cfg!(target_os = "windows") {
+        first_installed_font(
+            &["Inter", "Segoe UI", "Segoe UI Variable", "Microsoft YaHei"],
+            ".SystemUIFont",
+            cx,
+        )
+    } else if cfg!(target_os = "macos") {
+        ".SystemUIFont".into()
+    } else {
+        first_installed_font(
+            &["Inter", "Noto Sans", "Ubuntu", "DejaVu Sans"],
+            ".SystemUIFont",
+            cx,
+        )
+    }
+}
+
+/// Cached editorial CJK fallback chain so Latin primary faces (`Segoe UI`, `Inter`,
+/// `Georgia`, or monospace code fonts) never fall back to cramped UI glyphs or `SimSun`.
+pub fn prose_font_fallbacks(
+    preset: crate::preferences::ProseFont,
+    cx: &App,
+) -> Option<FontFallbacks> {
+    if cfg!(target_os = "macos") {
+        return None;
+    }
+    static SANS_FALLBACKS: OnceLock<Option<FontFallbacks>> = OnceLock::new();
+    static SERIF_FALLBACKS: OnceLock<Option<FontFallbacks>> = OnceLock::new();
+    let slot = match preset {
+        crate::preferences::ProseFont::Serif => &SERIF_FALLBACKS,
+        _ => &SANS_FALLBACKS,
+    };
+    slot.get_or_init(|| {
+        let candidates: &[&str] = match (cfg!(target_os = "windows"), preset) {
+            (true, crate::preferences::ProseFont::Serif) => &[
+                "Source Han Serif SC",
+                "Noto Serif CJK SC",
+                "STZhongsong",
+                "STSong",
+                "FangSong",
+                "SimSun",
+                "Microsoft YaHei",
+            ],
+            (true, _) => &[
+                "PingFang SC",
+                "HarmonyOS Sans SC",
+                "MiSans",
+                "Source Han Sans SC",
+                "Noto Sans CJK SC",
+                "Microsoft YaHei",
+            ],
+            (false, crate::preferences::ProseFont::Serif) => &[
+                "Noto Serif CJK SC",
+                "Source Han Serif SC",
+                "Noto Sans CJK SC",
+            ],
+            (false, _) => &[
+                "Noto Sans CJK SC",
+                "Source Han Sans SC",
+                "WenQuanYi Micro Hei",
+            ],
+        };
+        let installed = installed_fonts(cx);
+        let list: Vec<String> = candidates
+            .iter()
+            .filter(|&&name| installed.iter().any(|n| n == name))
+            .map(|&name| name.to_owned())
+            .collect();
+        if list.is_empty() {
+            None
+        } else {
+            Some(FontFallbacks::from_fonts(list))
+        }
+    })
+    .clone()
+}
+
 pub fn default_mono_font(cx: &App) -> SharedString {
     if cfg!(target_os = "macos") {
         first_installed_font(
@@ -94,7 +177,7 @@ pub fn default_mono_font(cx: &App) -> SharedString {
 }
 
 pub fn default_serif_font(cx: &App) -> SharedString {
-    let fallback = default_ui_font(cx);
+    let fallback = default_prose_font(cx);
     if cfg!(target_os = "macos") {
         first_installed_font(
             &["Songti SC", "STSong", "New York", "Georgia"],
@@ -104,12 +187,13 @@ pub fn default_serif_font(cx: &App) -> SharedString {
     } else if cfg!(target_os = "windows") {
         first_installed_font(
             &[
+                "Georgia",
+                "Palatino Linotype",
                 "Source Han Serif SC",
                 "Noto Serif CJK SC",
                 "STZhongsong",
                 "STSong",
                 "FangSong",
-                "Georgia",
                 "SimSun",
             ],
             fallback.as_ref(),
@@ -155,7 +239,7 @@ pub fn resolve_prose_font(
         return SharedString::from(explicit.to_owned());
     }
     match preset {
-        crate::preferences::ProseFont::System => default_ui_font(cx),
+        crate::preferences::ProseFont::System => default_prose_font(cx),
         crate::preferences::ProseFont::Serif => default_serif_font(cx),
         crate::preferences::ProseFont::Mono => resolve_code_font(code_preferred, cx),
     }
@@ -190,15 +274,17 @@ pub fn curated_ui_fonts(cx: &App) -> Vec<&'static str> {
 /// Popular reading & writing fonts available on this machine (sans + editorial serif + CJK).
 pub fn curated_prose_fonts(cx: &App) -> Vec<&'static str> {
     const CANDIDATES: &[&str] = &[
-        "Microsoft YaHei UI",
-        "Microsoft YaHei",
-        "DengXian",
-        "PingFang SC",
-        "Segoe UI Variable",
         "Segoe UI",
+        "Segoe UI Variable",
         "Inter",
+        "Microsoft YaHei",
+        "PingFang SC",
+        "HarmonyOS Sans SC",
+        "MiSans",
         "Source Han Sans SC",
         "Noto Sans CJK SC",
+        "DengXian",
+        "Microsoft YaHei UI",
         "Source Han Serif SC",
         "Noto Serif CJK SC",
         "Songti SC",
@@ -447,6 +533,27 @@ pub fn mix_rgb(a: u32, b: u32, t: f32) -> u32 {
 }
 
 impl Palette {
+    /// Deep, grounded ink for document headings (H1–H4) so headings anchor the page
+    /// with a quiet tonal step above body prose without looking harsh.
+    pub fn heading_ink(self) -> u32 {
+        if self.dark {
+            self.ink
+        } else {
+            mix_rgb(self.ink, self.paper, 0.05)
+        }
+    }
+
+    /// Calm, low-fatigue ink for long-form body paragraphs — one gentle tonal step
+    /// softer than headings on light paper while staying well above WCAG AAA contrast
+    /// (~8–11:1) across every theme.
+    pub fn prose_ink(self) -> u32 {
+        if self.dark {
+            mix_rgb(self.ink, self.paper, 0.08)
+        } else {
+            mix_rgb(self.ink, self.paper, 0.16)
+        }
+    }
+
     /// Elevated surface color for popovers, menus, tooltips, floating TOC cards,
     /// and bubble toolbars. Light themes lift to crisp white; dark themes lift
     /// one clear step above `rail` so floating layers sit cleanly above both

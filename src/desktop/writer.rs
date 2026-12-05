@@ -3752,20 +3752,31 @@ impl Element for Surface {
                 } else {
                     font_size * view.line_height_ratio
                 };
-                let mut font = font(if source_mode || code || table_index.is_some() {
+                let effective_prose_font =
+                    if view.serif && view.prose_font == crate::preferences::ProseFont::System {
+                        crate::preferences::ProseFont::Serif
+                    } else {
+                        view.prose_font
+                    };
+                let use_code_font = source_mode || code || table_index.is_some();
+                let mut font = font(if use_code_font {
                     super::theme::resolve_code_font(&view.code_font_family, cx)
                 } else {
                     super::theme::resolve_prose_font(
-                        if view.serif && view.prose_font == crate::preferences::ProseFont::System {
-                            crate::preferences::ProseFont::Serif
-                        } else {
-                            view.prose_font
-                        },
+                        effective_prose_font,
                         &view.prose_font_family,
                         &view.code_font_family,
                         cx,
                     )
                 });
+                font.fallbacks = super::theme::prose_font_fallbacks(
+                    if use_code_font {
+                        crate::preferences::ProseFont::Mono
+                    } else {
+                        effective_prose_font
+                    },
+                    cx,
+                );
                 if heading > 0 {
                     font.weight = FontWeight::SEMIBOLD;
                 }
