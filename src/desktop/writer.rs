@@ -299,6 +299,7 @@ pub struct Writer {
     slash_resume: bool,
     pub(super) blink_on: bool,
     pub(super) caret_placed: bool,
+    pub(super) caret_downstream: bool,
     last_typing: Option<(std::time::Instant, u64, usize)>,
     pub(super) copied_code: Option<(usize, std::time::Instant)>,
     pub(super) highlights: crate::desktop::highlight::Highlights,
@@ -574,6 +575,7 @@ impl Writer {
             slash_resume: false,
             blink_on: true,
             caret_placed: start_empty,
+            caret_downstream: true,
             last_typing: None,
             copied_code: None,
             highlights: Default::default(),
@@ -1698,9 +1700,13 @@ impl Writer {
                 return;
             }
             self.dragging = event.click_count == 1;
-            let hit = self.prose_layout.borrow().pos_at(event.position);
-            if let Some(pos) = hit {
+            let hit = self
+                .prose_layout
+                .borrow()
+                .pos_at_with_affinity(event.position);
+            if let Some((pos, downstream)) = hit {
                 self.caret_placed = true;
+                self.caret_downstream = downstream;
                 if event.click_count == 2 {
                     self.prose.select_word_at(pos);
                 } else if event.click_count >= 3 {

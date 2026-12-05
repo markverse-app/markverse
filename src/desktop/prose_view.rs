@@ -123,6 +123,16 @@ impl ProseLayout {
 
     /// Map a window-space pointer coordinate to the nearest ProseMirror UTF-16 position.
     pub fn pos_at(&self, pt: Point<Pixels>) -> Option<usize> {
+        self.pos_at_with_affinity(pt).map(|(pos, _)| pos)
+    }
+
+    /// Map a window-space pointer coordinate to `(pos, caret_downstream)`.
+    ///
+    /// At a soft-wrap boundary (where visual line `k` ends and line `k + 1`
+    /// starts at the same byte offset), `caret_downstream = true` places the
+    /// caret at the start of line `k + 1`, while `false` places it at the end
+    /// of line `k`.
+    pub fn pos_at_with_affinity(&self, pt: Point<Pixels>) -> Option<(usize, bool)> {
         if self.blocks.is_empty() {
             return None;
         }
@@ -169,12 +179,41 @@ impl ProseLayout {
         while safe_byte > 0 && !seg_text.is_char_boundary(safe_byte) {
             safe_byte -= 1;
         }
+        let row_ix = if f32::from(best.line_height) > 0.0 {
+            (f32::from(local.y) / f32::from(best.line_height))
+                .floor()
+                .max(0.0) as usize
+        } else {
+            0
+        };
+        let boundary_index = |k: usize| -> Option<usize> {
+            let b = seg.shape.wrap_boundaries.get(k)?;
+            let run = seg.shape.unwrapped_layout.runs.get(b.run_ix)?;
+            run.glyphs.get(b.glyph_ix).map(|g| g.index)
+        };
+        let downstream = if row_ix > 0 && boundary_index(row_ix - 1) == Some(safe_byte) {
+            true
+        } else {
+            boundary_index(row_ix) != Some(safe_byte)
+        };
         let u16_off = utf16_len(&seg_text[..safe_byte]);
-        Some((best.content_start + seg.u16_range.start + u16_off).min(best.content_end))
+        let pos = (best.content_start + seg.u16_range.start + u16_off).min(best.content_end);
+        Some((pos, downstream))
     }
 
     /// Caret screen rectangle for ProseMirror document position `pos`.
     pub fn caret_bounds(&self, pos: usize) -> Option<Bounds<Pixels>> {
+        self.caret_bounds_with_affinity(pos, true)
+    }
+
+    /// Caret screen rectangle for ProseMirror document position `pos`, respecting
+    /// soft-wrap affinity (`downstream = true` prefers the start of the wrapped
+    /// line; `false` prefers the end of the previous visual line).
+    pub fn caret_bounds_with_affinity(
+        &self,
+        pos: usize,
+        downstream: bool,
+    ) -> Option<Bounds<Pixels>> {
         let block = self
             .blocks
             .iter()
@@ -191,9 +230,7 @@ impl ProseLayout {
         let local_pt = if seg_text.is_empty() {
             point(px(0.), px(0.))
         } else {
-            seg.shape
-                .position_for_index(byte_idx, block.line_height)
-                .unwrap_or_default()
+            caret_position_for_index(&seg.shape, byte_idx, block.line_height, downstream)
         };
         let height = (block.font_size * 1.25).min(block.line_height);
         let top = seg.origin.y + local_pt.y + (block.line_height - height) / 2.;
@@ -283,6 +320,27 @@ impl ProseLayout {
         }
         None
     }
+}
+
+fn caret_position_for_index(
+    shape: &WrappedLine,
+    index: usize,
+    line_height: Pixels,
+    downstream: bool,
+) -> Point<Pixels> {
+    if downstream {
+        for (k, boundary) in shape.wrap_boundaries.iter().enumerate() {
+            if let Some(run) = shape.unwrapped_layout.runs.get(boundary.run_ix)
+                && let Some(glyph) = run.glyphs.get(boundary.glyph_ix)
+                && glyph.index == index
+            {
+                return point(px(0.), (k + 1) as f32 * line_height);
+            }
+        }
+    }
+    shape
+        .position_for_index(index, line_height)
+        .unwrap_or_default()
 }
 
 fn dist_to_bounds(pt: Point<Pixels>, b: Bounds<Pixels>) -> f32 {
@@ -713,6 +771,7 @@ impl Element for TextBlockElement {
             && writer.blink_on
             && !writer.read_only
             && focus.is_focused(window);
+        let caret_downstream = writer.caret_downstream;
         let preedit = writer.prose.preedit().cloned();
 
         // 1. Paint subtle, feather-light inline code / highlight pills BEFORE selection & text
@@ -859,9 +918,12 @@ impl Element for TextBlockElement {
                 let local_pt = if seg_text.is_empty() {
                     point(px(0.), px(0.))
                 } else {
-                    seg.shape
-                        .position_for_index(u16_to_byte(seg_text, local_u16), self.line_height)
-                        .unwrap_or_default()
+                    caret_position_for_index(
+                        &seg.shape,
+                        u16_to_byte(seg_text, local_u16),
+                        self.line_height,
+                        caret_downstream,
+                    )
                 };
                 let height = (self.font_size * 1.25).min(self.line_height);
                 let top = seg.origin.y + local_pt.y + (self.line_height - height) / 2.;
