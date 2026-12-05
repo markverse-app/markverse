@@ -254,11 +254,17 @@ impl Workbench {
         let focus_left_spacer = platform::titlebar_left_inset(is_macos, is_fullscreen, false, true);
         let actions_right_pad = platform::titlebar_right_padding(has_right_controls);
 
+        let show_inline_tabs = multi_tab && !self.focus_mode;
+        let title_edge = Hsla {
+            a: 0.48 * chrome_opacity,
+            ..rgb(p.edge).into()
+        };
+
         TitleBar::new()
             .h(px(platform::TITLEBAR_HEIGHT))
             .pl_0()
             .border_b_0()
-            .bg(rgb(p.paper))
+            .bg(rgb(if show_inline_tabs { p.rail } else { p.paper }))
             .on_close_window(cx.listener(|s, _, w, c| {
                 if s.request_window_close(w, c) {
                     w.remove_window();
@@ -266,6 +272,7 @@ impl Workbench {
             }))
             .child(
                 div()
+                    .relative()
                     .flex()
                     .items_center()
                     .flex_1()
@@ -273,6 +280,19 @@ impl Workbench {
                     .h_full()
                     .opacity(chrome_opacity)
                     .min_w_0()
+                    .when(show_inline_tabs, |d| {
+                        // Draw bottom 1px hairline BEHIND the inline folder-tabs so the
+                        // active `p.paper` tab cap opens seamlessly into the writing canvas.
+                        d.child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left(px(sidebar_w))
+                                .right_0()
+                                .h(px(1.))
+                                .bg(title_edge),
+                        )
+                    })
                     .when(sidebar_w > 0.5, |d| {
                         d.child(
                             div()
@@ -387,39 +407,47 @@ impl Workbench {
                         focus_left_spacer > 0.5 && sidebar_w <= 0.5 && self.focus_mode,
                         |d| d.child(div().w(px(focus_left_spacer)).flex_shrink_0()),
                     )
-                    .child(div().flex_1().min_w(px(12.)))
-                    .child(
-                        div()
-                            .id("doc-breadcrumb")
-                            .occlude()
-                            .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(move |s, _, w, c| {
-                                    s.show_panel(Panel::Document(active_id), w, c)
-                                }),
-                            )
-                            .min_w_0()
+                    .when(show_inline_tabs, |d| {
+                        d.child(self.inline_tab_strip(chrome_opacity, window, cx))
+                            .child(div().w(px(12.)).flex_shrink_0())
+                    })
+                    .when(!show_inline_tabs, |d| {
+                        d.child(div().flex_1().min_w(px(12.)))
                             .child(
-                                Button::new("breadcrumb-trigger")
-                                    .custom(
-                                        ButtonCustomVariant::new(cx)
-                                            .color(transparent_black())
-                                            .foreground(rgb(p.ink).into())
-                                            .hover(rgb(p.hover).into())
-                                            .active(rgb(p.pressed).into()),
+                                div()
+                                    .id("doc-breadcrumb")
+                                    .occlude()
+                                    .on_mouse_down(MouseButton::Left, |_, _, c| {
+                                        c.stop_propagation()
+                                    })
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(move |s, _, w, c| {
+                                            s.show_panel(Panel::Document(active_id), w, c)
+                                        }),
                                     )
-                                    .h(px(26.))
-                                    .px(px(10.))
-                                    .rounded(px(6.))
-                                    .tooltip(full_tooltip)
-                                    .child(crumb_inner)
-                                    .on_click(cx.listener(move |s, _, w, c| {
-                                        s.show_panel(Panel::Document(active_id), w, c)
-                                    })),
-                            ),
-                    )
-                    .child(div().flex_1().min_w(px(12.)))
+                                    .min_w_0()
+                                    .child(
+                                        Button::new("breadcrumb-trigger")
+                                            .custom(
+                                                ButtonCustomVariant::new(cx)
+                                                    .color(transparent_black())
+                                                    .foreground(rgb(p.ink).into())
+                                                    .hover(rgb(p.hover).into())
+                                                    .active(rgb(p.pressed).into()),
+                                            )
+                                            .h(px(26.))
+                                            .px(px(10.))
+                                            .rounded(px(6.))
+                                            .tooltip(full_tooltip)
+                                            .child(crumb_inner)
+                                            .on_click(cx.listener(move |s, _, w, c| {
+                                                s.show_panel(Panel::Document(active_id), w, c)
+                                            })),
+                                    ),
+                            )
+                            .child(div().flex_1().min_w(px(12.)))
+                    })
                     .child(
                         div()
                             .id("titlebar-actions")
@@ -503,22 +531,16 @@ impl Workbench {
             )
     }
 
-    /// Conditional secondary multi-tab strip shown ONLY when 2+ documents are open.
-    /// Lives cleanly below the centered breadcrumb titlebar so tabs never fight window controls.
-    fn tab_strip(
+    /// Inline multi-tab strip embedded directly inside the unified TitleBar when
+    /// 2+ documents are open (Obsidian / Chrome folder-tab silhouette).
+    fn inline_tab_strip(
         &self,
         chrome_opacity: f32,
-        progress: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = self.p();
         let ui = f32::from(self.prefs.ui_scale);
-        let shift = if cx.reduce_motion() {
-            0.
-        } else {
-            (1. - progress) * -4.
-        };
         let tabs = self
             .tabs
             .iter()
@@ -564,8 +586,9 @@ impl Workbench {
                 let close_icon = if dirty && !hovered { "dirty" } else { "close" };
                 div()
                     .id(("tab", id))
+                    .occlude()
                     .relative()
-                    .h(px(31.))
+                    .h(px(33.))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
@@ -580,6 +603,7 @@ impl Workbench {
                             ..rgb(p.edge).into()
                         })
                     })
+                    .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
                     .on_hover(cx.listener(move |s, is_hovered: &bool, _, c| {
                         if *is_hovered {
                             s.hovered_tab = Some(id);
@@ -644,35 +668,15 @@ impl Workbench {
             })
             .collect::<Vec<_>>();
 
-        let strip_edge = Hsla {
-            a: 0.48 * chrome_opacity * progress,
-            ..rgb(p.edge).into()
-        };
         div()
             .id("tab-strip")
-            .relative()
-            .top(px(shift))
-            .h(px(36.))
-            .flex_shrink_0()
-            .pt(px(5.))
-            .px(px(10.))
-            .bg(rgb(p.rail))
-            .border_t_1()
-            .border_color(strip_edge)
-            .opacity(chrome_opacity * progress)
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .pt(px(7.))
+            .pl(px(6.))
             .flex()
             .items_end()
-            .child(
-                // Full-width bottom hairline drawn BEHIND the tab row so the solid
-                // `p.paper` active tab seamlessly opens into the page below with zero seam.
-                div()
-                    .absolute()
-                    .bottom_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(1.))
-                    .bg(strip_edge),
-            )
             .child(
                 div()
                     .id("tabs")
@@ -704,12 +708,15 @@ impl Workbench {
             )
             .child(
                 div()
-                    .h(px(31.))
+                    .id("tab-strip-actions")
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                    .h(px(33.))
                     .pl(px(6.))
                     .ml(px(2.))
                     .border_l_1()
                     .border_color(Hsla {
-                        a: 0.42 * chrome_opacity * progress,
+                        a: 0.42 * chrome_opacity,
                         ..rgb(p.edge).into()
                     })
                     .flex_shrink_0()
@@ -1984,14 +1991,6 @@ impl Render for Workbench {
                 cx,
             )
         };
-        let show_tabs = self.tabs.len() > 1 && !self.focus_mode;
-        let tab_presence = Presence::new("tab-strip-presence", show_tabs)
-            .transition(Transition::new(Duration::from_millis(if show_tabs {
-                140
-            } else {
-                90
-            })))
-            .sample(window, cx);
         let peek_open = has_headings
             && !self.focus_mode
             && !wide_toc_open
@@ -2216,14 +2215,6 @@ impl Render for Workbench {
                             .flex()
                             .flex_col()
                             .bg(rgb(p.paper))
-                            .when(tab_presence.should_render(), |d| {
-                                d.child(self.tab_strip(
-                                    chrome_opacity,
-                                    tab_presence.progress,
-                                    window,
-                                    cx,
-                                ))
-                            })
                             .when(self.show_toolbar && !self.focus_mode, |d| {
                                 d.child(self.toolbar(cx))
                             })
