@@ -11,7 +11,9 @@ updates:
           - minor
           - patch
     ignore:
-      # html5ever 0.27.0 requires markup5ever_rcdom 0.3.0; 0.40+unofficial is incompatible.
+      # html5ever 0.27.0 and markup5ever_rcdom 0.3.0 are tightly coupled;
+      # html5ever 0.40+ requires markup5ever_rcdom 0.40+unofficial.
+      - dependency-name: html5ever
       - dependency-name: markup5ever_rcdom
   - package-ecosystem: github-actions
     directory: /

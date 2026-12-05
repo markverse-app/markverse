@@ -17,7 +17,7 @@
 <p>
   <a href="https://github.com/markverse-app/markverse/actions/workflows/rust.yml"><img src="https://github.com/markverse-app/markverse/actions/workflows/rust.yml/badge.svg" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-2f6398.svg" alt="Apache-2.0 许可证" /></a>
-  <a href="rust-toolchain.toml"><img src="https://img.shields.io/badge/Rust-1.99-b45309.svg?logo=rust&logoColor=white" alt="Rust 1.99" /></a>
+  <a href="rust-toolchain.toml"><img src="https://img.shields.io/badge/Rust-1.100-b45309.svg?logo=rust&logoColor=white" alt="Rust 1.100" /></a>
   <img src="https://img.shields.io/badge/macOS%20%7C%20Windows%20%7C%20Linux-555555.svg" alt="支持平台" />
   <a href="https://cnb.cool/xddcode/markverse"><img src="https://img.shields.io/badge/CNB-国内镜像-F76945.svg" alt="CNB 国内镜像" /></a>
 </p>
@@ -122,7 +122,7 @@
 
 ## 构建与运行
 
-安装 [rustup](https://rustup.rs/) 与对应平台的原生编译工具链。仓库固定 **Rust 1.99.1** 并锁定 `Cargo.lock`。
+安装 [rustup](https://rustup.rs/) 与对应平台的原生编译工具链。仓库固定 **Rust 1.100.1** 并锁定 `Cargo.lock`。
 
 ```bash
 # 克隆仓库（国内访问推荐使用 CNB 实时镜像：https://cnb.cool/xddcode/markverse.git）

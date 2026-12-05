@@ -17,7 +17,7 @@
 <p>
   <a href="https://github.com/markverse-app/markverse/actions/workflows/rust.yml"><img src="https://github.com/markverse-app/markverse/actions/workflows/rust.yml/badge.svg" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-2f6398.svg" alt="Apache-2.0 License" /></a>
-  <a href="rust-toolchain.toml"><img src="https://img.shields.io/badge/Rust-1.99-b45309.svg?logo=rust&logoColor=white" alt="Rust 1.99" /></a>
+  <a href="rust-toolchain.toml"><img src="https://img.shields.io/badge/Rust-1.100-b45309.svg?logo=rust&logoColor=white" alt="Rust 1.100" /></a>
   <img src="https://img.shields.io/badge/macOS%20%7C%20Windows%20%7C%20Linux-555555.svg" alt="Platforms" />
   <a href="https://cnb.cool/xddcode/markverse"><img src="https://img.shields.io/badge/CNB-Mirror-F76945.svg" alt="CNB Mirror" /></a>
 </p>
@@ -122,7 +122,7 @@ Manual saves with external-change guards · exclusive Save As · undoable reload
 
 ## Build & Run
 
-Install [rustup](https://rustup.rs/) and your platform's native build tools. The repository pins **Rust 1.99.1** and commits `Cargo.lock`.
+Install [rustup](https://rustup.rs/) and your platform's native build tools. The repository pins **Rust 1.100.1** and commits `Cargo.lock`.
 
 ```bash
 # Clone (China mirror: https://cnb.cool/xddcode/markverse.git)
