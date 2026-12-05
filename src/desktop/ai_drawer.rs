@@ -391,6 +391,7 @@ impl Workbench {
                     wr.ai_settle_flash = Some((b_idx, c.background_executor().now()));
                     wr.after_prose_edit(w, c);
                 } else {
+                    wr.caret_placed = true;
                     wr.changed(w, c);
                 }
                 wr.focus(w, c);

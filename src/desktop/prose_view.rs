@@ -670,6 +670,7 @@ impl Element for TextBlockElement {
         let sel_head = sel.head();
         let focus = writer.focus_handle_clone();
         let caret_visible = sel.empty()
+            && writer.caret_placed
             && writer.selected_image.is_none()
             && writer.blink_on
             && !writer.read_only
@@ -1608,7 +1609,8 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
         let child = doc.child(child_index).clone();
         let node_pos = pos;
         let node_size = child.node_size();
-        let dimmed = writer.paragraph_focus && !is_empty && child_index != active_top;
+        let dimmed =
+            writer.paragraph_focus && writer.caret_placed && !is_empty && child_index != active_top;
         let name = child.ty().name();
 
         if name == "bulletList" || name == "orderedList" {

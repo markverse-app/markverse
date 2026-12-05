@@ -278,6 +278,7 @@ pub struct Writer {
     slash_scroll: ScrollHandle,
     slash_resume: bool,
     pub(super) blink_on: bool,
+    pub(super) caret_placed: bool,
     last_typing: Option<(std::time::Instant, u64, usize)>,
     pub(super) copied_code: Option<(usize, std::time::Instant)>,
     pub(super) highlights: crate::desktop::highlight::Highlights,
@@ -481,6 +482,7 @@ pub const TABLE_OPS: [(&str, &str); 9] = [
 impl Writer {
     pub fn new(source: impl Into<String>, palette: Palette, cx: &mut Context<Self>) -> Self {
         let initial = source.into();
+        let start_empty = initial.is_empty();
         let prose = crate::prose_engine::ProseEngine::from_markdown(&initial);
         let blink = cx.spawn(async move |this, cx| {
             loop {
@@ -489,7 +491,7 @@ impl Writer {
                     .await;
                 if this
                     .update(cx, |this, cx| {
-                        if !this.read_only {
+                        if !this.read_only && this.caret_placed {
                             this.blink_on = !this.blink_on;
                             cx.notify();
                         }
@@ -548,6 +550,7 @@ impl Writer {
             slash_scroll: ScrollHandle::new(),
             slash_resume: false,
             blink_on: true,
+            caret_placed: start_empty,
             last_typing: None,
             copied_code: None,
             highlights: Default::default(),
@@ -579,6 +582,7 @@ impl Writer {
         }
     }
     pub(super) fn after_prose_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.caret_placed = true;
         self.sync_prose_to_editor();
         if !self.prose.selection().empty() || self.slash.is_some() {
             self.prose_overlay_dirty = true;
@@ -628,6 +632,7 @@ impl Writer {
         if self.read_only || !self.ai_enabled || !self.is_prose_mode() {
             return;
         }
+        self.caret_placed = true;
         self.slash = None;
         self.selected_image = None;
         self.dismiss_ghost_ink(cx);
@@ -848,6 +853,7 @@ impl Writer {
         if self.read_only || !self.ai_enabled || !self.is_prose_mode() {
             return;
         }
+        self.caret_placed = true;
         self.slash = None;
         self.selected_image = None;
         self.dismiss_inline_ai(window, cx);
@@ -970,11 +976,17 @@ impl Writer {
         window.focus(&self.focus, cx);
     }
     pub fn cancel_composition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let had_active = self.editor.marked_range().is_some()
+            || self.prose.preedit().is_some()
+            || self.slash.is_some()
+            || self.slash_resume;
         self.editor.cancel_composition();
         self.prose.cancel_preedit();
         self.slash = None;
         self.slash_resume = false;
-        self.changed(window, cx);
+        if had_active {
+            self.changed(window, cx);
+        }
     }
     pub(super) fn active_prose_pos(&self) -> usize {
         if self.scroll_anim.is_some() {
@@ -1074,7 +1086,7 @@ impl Writer {
     }
     pub(super) fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.blink_on = true;
-        self.reveal = true;
+        self.reveal = self.caret_placed;
         self.preferred_x = None;
         if self.editor.marked_range().is_some() || self.prose.preedit().is_some() {
             self.slash = None;
@@ -1127,6 +1139,7 @@ impl Writer {
                     self.after_prose_edit(window, cx);
                 }
             } else {
+                self.caret_placed = true;
                 self.editor.format_inline(marker);
                 self.changed(window, cx);
             }
@@ -1221,6 +1234,7 @@ impl Writer {
                 } else {
                     self.table_op(index - BLOCKS.len());
                 }
+                self.caret_placed = true;
                 self.slash = None;
                 self.changed(window, cx);
             }
@@ -1322,6 +1336,7 @@ impl Writer {
                     self.changed(window, cx);
                 }
             } else {
+                self.caret_placed = true;
                 if redo {
                     self.editor.redo()
                 } else {
@@ -1354,6 +1369,7 @@ impl Writer {
             head: range.end,
         });
         self.changed(window, cx);
+        self.reveal = true;
     }
     fn slash_query(&self) -> Option<String> {
         if self.is_prose_mode() {
@@ -1389,6 +1405,7 @@ impl Writer {
         cx: &mut Context<Self>,
     ) {
         self.selected_image = None;
+        self.caret_placed = true;
         if self.is_prose_mode() {
             self.prose.move_horizontal(forward, extend);
             self.slash = None;
@@ -1434,6 +1451,7 @@ impl Writer {
             return;
         }
         if self.is_prose_mode() {
+            self.caret_placed = true;
             self.prose.cancel_preedit();
             let head = self.prose.selection().head();
             let anchor = self.prose.selection().anchor();
@@ -1459,6 +1477,7 @@ impl Writer {
             self.changed(window, cx);
             return;
         }
+        self.caret_placed = true;
         self.editor.cancel_composition();
         let selection = self.editor.selection();
         if let Some(bounds) = self.caret(selection.head) {
@@ -1491,6 +1510,7 @@ impl Writer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.caret_placed = true;
         if self.is_prose_mode() {
             if whole {
                 self.prose.cancel_preedit();
@@ -1573,6 +1593,7 @@ impl Writer {
             self.dragging = event.click_count == 1;
             let hit = self.prose_layout.borrow().pos_at(event.position);
             if let Some(pos) = hit {
+                self.caret_placed = true;
                 if event.click_count == 2 {
                     self.prose.select_word_at(pos);
                 } else if event.click_count >= 3 {
@@ -1601,6 +1622,7 @@ impl Writer {
             .committed_display_offset(self.hit(event.position), false);
         self.editor.cancel_composition();
         self.slash = None;
+        self.caret_placed = true;
         self.focus(window, cx);
         self.dragging = event.click_count == 1;
         let selection = self.editor.selection();
@@ -1781,6 +1803,7 @@ impl Writer {
             }
             return;
         }
+        self.caret_placed = true;
         let _ = self.editor.enter();
         self.changed(window, cx);
     }
@@ -1843,6 +1866,7 @@ impl EntityInputHandler for Writer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.caret_placed = true;
         if self.is_prose_mode() {
             if let Some((start, end, _)) = self.prose.active_textblock_snapshot() {
                 let a = (start + range.start).min(end);
@@ -1906,6 +1930,7 @@ impl EntityInputHandler for Writer {
         if self.read_only {
             return;
         }
+        self.caret_placed = true;
         self.selected_image = None;
         if let Some(mut ghost) = self.ghost_ink.take() {
             ghost.cancel();
@@ -2001,6 +2026,7 @@ impl EntityInputHandler for Writer {
         if self.read_only {
             return;
         }
+        self.caret_placed = true;
         if self.is_prose_mode() {
             if let Some(r) = range
                 && self.prose.preedit().is_none()
@@ -2190,6 +2216,7 @@ impl Render for Writer {
                         }
                         return;
                     }
+                    s.caret_placed = true;
                     s.editor.delete(false);
                     s.changed(w, c);
                 }
@@ -2217,11 +2244,13 @@ impl Render for Writer {
                         }
                         return;
                     }
+                    s.caret_placed = true;
                     s.editor.delete(true);
                     s.changed(w, c);
                 }
             }))
             .on_action(cx.listener(|s, _: &WordLeft, w, c| {
+                s.caret_placed = true;
                 if s.is_prose_mode() {
                     s.prose.word_move(false, false);
                     s.prose_overlay_dirty = true;
@@ -2236,6 +2265,7 @@ impl Render for Writer {
                     s.accept_ghost_ink(false, w, c);
                     return;
                 }
+                s.caret_placed = true;
                 if s.is_prose_mode() {
                     s.prose.word_move(true, false);
                     s.prose_overlay_dirty = true;
@@ -2246,6 +2276,7 @@ impl Render for Writer {
                 s.changed(w, c);
             }))
             .on_action(cx.listener(|s, _: &SelectWordLeft, w, c| {
+                s.caret_placed = true;
                 if s.is_prose_mode() {
                     s.prose.word_move(false, true);
                     s.prose_overlay_dirty = true;
@@ -2256,6 +2287,7 @@ impl Render for Writer {
                 s.changed(w, c);
             }))
             .on_action(cx.listener(|s, _: &SelectWordRight, w, c| {
+                s.caret_placed = true;
                 if s.is_prose_mode() {
                     s.prose.word_move(true, true);
                     s.prose_overlay_dirty = true;
@@ -2273,6 +2305,7 @@ impl Render for Writer {
                         }
                         return;
                     }
+                    s.caret_placed = true;
                     s.editor.delete_word(false);
                     s.changed(w, c);
                 }
@@ -2285,6 +2318,7 @@ impl Render for Writer {
                         }
                         return;
                     }
+                    s.caret_placed = true;
                     s.editor.delete_word(true);
                     s.changed(w, c);
                 }
@@ -2310,6 +2344,7 @@ impl Render for Writer {
                         }
                         return;
                     }
+                    s.caret_placed = true;
                     if !s.editor.table_tab(false) {
                         s.editor.indent(false);
                     }
@@ -2324,6 +2359,7 @@ impl Render for Writer {
                         }
                         return;
                     }
+                    s.caret_placed = true;
                     if !s.editor.table_tab(true) {
                         s.editor.indent(true);
                     }
@@ -2423,6 +2459,7 @@ impl Render for Writer {
                         }
                         return;
                     }
+                    s.caret_placed = true;
                     let _ = s.editor.insert(&text);
                     s.changed(w, c);
                 }
@@ -4020,7 +4057,8 @@ impl Element for Surface {
         let p = writer.palette;
         let caret = writer.caret(selection.head);
         let marked = writer.editor.marked_range();
-        let caret_visible = writer.blink_on && !writer.read_only && focus.is_focused(window);
+        let caret_visible =
+            writer.caret_placed && writer.blink_on && !writer.read_only && focus.is_focused(window);
         let read_only = writer.read_only;
         let active_table = if writer.editor.source_mode() {
             None
