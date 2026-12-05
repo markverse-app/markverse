@@ -18,6 +18,12 @@ use std::{
 /// Well-known secret key for the S3-compatible image storage secret access key.
 pub const S3_SECRET_ACCESS_KEY: &str = "s3.secret_access_key";
 
+/// Keyring entry name for an AI provider preset's API key (isolated per preset so
+/// switching providers preserves previously saved keys).
+pub fn ai_api_key_secret_name(preset_id: &str) -> String {
+    format!("ai.{preset_id}.api_key")
+}
+
 /// Well-known service namespace used in the OS credential vault.
 pub const KEYRING_SERVICE: &str = "MarkVerse";
 

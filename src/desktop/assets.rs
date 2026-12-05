@@ -59,6 +59,7 @@ impl AssetSource for Assets {
             "divider",
             "table",
             "image",
+            "sparkles",
             "align-left",
             "align-center",
             "align-right",

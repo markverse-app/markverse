@@ -1,3 +1,4 @@
+mod ai_actions;
 pub mod assets;
 mod controls;
 mod highlight;

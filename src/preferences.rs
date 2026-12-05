@@ -276,6 +276,83 @@ impl Default for MediaPreferences {
     }
 }
 
+/// Curated AI provider preset identifiers (non-secret; API keys live in [`crate::secrets::SecretStore`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AiProviderPresetId {
+    DeepSeek,
+    OpenAi,
+    Anthropic,
+    Gemini,
+    Qwen,
+    Moonshot,
+    OpenRouter,
+    Ollama,
+    Custom,
+}
+
+impl AiProviderPresetId {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DeepSeek => "deepseek",
+            Self::OpenAi => "openai",
+            Self::Anthropic => "anthropic",
+            Self::Gemini => "gemini",
+            Self::Qwen => "qwen",
+            Self::Moonshot => "moonshot",
+            Self::OpenRouter => "openrouter",
+            Self::Ollama => "ollama",
+            Self::Custom => "custom",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "deepseek" => Some(Self::DeepSeek),
+            "openai" => Some(Self::OpenAi),
+            "anthropic" | "claude" => Some(Self::Anthropic),
+            "gemini" | "google" => Some(Self::Gemini),
+            "qwen" | "dashscope" => Some(Self::Qwen),
+            "moonshot" | "kimi" => Some(Self::Moonshot),
+            "openrouter" => Some(Self::OpenRouter),
+            "ollama" | "local" => Some(Self::Ollama),
+            "custom" => Some(Self::Custom),
+            _ => None,
+        }
+    }
+}
+
+/// Non-secret AI assistant configuration persisted in `appearance.conf`.
+/// API keys are stored separately per preset in the OS Keyring via [`crate::secrets::SecretStore`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AiPreferences {
+    pub enabled: bool,
+    pub preset: AiProviderPresetId,
+    /// Optional override for the provider's base URL (empty = preset default).
+    pub base_url: String,
+    /// Primary model ID for chat & inline rewriting (empty = preset default).
+    pub model: String,
+    /// Optional lightweight model ID for fast inline continuation (empty = reuse `model`).
+    pub fast_model: String,
+    /// Sampling temperature scaled by 100 (`0..=200`, e.g. `70` = 0.70).
+    pub temperature_x100: u16,
+    /// Optional custom writing style / system guidance appended to MarkVerse's editorial prompt.
+    pub system_prompt: String,
+}
+
+impl Default for AiPreferences {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            preset: AiProviderPresetId::DeepSeek,
+            base_url: String::new(),
+            model: String::new(),
+            fast_model: String::new(),
+            temperature_x100: 70,
+            system_prompt: String::new(),
+        }
+    }
+}
+
 /// Bounded resizable sidebar width in DIP (min / default / max).
 pub const SIDEBAR_WIDTH_MIN: u16 = 200;
 pub const SIDEBAR_WIDTH_DEFAULT: u16 = 264;
@@ -333,6 +410,9 @@ pub struct Preferences {
 
     // ── Media & Image Storage ───────────────────────────────────────────────
     pub media: MediaPreferences,
+
+    // ── AI Writing Assistant ────────────────────────────────────────────────
+    pub ai: AiPreferences,
 }
 
 impl Default for Preferences {
@@ -365,6 +445,7 @@ impl Default for Preferences {
             tab_size: 2,
             line_ending: LineEndingPref::Auto,
             media: MediaPreferences::default(),
+            ai: AiPreferences::default(),
         }
     }
 }
@@ -608,6 +689,43 @@ impl Preferences {
                 "media_s3_fallback_local" => {
                     result.media.s3.fallback_to_local = value.parse().map_err(io::Error::other)?;
                 }
+                "ai_enabled" => {
+                    result.ai.enabled = value.parse().map_err(io::Error::other)?;
+                }
+                "ai_preset" => {
+                    result.ai.preset = AiProviderPresetId::parse(value)
+                        .ok_or_else(|| io::Error::other("未知 AI 服务商预设"))?;
+                }
+                "ai_base_url" => {
+                    if !valid_setting_str(value) {
+                        return Err(io::Error::other("AI 接口地址配置无效"));
+                    }
+                    result.ai.base_url = value.to_owned();
+                }
+                "ai_model" => {
+                    if !valid_setting_str(value) {
+                        return Err(io::Error::other("AI 主模型配置无效"));
+                    }
+                    result.ai.model = value.to_owned();
+                }
+                "ai_fast_model" => {
+                    if !valid_setting_str(value) {
+                        return Err(io::Error::other("AI 续写模型配置无效"));
+                    }
+                    result.ai.fast_model = value.to_owned();
+                }
+                "ai_temperature" => {
+                    result.ai.temperature_x100 = value.parse().map_err(io::Error::other)?;
+                    if result.ai.temperature_x100 > 200 {
+                        return Err(io::Error::other("AI 温度参数超出范围"));
+                    }
+                }
+                "ai_system_prompt" => {
+                    if !valid_setting_str(value) {
+                        return Err(io::Error::other("AI 风格提示词无效"));
+                    }
+                    result.ai.system_prompt = value.to_owned();
+                }
                 _ => return Err(io::Error::other("未知外观配置，保留原文件")),
             }
         }
@@ -666,7 +784,14 @@ media_s3_prefix={}\n\
 media_s3_public_domain={}\n\
 media_s3_access_key_id={}\n\
 media_s3_path_style={}\n\
-media_s3_fallback_local={}\n",
+media_s3_fallback_local={}\n\
+ai_enabled={}\n\
+ai_preset={}\n\
+ai_base_url={}\n\
+ai_model={}\n\
+ai_fast_model={}\n\
+ai_temperature={}\n\
+ai_system_prompt={}\n",
             self.theme,
             self.appearance.as_str(),
             system,
@@ -708,6 +833,13 @@ media_s3_fallback_local={}\n",
             sanitize_setting_str(&self.media.s3.access_key_id),
             self.media.s3.force_path_style,
             self.media.s3.fallback_to_local,
+            self.ai.enabled,
+            self.ai.preset.as_str(),
+            sanitize_setting_str(&self.ai.base_url),
+            sanitize_setting_str(&self.ai.model),
+            sanitize_setting_str(&self.ai.fast_model),
+            self.ai.temperature_x100.min(200),
+            sanitize_setting_str(&self.ai.system_prompt),
         )
         .into()
     }
@@ -930,6 +1062,15 @@ mod tests {
                     force_path_style: false,
                     fallback_to_local: true,
                 },
+            },
+            ai: AiPreferences {
+                enabled: true,
+                preset: AiProviderPresetId::Anthropic,
+                base_url: "https://api.anthropic.com".into(),
+                model: "claude-sonnet-4-5".into(),
+                fast_model: "claude-3-5-haiku-latest".into(),
+                temperature_x100: 30,
+                system_prompt: "保持克制简洁的中文技术写作风格".into(),
             },
         };
         let encoded = full.encode();

@@ -10,6 +10,7 @@ use super::ui::{
 };
 use super::views::button;
 use super::workbench::{FontPickerTarget, Workbench};
+use crate::ai::{AI_PRESETS, AiProtocol, ai_preset};
 use crate::media::{S3_PRESETS, preview_local_markdown_path, s3_preset};
 use crate::preferences::{
     AppearanceMode, ImageNamingRule, ImageStorageMode, LineEndingPref, LocalImageLayout, ProseFont,
@@ -408,7 +409,7 @@ impl Workbench {
             (1. - progress) * if interactive { -5. } else { -2. }
         };
 
-        let tabs: [(&str, &str, &str); 6] = if en {
+        let tabs: [(&str, &str, &str); 7] = if en {
             [
                 (
                     "appearance",
@@ -426,6 +427,11 @@ impl Workbench {
                     "image",
                     "Images & Media",
                     "Local asset folder, S3 object storage & remote image cache",
+                ),
+                (
+                    "sparkles",
+                    "AI Assistant",
+                    "Multi-provider streaming models, OS Keyring & live probe",
                 ),
                 ("folder", "Files & Keys", "Line endings, reset & shortcuts"),
             ]
@@ -447,6 +453,11 @@ impl Workbench {
                     "image",
                     "图片与资源",
                     "本地存储规则、S3 图床配置与远程图片自动缓存",
+                ),
+                (
+                    "sparkles",
+                    "AI 助手",
+                    "多厂商模型预设、系统密钥链安全存密与流式连通性测试",
                 ),
                 ("folder", "文件与快捷键", "换行符、恢复默认与常用快捷键"),
             ]
@@ -1811,8 +1822,413 @@ impl Workbench {
                         );
                 }
             }
+            5 => {
+                // ── Tab 5: AI 助手（多厂商模型预设 · 系统密钥链 · 连通性测试）───
+                let ai = self.prefs.ai.clone();
+                let active_preset = ai_preset(ai.preset);
+                let effective_model = if ai.model.trim().is_empty() {
+                    active_preset.default_model
+                } else {
+                    ai.model.trim()
+                };
+                let protocol_badge = match active_preset.protocol {
+                    AiProtocol::OpenAiCompat => "OpenAI Chat SSE",
+                    AiProtocol::Anthropic => "Anthropic Messages SSE",
+                    AiProtocol::Gemini => "Gemini Stream SSE",
+                };
+
+                let field_block = |label: &str, hint: Option<&str>, input: AnyElement| {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(fp.ink))
+                                .child(label.to_owned()),
+                        )
+                        .child(input)
+                        .when_some(hint, |d, h| {
+                            d.child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(Hsla {
+                                        a: 0.72,
+                                        ..rgb(fp.muted).into()
+                                    })
+                                    .child(h.to_owned()),
+                            )
+                        })
+                };
+
+                body = body.child(setting_row(
+                    if en {
+                        "Enable AI writing assistant"
+                    } else {
+                        "启用 AI 写作助手"
+                    },
+                    if en {
+                        "Pure-Rust BYOK & local model streaming; turn off to hide all AI entry points"
+                    } else {
+                        "纯 Rust 原生直连模型流式引擎（BYOK / 本地 Ollama）；关闭后隐藏全部 AI 入口"
+                    },
+                    fp,
+                    UiSwitch::new("pref-ai-enabled", ai.enabled, "启用 AI 助手", fp)
+                        .on_click(cx.listener(|s, _, _, c| s.toggle_ai_enabled(c))),
+                ));
+
+                if ai.enabled {
+                    let mut preset_grid = div()
+                        .w_full()
+                        .pt(px(4.))
+                        .pb(px(6.))
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(6.));
+                    for (p_idx, preset) in AI_PRESETS.iter().enumerate() {
+                        let pid = preset.id;
+                        let selected = pid == ai.preset;
+                        let label = if en { preset.label_en } else { preset.label_zh };
+                        preset_grid = preset_grid.child(
+                            UiButton::new(("ai-preset", p_idx), label, fp)
+                                .scale(ButtonScale::Sm)
+                                .tone(if selected {
+                                    ButtonTone::Primary
+                                } else {
+                                    ButtonTone::Secondary
+                                })
+                                .on_click(cx.listener(move |s, _, w, c| {
+                                    s.select_ai_preset(pid, w, c);
+                                })),
+                        );
+                    }
+
+                    let mut model_chips = div()
+                        .w_full()
+                        .pt(px(4.))
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(6.));
+                    for (m_idx, &m) in active_preset.suggested_models.iter().enumerate() {
+                        let is_cur = effective_model == m;
+                        model_chips = model_chips.child(
+                            UiButton::new(("ai-model-chip", m_idx), m, fp)
+                                .scale(ButtonScale::Sm)
+                                .tone(if is_cur {
+                                    ButtonTone::Primary
+                                } else {
+                                    ButtonTone::Ghost
+                                })
+                                .on_click(cx.listener(move |s, _, w, c| {
+                                    s.apply_ai_model_chip(m, w, c);
+                                })),
+                        );
+                    }
+
+                    let key_hint = if !active_preset.requires_api_key {
+                        if en {
+                            "Optional for local Ollama or keyless proxies; stored in OS Keyring if provided"
+                        } else {
+                            "本地模型（如 Ollama）通常无需填写；如填写将安全存入系统密钥链"
+                        }
+                    } else if self.ai_key_has_saved {
+                        if en {
+                            "Saved securely in OS Keyring (isolated per provider, never written to preferences)"
+                        } else {
+                            "已安全存入系统密钥链（按服务商独立隔离保存，绝不写入明文配置文件）"
+                        }
+                    } else if en {
+                        "Stored securely in OS Keyring, isolated per provider"
+                    } else {
+                        "将安全存储于系统密钥链（Keychain / 凭据管理器），按服务商独立隔离"
+                    };
+
+                    let has_custom_url = !ai.base_url.trim().is_empty();
+                    let temp_bucket: u16 = if ai.temperature_x100 <= 45 {
+                        30
+                    } else if ai.temperature_x100 >= 90 {
+                        100
+                    } else {
+                        70
+                    };
+
+                    body = body
+                        .child(
+                            div()
+                                .pt(px(12.))
+                                .pb(px(5.))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(Hsla {
+                                            a: 0.72,
+                                            ..rgb(fp.muted).into()
+                                        })
+                                        .child(if en {
+                                            "Provider Preset"
+                                        } else {
+                                            "模型服务商"
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(7.))
+                                        .py(px(2.))
+                                        .rounded(px(5.))
+                                        .bg(rgb(fp.rail))
+                                        .border_1()
+                                        .border_color(Hsla {
+                                            a: 0.65,
+                                            ..rgb(fp.edge).into()
+                                        })
+                                        .text_size(px(10.5))
+                                        .text_color(rgb(fp.muted))
+                                        .child(protocol_badge),
+                                ),
+                        )
+                        .child(preset_grid)
+                        .child(
+                            div()
+                                .w_full()
+                                .py(px(8.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(12.))
+                                .child(field_block(
+                                    "API Key",
+                                    Some(key_hint),
+                                    UiTextField::new("ai-api-key-field", &self.ai_api_key, fp)
+                                        .height(34.)
+                                        .mask_toggle()
+                                        .recessed()
+                                        .aria_label("AI API Key")
+                                        .into_any_element(),
+                                ))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(5.))
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .flex()
+                                                .items_start()
+                                                .gap(px(10.))
+                                                .child(field_block(
+                                                    if en {
+                                                        "Primary Model"
+                                                    } else {
+                                                        "主模型（对话与改写）"
+                                                    },
+                                                    None,
+                                                    UiTextField::new(
+                                                        "ai-model-field",
+                                                        &self.ai_model,
+                                                        fp,
+                                                    )
+                                                    .height(34.)
+                                                    .clearable()
+                                                    .recessed()
+                                                    .aria_label("AI 主模型")
+                                                    .into_any_element(),
+                                                ))
+                                                .child(field_block(
+                                                    if en {
+                                                        "Fast Model (Optional)"
+                                                    } else {
+                                                        "续写轻量模型（可选）"
+                                                    },
+                                                    None,
+                                                    UiTextField::new(
+                                                        "ai-fast-model-field",
+                                                        &self.ai_fast_model,
+                                                        fp,
+                                                    )
+                                                    .height(34.)
+                                                    .clearable()
+                                                    .recessed()
+                                                    .aria_label("AI 轻量模型")
+                                                    .into_any_element(),
+                                                )),
+                                        )
+                                        .child(model_chips),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(5.))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .child(
+                                                    div()
+                                                        .text_size(px(12.))
+                                                        .text_color(rgb(fp.ink))
+                                                        .child(if en {
+                                                            "API Base URL"
+                                                        } else {
+                                                            "接口地址（Base URL）"
+                                                        }),
+                                                )
+                                                .when(has_custom_url, |d| {
+                                                    d.child(
+                                                        UiButton::new(
+                                                            "ai-reset-url",
+                                                            if en {
+                                                                "Restore default"
+                                                            } else {
+                                                                "恢复默认"
+                                                            },
+                                                            fp,
+                                                        )
+                                                        .scale(ButtonScale::Sm)
+                                                        .tone(ButtonTone::Ghost)
+                                                        .on_click(cx.listener(|s, _, w, c| {
+                                                            s.reset_ai_base_url(w, c);
+                                                        })),
+                                                    )
+                                                }),
+                                        )
+                                        .child(
+                                            UiTextField::new(
+                                                "ai-base-url-field",
+                                                &self.ai_base_url,
+                                                fp,
+                                            )
+                                            .height(34.)
+                                            .clearable()
+                                            .recessed()
+                                            .aria_label("AI 接口地址"),
+                                        ),
+                                ),
+                        )
+                        .child(setting_row(
+                            if en { "Creativity" } else { "生成风格（Temperature）" },
+                            if en {
+                                "Lower for precise technical edits, higher for brainstorming"
+                            } else {
+                                "严谨适合技术校对与格式整理，均衡适合日常写作，发散适合灵感脑暴"
+                            },
+                            fp,
+                            UiSegmented::render(
+                                "ai-temperature",
+                                if en {
+                                    &[
+                                        ("Precise 0.3", 30u16),
+                                        ("Balanced 0.7", 70u16),
+                                        ("Creative 1.0", 100u16),
+                                    ]
+                                } else {
+                                    &[
+                                        ("严谨 0.3", 30u16),
+                                        ("均衡 0.7", 70u16),
+                                        ("发散 1.0", 100u16),
+                                    ]
+                                },
+                                temp_bucket,
+                                fp,
+                                |s, t, _, c| s.set_ai_temperature(t, c),
+                                window,
+                                cx,
+                            ),
+                        ))
+                        .child(
+                            div()
+                                .w_full()
+                                .pt(px(10.))
+                                .pb(px(4.))
+                                .child(field_block(
+                                    if en {
+                                        "Writing Persona / System Prompt (Optional)"
+                                    } else {
+                                        "写作风格提示词（可选）"
+                                    },
+                                    Some(if en {
+                                        "Appended to MarkVerse's clean Markdown writing prompt for inline & chat requests"
+                                    } else {
+                                        "会附加到 MarkVerse 内置 Markdown 写作提示词之后，对行内改写与伴写对话同时生效"
+                                    }),
+                                    UiTextField::new(
+                                        "ai-system-prompt-field",
+                                        &self.ai_system_prompt,
+                                        fp,
+                                    )
+                                    .height(34.)
+                                    .clearable()
+                                    .recessed()
+                                    .aria_label("写作风格提示词")
+                                    .into_any_element(),
+                                )),
+                        )
+                        .child(
+                            div()
+                                .pt(px(12.))
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .child(
+                                    UiButton::new(
+                                        "ai-probe-btn",
+                                        if self.ai_probe_busy {
+                                            if en { "Stop Test" } else { "停止测试" }
+                                        } else if en {
+                                            "Test AI Connection"
+                                        } else {
+                                            "测试连接"
+                                        },
+                                        fp,
+                                    )
+                                    .tone(if self.ai_probe_busy {
+                                        ButtonTone::Secondary
+                                    } else {
+                                        ButtonTone::Primary
+                                    })
+                                    .scale(ButtonScale::Md)
+                                    .icon(if self.ai_probe_busy {
+                                        "close"
+                                    } else {
+                                        "sparkles"
+                                    })
+                                    .on_click(cx.listener(|s, _, _, c| {
+                                        s.probe_ai_connection(c);
+                                    })),
+                                )
+                                .when_some(self.ai_probe_status.clone(), |d, (ok, msg)| {
+                                    let status_color = if ok { 0x2F7D4A } else { fp.danger() };
+                                    d.child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .px(px(10.))
+                                            .py(px(6.))
+                                            .rounded(px(7.))
+                                            .bg(Hsla {
+                                                a: if fp.dark { 0.18 } else { 0.10 },
+                                                ..rgb(status_color).into()
+                                            })
+                                            .text_size(px(12.))
+                                            .text_color(rgb(status_color))
+                                            .child(msg),
+                                    )
+                                }),
+                        );
+                }
+            }
             _ => {
-                // ── Tab 5: 文件与快捷键 ──────────────────────────────────────
+                // ── Tab 6: 文件与快捷键 ──────────────────────────────────────
                 let mod_key = if cfg!(target_os = "macos") {
                     "⌘"
                 } else {

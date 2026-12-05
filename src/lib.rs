@@ -1,6 +1,7 @@
 //! MarkVerse's source-preserving native model and optional GPUI desktop client.
 //! Source/history and text-service contracts can be tested without a renderer.
 
+pub mod ai;
 pub mod document;
 pub mod editing;
 pub mod export;

@@ -173,6 +173,16 @@ pub struct Workbench {
     pub(super) s3_public_domain: Entity<InputState>,
     pub(super) s3_access_key: Entity<InputState>,
     pub(super) s3_secret_key: Entity<InputState>,
+    pub(super) ai_key_generation: u64,
+    pub(super) ai_key_has_saved: bool,
+    pub(super) ai_probe_busy: bool,
+    pub(super) ai_probe_abort: Option<crate::ai::AbortHandle>,
+    pub(super) ai_probe_status: Option<(bool, String)>,
+    pub(super) ai_base_url: Entity<InputState>,
+    pub(super) ai_model: Entity<InputState>,
+    pub(super) ai_fast_model: Entity<InputState>,
+    pub(super) ai_api_key: Entity<InputState>,
+    pub(super) ai_system_prompt: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
     preferences_store: Option<preferences::Store>,
     preferences_generation: u64,
@@ -305,6 +315,20 @@ impl Workbench {
             InputState::new(window, c)
                 .masked(true)
                 .placeholder("保存在系统密钥链，不写入明文配置")
+        });
+        let ai_base_url =
+            cx.new(|c| InputState::new(window, c).placeholder("https://api.deepseek.com/v1"));
+        let ai_model = cx.new(|c| InputState::new(window, c).placeholder("deepseek-chat"));
+        let ai_fast_model = cx.new(|c| {
+            InputState::new(window, c).placeholder("留空则复用主模型（建议填轻量快速模型）")
+        });
+        let ai_api_key = cx.new(|c| {
+            InputState::new(window, c)
+                .masked(true)
+                .placeholder("保存在系统密钥链，不写入明文配置")
+        });
+        let ai_system_prompt = cx.new(|c| {
+            InputState::new(window, c).placeholder("例如：保持克制准确的技术写作风格（可选）")
         });
         let secrets = crate::secrets::default_store(preview);
         let image_cache = crate::media::RemoteImageCache::new(preview);
@@ -451,6 +475,54 @@ impl Workbench {
                     s.persist_s3_secret(c);
                 }
             }),
+            cx.subscribe(&ai_base_url, |s, state, event: &InputEvent, c| {
+                if matches!(event, InputEvent::Change | InputEvent::Blur) {
+                    let val = state.read(c).value().trim().to_owned();
+                    let def = crate::ai::ai_preset(s.prefs.ai.preset).default_base_url;
+                    let normalized = if val == def { String::new() } else { val };
+                    if s.prefs.ai.base_url != normalized {
+                        s.prefs.ai.base_url = normalized;
+                        s.ai_probe_status = None;
+                        s.persist_preferences(c);
+                    }
+                }
+            }),
+            cx.subscribe(&ai_model, |s, state, event: &InputEvent, c| {
+                if matches!(event, InputEvent::Change | InputEvent::Blur) {
+                    let val = state.read(c).value().trim().to_owned();
+                    let def = crate::ai::ai_preset(s.prefs.ai.preset).default_model;
+                    let normalized = if val == def { String::new() } else { val };
+                    if s.prefs.ai.model != normalized {
+                        s.prefs.ai.model = normalized;
+                        s.ai_probe_status = None;
+                        s.persist_preferences(c);
+                    }
+                }
+            }),
+            cx.subscribe(&ai_fast_model, |s, state, event: &InputEvent, c| {
+                if matches!(event, InputEvent::Change | InputEvent::Blur) {
+                    let val = state.read(c).value().trim().to_owned();
+                    if s.prefs.ai.fast_model != val {
+                        s.prefs.ai.fast_model = val;
+                        s.persist_preferences(c);
+                    }
+                }
+            }),
+            cx.subscribe(&ai_api_key, |s, _, event: &InputEvent, c| {
+                if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                    s.ai_probe_status = None;
+                    s.persist_ai_api_key(c);
+                }
+            }),
+            cx.subscribe(&ai_system_prompt, |s, state, event: &InputEvent, c| {
+                if matches!(event, InputEvent::Change | InputEvent::Blur) {
+                    let val = state.read(c).value().trim().to_owned();
+                    if s.prefs.ai.system_prompt != val {
+                        s.prefs.ai.system_prompt = val;
+                        s.persist_preferences(c);
+                    }
+                }
+            }),
         ];
         let mut s = Self {
             tabs: vec![],
@@ -543,6 +615,16 @@ impl Workbench {
             s3_public_domain,
             s3_access_key,
             s3_secret_key,
+            ai_key_generation: 0,
+            ai_key_has_saved: false,
+            ai_probe_busy: false,
+            ai_probe_abort: None,
+            ai_probe_status: None,
+            ai_base_url,
+            ai_model,
+            ai_fast_model,
+            ai_api_key,
+            ai_system_prompt,
             _subscriptions: subscriptions,
             preferences_store: None,
             preferences_generation: 0,
@@ -594,6 +676,7 @@ impl Workbench {
         s.focus_writer(window, cx);
         s.restoring = false;
         s.sync_media_inputs_from_prefs(window, cx);
+        s.sync_ai_inputs_from_prefs(window, cx);
         if !preview {
             s.load_preferences(window, cx);
             s.load_s3_secret(window, cx);
@@ -1558,6 +1641,7 @@ impl Workbench {
             c,
         );
         self.sync_media_inputs_from_prefs(w, c);
+        self.sync_ai_inputs_from_prefs(w, c);
         self.sync_writers_preferences(c);
     }
     fn apply_active_palette(&mut self, w: &mut Window, c: &mut Context<Self>) {
