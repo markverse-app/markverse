@@ -674,6 +674,53 @@ impl ProseEngine {
                 && node.child(0).ty().name() == "image")
     }
 
+    /// If the collapsed caret sits directly after (`forward == false`) or directly before
+    /// (`forward == true`) a standalone image block, return that block's position so the
+    /// UI can select it on the first Backspace/Delete press before deleting on the second.
+    pub fn adjacent_image_block(&self, forward: bool) -> Option<usize> {
+        let sel = self.state.selection();
+        if !sel.empty() {
+            return None;
+        }
+        let head = sel.head();
+        let rpos = self.state.doc().resolve(head).ok()?;
+
+        // Inside a standalone image paragraph directly beside the image atom
+        if rpos.depth >= 1 && Self::is_standalone_image_block(rpos.parent()) {
+            let beside = if forward {
+                rpos.node_after()
+            } else {
+                rpos.node_before()
+            };
+            if beside.is_some_and(|n| n.ty().name() == "image") {
+                return Some(rpos.before(rpos.depth));
+            }
+        }
+
+        if rpos.depth < 1 || !rpos.parent().inline_content() {
+            return None;
+        }
+        let parent_depth = rpos.depth - 1;
+        let container = rpos.node(parent_depth);
+        let child_index = rpos.index(parent_depth);
+
+        if !forward && head == rpos.start(rpos.depth) && child_index > 0 {
+            let prev = container.child(child_index - 1);
+            if Self::is_standalone_image_block(prev) {
+                return Some(rpos.before(rpos.depth).saturating_sub(prev.node_size()));
+            }
+        } else if forward
+            && head == rpos.end(rpos.depth)
+            && child_index + 1 < container.child_count()
+        {
+            let next = container.child(child_index + 1);
+            if Self::is_standalone_image_block(next) {
+                return Some(rpos.after(rpos.depth));
+            }
+        }
+        None
+    }
+
     /// Delete an adjacent inline image atom or standalone image block before (`forward == false`)
     /// or after (`forward == true`) the collapsed caret in one undoable transaction.
     fn try_delete_adjacent_image(&mut self, forward: bool) -> bool {
@@ -1276,6 +1323,7 @@ impl ProseEngine {
         let Some(node) = self.state.doc().node_at(node_pos) else {
             return false;
         };
+        self.close_history();
         let end = node_pos + node.node_size();
         let mut tr = self.state.tr();
         let _ = tr.delete(node_pos, end);
@@ -1600,6 +1648,7 @@ impl ProseEngine {
             return false;
         };
 
+        self.close_history();
         let mut tr = self.state.tr();
         tr.set_origin(TransactionOrigin::Paste);
         if rpos.depth >= 1
@@ -2196,21 +2245,32 @@ mod tests {
         assert!(doc.undo());
         assert_eq!(doc.to_markdown().trim(), "第一段文字");
 
-        // 3. Pressing Backspace at the start of the line below an image deletes the image cleanly!
+        // 3. Two-step protective deletion: caret below image detects adjacent image block
+        //    (1st Backspace selects it in Writer; 2nd Backspace deletes it via delete_block_at)
         assert!(doc.insert_image("./assets/pic.png", "示例"));
         assert!(doc.to_markdown().contains("![示例](./assets/pic.png)"));
-        assert!(doc.delete_backward());
+        let img_block = doc.adjacent_image_block(false);
+        assert!(
+            img_block.is_some(),
+            "caret below image should detect image block"
+        );
+        assert!(doc.delete_block_at(img_block.unwrap()));
         assert!(
             !doc.to_markdown().contains("pic.png"),
-            "backspace after image should delete it: {:?}",
+            "deleting selected image block should remove it: {:?}",
             doc.to_markdown()
         );
         assert!(doc.undo());
         assert!(doc.to_markdown().contains("![示例](./assets/pic.png)"));
 
-        // 4. Pressing Delete at the end of the paragraph right above an image deletes the image too!
+        // 4. Caret at end of paragraph above image detects adjacent image block for Delete too
         let p1_end = doc.textblock_end(1);
         doc.set_text_selection(p1_end, p1_end);
+        let next_img = doc.adjacent_image_block(true);
+        assert!(
+            next_img.is_some(),
+            "caret above image should detect image block"
+        );
         assert!(doc.delete_forward());
         assert!(
             !doc.to_markdown().contains("pic.png"),

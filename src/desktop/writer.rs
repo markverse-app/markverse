@@ -1764,6 +1764,13 @@ impl Render for Writer {
                         return;
                     }
                     if s.is_prose_mode() {
+                        // First Backspace below an image selects it; second press deletes it.
+                        if let Some(img_pos) = s.prose.adjacent_image_block(false) {
+                            s.slash = None;
+                            s.selected_image = Some(img_pos);
+                            c.notify();
+                            return;
+                        }
                         if s.prose.delete_backward() {
                             s.after_prose_edit(w, c);
                         }
@@ -1784,6 +1791,13 @@ impl Render for Writer {
                         return;
                     }
                     if s.is_prose_mode() {
+                        // First Delete above an image selects it; second press deletes it.
+                        if let Some(img_pos) = s.prose.adjacent_image_block(true) {
+                            s.slash = None;
+                            s.selected_image = Some(img_pos);
+                            c.notify();
+                            return;
+                        }
                         if s.prose.delete_forward() {
                             s.after_prose_edit(w, c);
                         }
