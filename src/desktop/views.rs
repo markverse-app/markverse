@@ -196,13 +196,6 @@ impl Workbench {
             )
             .on_click(cx.listener(move |s, _, w, c| s.set_mode(false, !is_preview, w, c)));
 
-        let sidebar_title = self
-            .folder
-            .as_ref()
-            .and_then(|f| f.file_name())
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "文档书架".into());
-
         // Centered smart breadcrumb path (ancestors in soft muted ink, filename in crisp ink)
         let mut crumb_inner = div()
             .flex()
@@ -317,22 +310,11 @@ impl Workbench {
                                                 .min_w_0()
                                                 .flex()
                                                 .items_center()
-                                                .gap(px(6.))
-                                                .text_size(px(ui - 0.5))
-                                                .font_weight(FontWeight::NORMAL)
-                                                .text_color(rgb(p.muted))
-                                                .child(
-                                                    icon("folder")
-                                                        .with_size(px(14.))
-                                                        .flex_shrink_0(),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .text_ellipsis()
-                                                        .child(sidebar_title),
-                                                ),
+                                                .text_size(px(ui))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(p.ink))
+                                                .text_ellipsis()
+                                                .child("MarkVerse"),
                                         )
                                         .child(
                                             button(
