@@ -274,6 +274,7 @@ impl Workbench {
                     .flex_1()
                     .w_full()
                     .h_full()
+                    .overflow_hidden()
                     .opacity(chrome_opacity)
                     .min_w_0()
                     .when(sidebar_w > 0.5, |d| {
@@ -720,8 +721,10 @@ impl Workbench {
 
         div()
             .id("tab-strip")
+            .w_0()
             .flex_1()
             .min_w_0()
+            .overflow_hidden()
             .h_full()
             .pt(px(7.))
             .pl(px(6.))
@@ -731,6 +734,7 @@ impl Workbench {
                 div()
                     .id("tabs")
                     .role(Role::TabList)
+                    .w_0()
                     .flex_1()
                     .min_w_0()
                     .h_full()
