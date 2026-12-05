@@ -35,7 +35,7 @@ required-features = ["render-check"]
 [dependencies]
 pulldown-cmark = { version = "=0.13.6", default-features = false }
 markdown = "=1.0.0"
-html5ever = "=0.27.0"
+html5ever = "=0.40.1"
 markup5ever_rcdom = "=0.3.0"
 log = "=0.4.35"
 unicode-segmentation = "=1.13.3"
