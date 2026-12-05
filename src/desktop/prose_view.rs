@@ -4048,6 +4048,8 @@ fn render_image_card(
             .into_any_element()
     } else {
         let caption = if alt.is_empty() { src.clone() } else { alt };
+        let is_selected =
+            !writer.read_only && delete_pos.is_some() && writer.selected_image == delete_pos;
         div()
             .w_full()
             .my(px(6.))
@@ -4056,9 +4058,13 @@ fn render_image_card(
             .rounded(px(7.))
             .bg(rgb(p.rail))
             .border_1()
-            .border_color(Hsla {
-                a: 0.50,
-                ..rgb(p.edge).into()
+            .border_color(if is_selected {
+                rgb(p.accent).into()
+            } else {
+                Hsla {
+                    a: 0.50,
+                    ..rgb(p.edge).into()
+                }
             })
             .flex()
             .items_center()

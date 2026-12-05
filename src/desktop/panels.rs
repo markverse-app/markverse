@@ -51,9 +51,9 @@ impl Workbench {
             Panel::ContextMenu => {
                 let readonly = self.writer().read(cx).read_only;
                 if readonly {
-                    (7..10).collect()
+                    (7..11).collect()
                 } else {
-                    (0..10).collect()
+                    (0..11).collect()
                 }
             }
             Panel::Recent => {
@@ -263,7 +263,8 @@ impl Workbench {
                         self.toggle_typewriter(w, c);
                         self.dismiss(w, c);
                     }
-                    9 => self.export_html(w, c),
+                    9 => self.copy_as_html(w, c),
+                    10 => self.export_html(w, c),
                     _ => {}
                 }
             }
@@ -1155,11 +1156,19 @@ impl Workbench {
                         })),
                 )
                 .child(
+                    UiMenuRow::new("ctx-copy-html", "复制为 HTML", p)
+                        .compact()
+                        .icon("copy")
+                        .highlighted(highlighted == Some(9))
+                        .on_hover(hover_sync(9))
+                        .on_click(cx.listener(|s, _, w, c| s.copy_as_html(w, c))),
+                )
+                .child(
                     UiMenuRow::new("ctx-export", "导出主题化 HTML…", p)
                         .compact()
                         .icon("read")
-                        .highlighted(highlighted == Some(9))
-                        .on_hover(hover_sync(9))
+                        .highlighted(highlighted == Some(10))
+                        .on_hover(hover_sync(10))
                         .on_click(cx.listener(|s, _, w, c| s.export_html(w, c))),
                 )
                 .into_any_element()
@@ -1741,6 +1750,149 @@ impl Workbench {
                     .on_click(cx.listener(|s, _, w, c| s.apply_entry(false, w, c))),
             )
             .into_any_element(),
+
+            Panel::SidebarFile { path, directory } => {
+                let p_rename = path.clone();
+                let p_reveal = path.clone();
+                let p_copy = path.clone();
+                let p_delete = path.clone();
+                UiMenu::new(
+                    "文件操作",
+                    p,
+                    self.panel_anchor,
+                    216.0,
+                    self.panel_focus.clone(),
+                    progress,
+                    interactive,
+                    make_dismiss(),
+                )
+                .headerless()
+                .compact()
+                .child(
+                    UiMenuRow::new("sb-rename", "重命名…", p)
+                        .compact()
+                        .icon("edit")
+                        .on_click(cx.listener(move |s, _, w, c| {
+                            s.open_rename_file(p_rename.clone(), w, c);
+                        })),
+                )
+                .child(
+                    UiMenuRow::new("sb-reveal", "在文件管理器中显示", p)
+                        .compact()
+                        .icon("folder")
+                        .on_click(cx.listener(move |s, _, w, c| {
+                            s.reveal_in_file_manager(&p_reveal);
+                            s.dismiss(w, c);
+                        })),
+                )
+                .child(
+                    UiMenuRow::new("sb-copy-path", "复制路径", p)
+                        .compact()
+                        .icon("copy")
+                        .on_click(cx.listener(move |s, _, w, c| {
+                            c.write_to_clipboard(ClipboardItem::new_string(
+                                p_copy.to_string_lossy().into_owned(),
+                            ));
+                            s.notice = Some("已复制文件路径".into());
+                            s.dismiss(w, c);
+                        })),
+                )
+                .when(!directory, |m| {
+                    m.separator(p).child(
+                        UiMenuRow::new("sb-delete", "删除文件…", p)
+                            .compact()
+                            .icon("trash")
+                            .danger(true)
+                            .on_click(cx.listener(move |s, _, w, c| {
+                                s.show_panel(Panel::DeleteFile(p_delete.clone()), w, c);
+                            })),
+                    )
+                })
+                .into_any_element()
+            }
+
+            Panel::RenameFile(old_path) => {
+                let old_submit = old_path.clone();
+                UiDialog::new(
+                    "重命名",
+                    p,
+                    self.panel_focus.clone(),
+                    progress,
+                    interactive,
+                    make_dismiss(),
+                )
+                .subtitle("输入新的文件或文件夹名称（已打开的标签路径会自动同步更新）")
+                .width(420.0)
+                .body_child(
+                    UiTextField::new("rename-file-input", &self.new_file_name, p)
+                        .height(36.)
+                        .aria_label("新名称"),
+                )
+                .body_when_some(self.entry_error.clone(), |d, err| {
+                    d.body_child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(rgb(p.danger()))
+                            .child(err),
+                    )
+                })
+                .footer_right(
+                    UiButton::new("rename-cancel", "取消", p)
+                        .tone(ButtonTone::Secondary)
+                        .scale(ButtonScale::Lg)
+                        .on_click(cx.listener(|s, _, w, c| s.dismiss(w, c))),
+                )
+                .footer_right(
+                    UiButton::new("rename-confirm", "确定重命名", p)
+                        .tone(ButtonTone::Primary)
+                        .scale(ButtonScale::Lg)
+                        .on_click(cx.listener(move |s, _, w, c| {
+                            s.confirm_rename_file(old_submit.clone(), w, c);
+                        })),
+                )
+                .into_any_element()
+            }
+
+            Panel::DeleteFile(path) => {
+                let name = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                let del_path = path.clone();
+                UiDialog::new(
+                    "确认删除文件",
+                    p,
+                    self.panel_focus.clone(),
+                    progress,
+                    interactive,
+                    make_dismiss(),
+                )
+                .tone(DialogTone::Danger)
+                .width(420.0)
+                .body_child(
+                    div()
+                        .text_size(px(13.5))
+                        .line_height(px(21.))
+                        .text_color(rgb(p.ink))
+                        .child(format!("确定要永久删除「{name}」吗？此操作无法撤销。")),
+                )
+                .footer_right(
+                    UiButton::new("del-cancel", "取消", p)
+                        .tone(ButtonTone::Secondary)
+                        .scale(ButtonScale::Lg)
+                        .on_click(cx.listener(|s, _, w, c| s.dismiss(w, c))),
+                )
+                .footer_right(
+                    UiButton::new("del-confirm", "永久删除", p)
+                        .tone(ButtonTone::Danger)
+                        .scale(ButtonScale::Lg)
+                        .on_click(cx.listener(move |s, _, w, c| {
+                            s.confirm_delete_file(del_path.clone(), w, c);
+                        })),
+                )
+                .into_any_element()
+            }
 
             Panel::NewFile => UiDialog::new(
                 "新建 Markdown 笔记",

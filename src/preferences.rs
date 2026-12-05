@@ -407,6 +407,8 @@ pub struct Preferences {
 
     // ── Files ───────────────────────────────────────────────────────────────
     pub line_ending: LineEndingPref,
+    /// Automatically save named, non-conflicting dirty documents after typing idle.
+    pub autosave: bool,
 
     // ── Media & Image Storage ───────────────────────────────────────────────
     pub media: MediaPreferences,
@@ -444,6 +446,7 @@ impl Default for Preferences {
             auto_pairs: true,
             tab_size: 2,
             line_ending: LineEndingPref::Auto,
+            autosave: false,
             media: MediaPreferences::default(),
             ai: AiPreferences::default(),
         }
@@ -622,6 +625,9 @@ impl Preferences {
                     result.line_ending = LineEndingPref::parse(value)
                         .ok_or_else(|| io::Error::other("未知换行符配置"))?;
                 }
+                "autosave" => {
+                    result.autosave = value.parse().map_err(io::Error::other)?;
+                }
                 "media_storage" => {
                     result.media.storage = ImageStorageMode::parse(value)
                         .ok_or_else(|| io::Error::other("未知图片存储方式"))?;
@@ -771,6 +777,7 @@ typewriter={}\n\
 auto_pairs={}\n\
 tab_size={}\n\
 line_ending={}\n\
+autosave={}\n\
 media_storage={}\n\
 media_local_layout={}\n\
 media_local_custom_dir={}\n\
@@ -819,6 +826,7 @@ ai_system_prompt={}\n",
             self.auto_pairs,
             self.tab_size,
             self.line_ending.as_str(),
+            self.autosave,
             self.media.storage.as_str(),
             self.media.local_layout.as_str(),
             sanitize_setting_str(&self.media.local_custom_dir),
@@ -1089,6 +1097,7 @@ mod tests {
             auto_pairs: false,
             tab_size: 4,
             line_ending: LineEndingPref::Lf,
+            autosave: true,
             system: false,
             media: MediaPreferences {
                 storage: ImageStorageMode::S3,

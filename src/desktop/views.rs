@@ -1323,6 +1323,22 @@ impl Workbench {
                                     )
                                 }),
                         )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener({
+                                let right_path = path.clone();
+                                move |s, ev: &MouseDownEvent, w, c| {
+                                    c.stop_propagation();
+                                    s.open_sidebar_menu(
+                                        right_path.clone(),
+                                        directory,
+                                        ev.position,
+                                        w,
+                                        c,
+                                    );
+                                }
+                            }),
+                        )
                         .on_click(cx.listener(move |s, _, w, c| {
                             if directory {
                                 if !s.collapsed.remove(&path) {
@@ -1352,6 +1368,16 @@ impl Workbench {
                     );
                 }
                 entries = entries.child(row_wrap);
+            }
+            if self.files.len() >= 2000 {
+                entries = entries.child(
+                    div()
+                        .px(px(14.))
+                        .py(px(6.))
+                        .text_size(px(11.))
+                        .text_color(rgb(p.muted))
+                        .child("目录文件过多，已仅显示前 2000 项（可用筛选或 Ctrl+P 定位）"),
+                );
             }
         }
 

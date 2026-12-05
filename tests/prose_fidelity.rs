@@ -252,3 +252,41 @@ fn backspace_at_heading_start_after_html_block_never_merges_into_html() {
     assert!(!engine.delete_backward());
     assert_eq!(engine.to_markdown(), "</div>\n\n为什么选择 MarkVerse?\n");
 }
+
+#[test]
+fn backspace_at_heading_start_below_image_peels_heading_before_touching_image() {
+    let source = "![MarkVerse](resources/icon.png)\n\n# MarkVerse\n";
+    let mut engine = ProseEngine::from_markdown(source);
+    assert!(engine.select_text_match("MarkVerse", 0));
+    let start = engine.selection().from();
+    assert!(engine.set_text_selection(start, start));
+    // While still a heading, adjacent_image_block must NOT intercept Backspace.
+    assert_eq!(engine.adjacent_image_block(false), None);
+    // First Backspace peels `# MarkVerse` -> plain paragraph, keeping the image intact.
+    assert!(engine.delete_backward());
+    assert_eq!(
+        engine.to_markdown(),
+        "![MarkVerse](resources/icon.png)\n\nMarkVerse\n"
+    );
+    // Now that it is a plain paragraph at offset 0, adjacent_image_block detects the image above.
+    assert!(engine.adjacent_image_block(false).is_some());
+}
+
+#[test]
+fn copy_as_html_and_smart_html_paste() {
+    let engine =
+        ProseEngine::from_markdown("# 标题\n\n一段 **加粗** 和 [链接](https://example.com)。\n");
+    let html = engine.selected_html();
+    assert!(html.contains("<h1>标题</h1>"), "got: {html}");
+    assert!(html.contains("<strong>加粗</strong>"), "got: {html}");
+    assert!(html.contains("href=\"https://example.com\""), "got: {html}");
+
+    let mut target = ProseEngine::from_markdown("");
+    assert!(
+        target.paste_text("<h2>粘贴标题</h2><p>包含 <strong>粗体</strong> 与 <em>斜体</em></p>")
+    );
+    let md = target.to_markdown();
+    assert!(md.contains("## 粘贴标题"), "got: {md}");
+    assert!(md.contains("**粗体**"), "got: {md}");
+    assert!(md.contains("*斜体*"), "got: {md}");
+}

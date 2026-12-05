@@ -2485,6 +2485,31 @@ impl Workbench {
                 body = body
                     .child(setting_row(
                         if en {
+                            "Auto-save named documents"
+                        } else {
+                            "自动保存已命名文档"
+                        },
+                        if en {
+                            "Automatically save dirty files after ~2s of idle typing (preserves external-change conflict protection)"
+                        } else {
+                            "停止输入约 2 秒后自动保存到原文件，仍保留外部修改冲突保护"
+                        },
+                        fp,
+                        UiSwitch::new(
+                            "pref-autosave",
+                            self.prefs.autosave,
+                            "自动保存已命名文档",
+                            fp,
+                        )
+                        .on_click(
+                            cx.listener(|s, _, _, c| {
+                                let next = !s.prefs.autosave;
+                                s.set_autosave(next, c);
+                            }),
+                        ),
+                    ))
+                    .child(setting_row(
+                        if en {
                             "Default line ending on save"
                         } else {
                             "保存时换行符风格"

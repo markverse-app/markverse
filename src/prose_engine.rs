@@ -8,7 +8,10 @@
 use crate::rich_editor::{
     commands::BoxCommand,
     extensions::{ExtensionManager, kit, redo, undo},
-    formats::{BlockSpan, DocFormat, MarkdownFormat, MarkdownNames},
+    formats::{
+        BlockSpan, DocFormat, DomParser, MarkdownFormat, MarkdownNames, ParseOptions, doc_to_html,
+        fragment_to_html,
+    },
     model::{Attrs, Fragment, Node, Schema, Slice, utf16_len},
     state::{
         AllSelection, EditorState, EditorStateConfig, KeyEvent, Selection, TextSelection,
@@ -566,24 +569,37 @@ impl ProseEngine {
             return self.apply(tr);
         }
 
-        let looks_markdown = normalized.contains('\n')
-            || normalized.contains("**")
-            || normalized.contains("~~")
-            || normalized.contains("==")
-            || normalized.contains('`')
-            || (normalized.contains('[') && normalized.contains("]("))
-            || trimmed.starts_with("# ")
-            || trimmed.starts_with("## ")
-            || trimmed.starts_with("### ")
-            || trimmed.starts_with("> ")
-            || trimmed.starts_with("- ")
-            || trimmed.starts_with("+ ")
-            || trimmed.as_bytes().first().is_some_and(u8::is_ascii_digit) && trimmed.contains(". ");
+        let looks_html = looks_like_html_fragment(trimmed);
+        let looks_markdown = !looks_html
+            && (normalized.contains('\n')
+                || normalized.contains("**")
+                || normalized.contains("~~")
+                || normalized.contains("==")
+                || normalized.contains('`')
+                || (normalized.contains('[') && normalized.contains("]("))
+                || trimmed.starts_with("# ")
+                || trimmed.starts_with("## ")
+                || trimmed.starts_with("### ")
+                || trimmed.starts_with("> ")
+                || trimmed.starts_with("- ")
+                || trimmed.starts_with("+ ")
+                || trimmed.as_bytes().first().is_some_and(u8::is_ascii_digit)
+                    && trimmed.contains(". "));
 
-        if looks_markdown
-            && let Ok(parsed) = self.markdown.parse(self.state.schema(), &normalized)
-            && parsed.child_count() > 0
-        {
+        let parsed_doc = if looks_html {
+            let doc = DomParser::from_schema(self.state.schema())
+                .parse(&normalized, &ParseOptions::default());
+            (doc.child_count() > 0).then_some(doc)
+        } else if looks_markdown {
+            self.markdown
+                .parse(self.state.schema(), &normalized)
+                .ok()
+                .filter(|d| d.child_count() > 0)
+        } else {
+            None
+        };
+
+        if let Some(parsed) = parsed_doc {
             let doc_size = self.state.doc().content().size();
             let all_selected =
                 self.state.selection().from() == 0 && self.state.selection().to() >= doc_size;
@@ -880,6 +896,24 @@ impl ProseEngine {
         }
     }
 
+    /// Clean semantic HTML for the current selection, or the full document when
+    /// no selection is active (for "Copy as HTML").
+    pub fn selected_html(&self) -> String {
+        let sel = self.state.selection();
+        let doc = self.state.doc();
+        let doc_size = doc.content().size();
+        if sel.empty() || (sel.from() <= 1 && sel.to() >= doc_size.saturating_sub(1)) {
+            return doc_to_html(doc);
+        }
+        let Ok(slice) = doc.slice(sel.from(), sel.to(), false) else {
+            return doc_to_html(doc);
+        };
+        if slice.content.child_count() == 0 {
+            return String::new();
+        }
+        fragment_to_html(&slice.content, self.state.schema())
+    }
+
     /// Delete the current selection (for cut).
     pub fn delete_selection(&mut self) -> bool {
         if self.state.selection().empty() {
@@ -905,12 +939,9 @@ impl ProseEngine {
             self.close_history();
             self.last_op_was_delete = true;
         }
-        if self.state.selection().empty() && self.try_delete_adjacent_image(false) {
-            return true;
-        }
-        // Guard block-start Backspace BEFORE ProseMirror's `join_backward`:
-        // 1. At the start of a heading, peel heading -> paragraph first instead of
-        //    merging the heading text into whatever block sits above it.
+        // Guard block-start Backspace BEFORE image deletion and ProseMirror's `join_backward`:
+        // 1. At the start of a heading, ALWAYS peel heading -> paragraph first instead of
+        //    touching whatever block (image, codeBlock, etc.) sits above it.
         // 2. Never merge prose into a preceding codeBlock / raw HTML / YAML / Math block.
         if self.state.selection().empty() {
             let head = self.state.selection().head();
@@ -938,6 +969,9 @@ impl ProseEngine {
                     }
                 }
             }
+        }
+        if self.state.selection().empty() && self.try_delete_adjacent_image(false) {
+            return true;
         }
         if self.handle_key("Backspace") {
             return true;
@@ -1056,7 +1090,12 @@ impl ProseEngine {
         let container = rpos.node(parent_depth);
         let child_index = rpos.index(parent_depth);
 
-        if !forward && head == rpos.start(rpos.depth) && child_index > 0 {
+        if !forward
+            && head == rpos.start(rpos.depth)
+            && child_index > 0
+            && rpos.depth == 1
+            && rpos.parent().ty().name() == "paragraph"
+        {
             let prev = container.child(child_index - 1);
             if Self::is_standalone_image_block(prev) {
                 return Some(rpos.before(rpos.depth).saturating_sub(prev.node_size()));
@@ -1116,7 +1155,12 @@ impl ProseEngine {
         let container = rpos.node(parent_depth);
         let child_index = rpos.index(parent_depth);
 
-        if !forward && head == rpos.start(rpos.depth) && child_index > 0 {
+        if !forward
+            && head == rpos.start(rpos.depth)
+            && child_index > 0
+            && rpos.depth == 1
+            && rpos.parent().ty().name() == "paragraph"
+        {
             let prev = container.child(child_index - 1);
             if Self::is_standalone_image_block(prev) {
                 let block_end = rpos.before(rpos.depth);
@@ -2580,6 +2624,40 @@ fn preview_label_for_node(node: &Node, list_kind: Option<&str>) -> String {
         out.push(if ch == '\n' { ' ' } else { ch });
     }
     out
+}
+
+/// Heuristic: does pasted clipboard text look like structured HTML markup
+/// (e.g. copied from a browser, rich editor or HTML snippet) rather than plain
+/// prose containing angle brackets like `Vec<String>`?
+fn looks_like_html_fragment(trimmed: &str) -> bool {
+    if !trimmed.starts_with('<') || !trimmed.ends_with('>') {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    const TAGS: &[&str] = &[
+        "</p>",
+        "</h1>",
+        "</h2>",
+        "</h3>",
+        "</h4>",
+        "</h5>",
+        "</h6>",
+        "</strong>",
+        "</b>",
+        "</em>",
+        "</i>",
+        "</a>",
+        "</ul>",
+        "</ol>",
+        "</li>",
+        "</table>",
+        "</blockquote>",
+        "</pre>",
+        "</code>",
+        "</div>",
+        "</span>",
+    ];
+    TAGS.iter().any(|tag| lower.contains(tag))
 }
 
 #[cfg(test)]

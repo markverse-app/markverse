@@ -89,6 +89,12 @@ pub(super) enum Panel {
     CommandPalette,
     FolderSearch,
     ContextMenu,
+    SidebarFile {
+        path: PathBuf,
+        directory: bool,
+    },
+    RenameFile(PathBuf),
+    DeleteFile(PathBuf),
     NewFile,
     ImageLightbox {
         path: PathBuf,
@@ -467,7 +473,10 @@ impl Workbench {
             ),
             cx.subscribe_in(&new_file_name, window, |s, _, event, w, c| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
-                    s.create_folder_file(w, c);
+                    match s.panel.clone() {
+                        Some(Panel::RenameFile(old)) => s.confirm_rename_file(old, w, c),
+                        _ => s.create_folder_file(w, c),
+                    }
                 }
             }),
             cx.subscribe_in(&entry_value, window, |s, _, event, w, c| {
@@ -2124,6 +2133,11 @@ impl Workbench {
             .update(c, |writer, c| writer.mode(source, read_only, w, c));
         c.notify();
     }
+    pub(super) fn set_autosave(&mut self, on: bool, c: &mut Context<Self>) {
+        self.prefs.autosave = on;
+        c.notify();
+        self.persist_preferences(c);
+    }
     pub(super) fn toggle_paragraph_focus(&mut self, c: &mut Context<Self>) {
         self.paragraph_focus = !self.paragraph_focus;
         for tab in &self.tabs {
@@ -2168,6 +2182,167 @@ impl Workbench {
         self.panel = Some(Panel::NewFile);
         w.focus(&self.new_file_name.focus_handle(c), c);
         c.notify();
+    }
+    pub(super) fn open_sidebar_menu(
+        &mut self,
+        path: PathBuf,
+        directory: bool,
+        pos: Point<Pixels>,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        self.cancel_input(w, c);
+        self.panel_anchor = pos;
+        self.panel_epoch = self.panel_epoch.wrapping_add(1);
+        self.panel_highlight = None;
+        self.panel = Some(Panel::SidebarFile { path, directory });
+        w.focus(&self.panel_focus, c);
+        c.notify();
+    }
+    pub(super) fn open_rename_file(
+        &mut self,
+        path: PathBuf,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        let current = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        self.entry_error = None;
+        self.new_file_name
+            .update(c, |input, c| input.set_value(&current, w, c));
+        self.panel = Some(Panel::RenameFile(path));
+        w.focus(&self.new_file_name.focus_handle(c), c);
+        c.notify();
+    }
+    pub(super) fn confirm_rename_file(
+        &mut self,
+        old_path: PathBuf,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        let raw = self.new_file_name.read(c).value().trim().to_owned();
+        if raw.is_empty() || raw.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) {
+            self.entry_error = Some("请输入合法名称（不含路径分隔符或特殊字符）".into());
+            c.notify();
+            return;
+        }
+        let Some(parent) = old_path.parent() else {
+            return;
+        };
+        let new_path = parent.join(&raw);
+        if new_path == old_path {
+            self.dismiss(w, c);
+            return;
+        }
+        if new_path.exists() {
+            self.entry_error = Some("目标位置已存在同名文件或文件夹".into());
+            c.notify();
+            return;
+        }
+        let old_c = old_path.clone();
+        let new_c = new_path.clone();
+        let worker = c
+            .background_executor()
+            .spawn(async move { std::fs::rename(&old_c, &new_c) });
+        c.spawn_in(w, async move |this, c| {
+            let result = worker.await;
+            let _ = this.update_in(c, |s, w, c| match result {
+                Ok(()) => {
+                    let old_key = super::recent_path_key(&old_path.to_string_lossy());
+                    for tab in &mut s.tabs {
+                        if tab.path.as_ref().is_some_and(|p| {
+                            super::recent_path_key(&p.to_string_lossy()) == old_key
+                        }) {
+                            tab.path = Some(new_path.clone());
+                            tab.name = raw.clone();
+                            if let Some(f) = &mut tab.file {
+                                f.path = new_path.clone();
+                            }
+                            let base = new_path.parent().map(PathBuf::from);
+                            tab.writer.update(c, |wr, _| wr.base_dir = base);
+                        }
+                    }
+                    s.panel = None;
+                    s.entry_error = None;
+                    s.notice = Some(format!("已重命名为：{raw}"));
+                    if let Some(dir) = s.folder.clone() {
+                        s.load_folder_quiet(dir, w, c);
+                    }
+                    s.session_changed();
+                    c.notify();
+                }
+                Err(error) => {
+                    s.entry_error = Some(format!("重命名失败：{error}"));
+                    c.notify();
+                }
+            });
+        })
+        .detach();
+    }
+    pub(super) fn reveal_in_file_manager(&self, path: &std::path::Path) {
+        #[cfg(target_os = "windows")]
+        {
+            let _ = std::process::Command::new("explorer")
+                .arg(format!("/select,{}", path.display()))
+                .spawn();
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = std::process::Command::new("open")
+                .args(["-R", &path.to_string_lossy()])
+                .spawn();
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        {
+            let target = if path.is_dir() {
+                path
+            } else {
+                path.parent().unwrap_or(path)
+            };
+            let _ = std::process::Command::new("xdg-open").arg(target).spawn();
+        }
+    }
+    pub(super) fn confirm_delete_file(
+        &mut self,
+        path: PathBuf,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        let target = path.clone();
+        let worker = c
+            .background_executor()
+            .spawn(async move { std::fs::remove_file(&target) });
+        c.spawn_in(w, async move |this, c| {
+            let result = worker.await;
+            let _ = this.update_in(c, |s, w, c| match result {
+                Ok(()) => {
+                    let del_key = super::recent_path_key(&path.to_string_lossy());
+                    if let Some(idx) = s.tabs.iter().position(|t| {
+                        t.path.as_ref().is_some_and(|p| {
+                            super::recent_path_key(&p.to_string_lossy()) == del_key
+                        })
+                    }) {
+                        s.discard_close(idx, false, w, c);
+                    }
+                    s.panel = None;
+                    s.notice = Some(format!(
+                        "已删除：{}",
+                        path.file_name().unwrap_or_default().to_string_lossy()
+                    ));
+                    if let Some(dir) = s.folder.clone() {
+                        s.load_folder_quiet(dir, w, c);
+                    }
+                    c.notify();
+                }
+                Err(error) => {
+                    s.show_panel(Panel::Error(format!("删除文件失败：{error}")), w, c);
+                }
+            });
+        })
+        .detach();
     }
     pub(super) fn create_folder_file(&mut self, w: &mut Window, c: &mut Context<Self>) {
         let Some(folder) = self.folder.clone() else {
@@ -2219,6 +2394,21 @@ impl Workbench {
             });
         })
         .detach();
+    }
+    pub(super) fn copy_as_html(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        let html = {
+            let writer = self.writer().read(c);
+            if writer.is_prose_mode() {
+                writer.prose.selected_html()
+            } else {
+                let source = writer.editor.document.source().to_owned();
+                crate::prose_engine::ProseEngine::from_markdown(&source).selected_html()
+            }
+        };
+        c.write_to_clipboard(ClipboardItem::new_string(html));
+        self.dismiss(w, c);
+        self.notice = Some("已复制为 HTML".into());
+        c.notify();
     }
     pub(super) fn export_html(&mut self, w: &mut Window, c: &mut Context<Self>) {
         let p = self.p();
@@ -2284,6 +2474,28 @@ impl Workbench {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(2500))
                     .await;
+                // Optional idle autosave for named, clean-conflict dirty tabs.
+                let _ = this.update_in(cx, |s, w, c| {
+                    if s.prefs.autosave
+                        && s.session_last_change.elapsed() >= std::time::Duration::from_millis(1500)
+                    {
+                        let to_save: Vec<usize> = s
+                            .tabs
+                            .iter()
+                            .filter(|t| {
+                                t.file.is_some()
+                                    && !t.saving
+                                    && !t.conflict
+                                    && !t.recovered
+                                    && t.dirty(c)
+                            })
+                            .map(|t| t.id)
+                            .collect();
+                        for tab_id in to_save {
+                            s.write_document(tab_id, None, None, w, c);
+                        }
+                    }
+                });
                 let targets: Vec<(usize, PathBuf, Arc<str>, u64, bool)> =
                     match this.read_with(cx, |s, c| {
                         s.tabs
@@ -2640,6 +2852,7 @@ impl Workbench {
                 "---",
                 CommandAction::InsertBlock(9),
             ),
+            ("copy", "复制为 HTML", "", CommandAction::CopyAsHtml),
             (
                 "read",
                 "导出主题化 HTML…",
@@ -2799,6 +3012,7 @@ impl Workbench {
                 self.writer().update(c, |writer, c| writer.block(idx, w, c));
                 self.focus_writer(w, c);
             }
+            CommandAction::CopyAsHtml => self.copy_as_html(w, c),
             CommandAction::ExportHtml => self.export_html(w, c),
             CommandAction::ToggleSidebar => {
                 self.sidebar = !self.sidebar;
@@ -2851,6 +3065,7 @@ pub(super) enum CommandAction {
     ToggleTypewriter,
     InsertImage,
     InsertBlock(usize),
+    CopyAsHtml,
     ExportHtml,
     ToggleSidebar,
     ToggleAiDrawer,
