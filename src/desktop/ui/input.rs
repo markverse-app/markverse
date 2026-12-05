@@ -8,7 +8,7 @@ use gpui_kit::{
     component::{
         Sizable,
         button::{Button, ButtonCustomVariant, ButtonVariants},
-        input::{Input, InputState},
+        input::{Input, InputState, Textarea, TextareaState},
     },
     prelude::*,
     *,
@@ -233,6 +233,135 @@ impl RenderOnce for UiTextField {
                     .when(self.clearable && has_value, |d| {
                         d.child(div().flex_shrink_0().child(clear_btn))
                     }),
+            )
+    }
+}
+
+/// MarkVerse native multi-line textarea wrapping `gpui_kit::Textarea` inside the
+/// same animated focus-halo & recessed surface language as [`UiTextField`].
+#[derive(IntoElement)]
+pub(crate) struct UiTextArea {
+    id: ElementId,
+    state: Entity<TextareaState>,
+    palette: Palette,
+    height: f32,
+    recessed: bool,
+    aria_label: Option<SharedString>,
+}
+
+impl UiTextArea {
+    pub fn new(id: impl Into<ElementId>, state: &Entity<TextareaState>, palette: Palette) -> Self {
+        Self {
+            id: id.into(),
+            state: state.clone(),
+            palette,
+            height: 92.,
+            recessed: false,
+            aria_label: None,
+        }
+    }
+
+    pub fn height(mut self, h: f32) -> Self {
+        self.height = h;
+        self
+    }
+
+    pub fn recessed(mut self) -> Self {
+        self.recessed = true;
+        self
+    }
+
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.aria_label = Some(label.into());
+        self
+    }
+}
+
+impl RenderOnce for UiTextArea {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let p = self.palette;
+        let ch = |name: &str| ElementId::NamedChild(self.id.clone().into(), name.to_owned().into());
+        let hover_state = window.use_keyed_state(ch("hov"), cx, |_, _| false);
+        let hovered = *hover_state.read(cx);
+        let focused = self.state.focus_handle(cx).is_focused(window);
+
+        let rest_bg = if self.recessed {
+            rgb(mix_rgb(p.paper, p.rail, if p.dark { 0.55 } else { 0.50 }))
+        } else {
+            rgb(p.paper)
+        };
+        let bg_target: Hsla = if focused {
+            rgb(p.paper).into()
+        } else {
+            rest_bg.into()
+        };
+        let border_target: Hsla = if focused {
+            rgb(p.accent).into()
+        } else if hovered {
+            rgb(mix_rgb(p.edge, p.muted, 0.28)).into()
+        } else {
+            rgb(p.edge).into()
+        };
+        let halo_target: Hsla = if focused {
+            p.accent_soft(if p.dark { 0.24 } else { 0.15 })
+        } else {
+            Hsla {
+                a: 0.,
+                ..rgb(p.accent).into()
+            }
+        };
+
+        let bg = motion::transition(
+            ch("bg"),
+            bg_target,
+            Transition::new(MOTION_FAST),
+            window,
+            cx,
+        );
+        let border = motion::transition(
+            ch("bd"),
+            border_target,
+            Transition::new(MOTION_FAST),
+            window,
+            cx,
+        );
+        let halo = motion::transition(
+            ch("halo"),
+            halo_target,
+            Transition::new(MOTION_FAST),
+            window,
+            cx,
+        );
+
+        let mut textarea = Textarea::new(&self.state)
+            .appearance(false)
+            .bordered(false)
+            .h(px((self.height - 12.).max(48.)));
+        if let Some(label) = self.aria_label {
+            textarea = textarea.aria_label(label);
+        }
+
+        div()
+            .id(ch("shell"))
+            .w_full()
+            .p(px(2.))
+            .rounded(px(10.))
+            .bg(halo)
+            .on_hover(move |is_hovered, w, c| {
+                hover_state.update(c, |s, _| *s = *is_hovered);
+                w.refresh();
+            })
+            .child(
+                div()
+                    .w_full()
+                    .min_h(px(self.height))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(8.))
+                    .bg(bg)
+                    .border_1()
+                    .border_color(border)
+                    .child(textarea),
             )
     }
 }

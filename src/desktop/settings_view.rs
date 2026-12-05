@@ -6,7 +6,7 @@ use super::theme::{
 };
 use super::ui::{
     ButtonScale, ButtonTone, SelectEntry, UiButton, UiKbd, UiSegmented, UiSelectPopover,
-    UiSelectTrigger, UiStepper, UiSwitch, UiTextField,
+    UiSelectTrigger, UiStepper, UiSwitch, UiTextArea, UiTextField,
 };
 use super::views::button;
 use super::workbench::{FontPickerTarget, Workbench};
@@ -1906,15 +1906,26 @@ impl Workbench {
                         );
                     }
 
-                    let mut model_chips = div()
-                        .w_full()
-                        .pt(px(4.))
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(6.));
-                    for (m_idx, &m) in active_preset.suggested_models.iter().enumerate() {
-                        let is_cur = effective_model == m;
+                    let effective_fast = ai.fast_model.trim();
+                    let pick_fast = self.ai_model_pick_fast;
+                    let model_candidates: Vec<String> = if !self.ai_models_fetched.is_empty() {
+                        self.ai_models_fetched.clone()
+                    } else {
+                        active_preset
+                            .suggested_models
+                            .iter()
+                            .map(|&s| s.to_owned())
+                            .collect()
+                    };
+                    let mut model_chips =
+                        div().w_full().flex().flex_wrap().items_center().gap(px(6.));
+                    for (m_idx, m) in model_candidates.into_iter().enumerate() {
+                        let is_cur = if pick_fast {
+                            effective_fast == m
+                        } else {
+                            effective_model == m
+                        };
+                        let m_click = m.clone();
                         model_chips = model_chips.child(
                             UiButton::new(("ai-model-chip", m_idx), m, fp)
                                 .scale(ButtonScale::Sm)
@@ -1924,10 +1935,41 @@ impl Workbench {
                                     ButtonTone::Ghost
                                 })
                                 .on_click(cx.listener(move |s, _, w, c| {
-                                    s.apply_ai_model_chip(m, w, c);
+                                    s.apply_ai_model_name(m_click.clone(), pick_fast, w, c);
                                 })),
                         );
                     }
+                    let model_picker_tray = if !self.ai_models_fetched.is_empty() {
+                        div()
+                            .relative()
+                            .w_full()
+                            .max_h(px(124.))
+                            .rounded(px(8.))
+                            .bg(rgb(fp.rail))
+                            .border_1()
+                            .border_color(Hsla {
+                                a: 0.65,
+                                ..rgb(fp.edge).into()
+                            })
+                            .child(
+                                div()
+                                    .id("ai-models-tray-scroll")
+                                    .w_full()
+                                    .max_h(px(122.))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.ai_models_scroll)
+                                    .p(px(8.))
+                                    .child(model_chips),
+                            )
+                            .vertical_scrollbar(&self.ai_models_scroll)
+                            .into_any_element()
+                    } else {
+                        div()
+                            .w_full()
+                            .pt(px(2.))
+                            .child(model_chips)
+                            .into_any_element()
+                    };
 
                     let key_hint = if !active_preset.requires_api_key {
                         if en {
@@ -2060,7 +2102,85 @@ impl Workbench {
                                                     .into_any_element(),
                                                 )),
                                         )
-                                        .child(model_chips),
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .pt(px(4.))
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap(px(8.))
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(px(8.))
+                                                        .child(
+                                                            UiButton::new(
+                                                                "ai-fetch-models-btn",
+                                                                if self.ai_models_busy {
+                                                                    if en {
+                                                                        "Fetching…"
+                                                                    } else {
+                                                                        "获取中…"
+                                                                    }
+                                                                } else if en {
+                                                                    "Fetch Models"
+                                                                } else {
+                                                                    "获取模型列表"
+                                                                },
+                                                                fp,
+                                                            )
+                                                            .scale(ButtonScale::Sm)
+                                                            .tone(ButtonTone::Secondary)
+                                                            .icon("refresh")
+                                                            .disabled(self.ai_models_busy)
+                                                            .on_click(cx.listener(|s, _, _, c| {
+                                                                s.fetch_ai_models(c);
+                                                            })),
+                                                        )
+                                                        .when_some(
+                                                            self.ai_models_status.clone(),
+                                                            |d, (ok, msg)| {
+                                                                let col = if ok {
+                                                                    0x2F7D4A
+                                                                } else {
+                                                                    fp.danger()
+                                                                };
+                                                                d.child(
+                                                                    div()
+                                                                        .text_size(px(11.5))
+                                                                        .text_color(rgb(col))
+                                                                        .child(msg),
+                                                                )
+                                                            },
+                                                        ),
+                                                )
+                                                .child(
+                                                    UiSegmented::render(
+                                                        "ai-model-pick-target",
+                                                        if en {
+                                                            &[
+                                                                ("Fill Primary", false),
+                                                                ("Fill Fast", true),
+                                                            ]
+                                                        } else {
+                                                            &[
+                                                                ("填入主模型", false),
+                                                                ("填入续写模型", true),
+                                                            ]
+                                                        },
+                                                        pick_fast,
+                                                        fp,
+                                                        |s, is_fast, _, c| {
+                                                            s.set_ai_model_pick_fast(is_fast, c)
+                                                        },
+                                                        window,
+                                                        cx,
+                                                    ),
+                                                ),
+                                        )
+                                        .child(model_picker_tray),
                                 )
                                 .child(
                                     div()
@@ -2161,13 +2281,12 @@ impl Workbench {
                                     } else {
                                         "会附加到 MarkVerse 内置 Markdown 写作提示词之后，对行内改写与伴写对话同时生效"
                                     }),
-                                    UiTextField::new(
+                                    UiTextArea::new(
                                         "ai-system-prompt-field",
                                         &self.ai_system_prompt,
                                         fp,
                                     )
-                                    .height(34.)
-                                    .clearable()
+                                    .height(96.)
                                     .recessed()
                                     .aria_label("写作风格提示词")
                                     .into_any_element(),

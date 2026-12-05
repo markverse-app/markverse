@@ -8,7 +8,7 @@ use crate::preferences::{
 };
 use crate::storage::{self, FileSnapshot, FolderEntry};
 use gpui_kit::{
-    component::input::{InputEvent, InputState},
+    component::input::{InputEvent, InputState, TextareaState},
     *,
 };
 use std::{ops::Range, path::PathBuf, sync::Arc};
@@ -178,11 +178,17 @@ pub struct Workbench {
     pub(super) ai_probe_busy: bool,
     pub(super) ai_probe_abort: Option<crate::ai::AbortHandle>,
     pub(super) ai_probe_status: Option<(bool, String)>,
+    pub(super) ai_models_busy: bool,
+    pub(super) ai_models_generation: u64,
+    pub(super) ai_models_fetched: Vec<String>,
+    pub(super) ai_models_status: Option<(bool, String)>,
+    pub(super) ai_model_pick_fast: bool,
+    pub(super) ai_models_scroll: ScrollHandle,
     pub(super) ai_base_url: Entity<InputState>,
     pub(super) ai_model: Entity<InputState>,
     pub(super) ai_fast_model: Entity<InputState>,
     pub(super) ai_api_key: Entity<InputState>,
-    pub(super) ai_system_prompt: Entity<InputState>,
+    pub(super) ai_system_prompt: Entity<TextareaState>,
     _subscriptions: Vec<Subscription>,
     preferences_store: Option<preferences::Store>,
     preferences_generation: u64,
@@ -328,7 +334,8 @@ impl Workbench {
                 .placeholder("保存在系统密钥链，不写入明文配置")
         });
         let ai_system_prompt = cx.new(|c| {
-            InputState::new(window, c).placeholder("例如：保持克制准确的技术写作风格（可选）")
+            TextareaState::new(window, c)
+                .placeholder("例如：\n- 保持克制、准确的中文技术写作风格\n- 优先使用简洁短句与清晰列表（支持多行）")
         });
         let secrets = crate::secrets::default_store(preview);
         let image_cache = crate::media::RemoteImageCache::new(preview);
@@ -620,6 +627,12 @@ impl Workbench {
             ai_probe_busy: false,
             ai_probe_abort: None,
             ai_probe_status: None,
+            ai_models_busy: false,
+            ai_models_generation: 0,
+            ai_models_fetched: Vec::new(),
+            ai_models_status: None,
+            ai_model_pick_fast: false,
+            ai_models_scroll: ScrollHandle::new(),
             ai_base_url,
             ai_model,
             ai_fast_model,

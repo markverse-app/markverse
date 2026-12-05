@@ -721,10 +721,8 @@ impl Preferences {
                     }
                 }
                 "ai_system_prompt" => {
-                    if !valid_setting_str(value) {
-                        return Err(io::Error::other("AI 风格提示词无效"));
-                    }
-                    result.ai.system_prompt = value.to_owned();
+                    result.ai.system_prompt = decode_multiline_setting(value)
+                        .ok_or_else(|| io::Error::other("AI 风格提示词无效"))?;
                 }
                 _ => return Err(io::Error::other("未知外观配置，保留原文件")),
             }
@@ -839,7 +837,7 @@ ai_system_prompt={}\n",
             sanitize_setting_str(&self.ai.model),
             sanitize_setting_str(&self.ai.fast_model),
             self.ai.temperature_x100.min(200),
-            sanitize_setting_str(&self.ai.system_prompt),
+            encode_multiline_setting(&self.ai.system_prompt),
         )
         .into()
     }
@@ -865,6 +863,51 @@ fn sanitize_setting_str(value: &str) -> String {
         .take(512)
         .collect();
     cleaned.trim().to_owned()
+}
+
+/// Encode a bounded multi-line text setting (`\n` -> `\\n`, `\` -> `\\`) for single-line config storage.
+fn encode_multiline_setting(value: &str) -> String {
+    let mut out = String::with_capacity(value.len().min(4096));
+    let mut count = 0usize;
+    for ch in value.trim().chars() {
+        if count >= 2048 {
+            break;
+        }
+        match ch {
+            '\r' => continue,
+            '\n' => out.push_str("\\n"),
+            '\\' => out.push_str("\\\\"),
+            c if c.is_control() => continue,
+            c => out.push(c),
+        }
+        count += 1;
+    }
+    out
+}
+
+/// Decode a multi-line text setting previously written by [`encode_multiline_setting`].
+fn decode_multiline_setting(value: &str) -> Option<String> {
+    if value.len() > 8192 || value.chars().any(|c| c.is_control()) {
+        return None;
+    }
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    Some(out)
 }
 
 pub struct Store {
@@ -1070,7 +1113,8 @@ mod tests {
                 model: "claude-sonnet-4-5".into(),
                 fast_model: "claude-3-5-haiku-latest".into(),
                 temperature_x100: 30,
-                system_prompt: "保持克制简洁的中文技术写作风格".into(),
+                system_prompt:
+                    "保持克制简洁的中文技术写作风格\n- 优先使用短句\n- 路径用 C:\\Docs 示例".into(),
             },
         };
         let encoded = full.encode();

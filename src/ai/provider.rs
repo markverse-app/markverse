@@ -25,6 +25,9 @@ pub trait AiProvider: Send + Sync {
         on_event: &mut dyn FnMut(StreamEvent),
     ) -> Result<Usage, AiError>;
 
+    /// Fetch the live list of available model IDs from the provider.
+    fn list_models(&self, abort: &AbortHandle) -> Result<Vec<String>, AiError>;
+
     /// Lightweight live connectivity probe (sends a tiny bounded streaming prompt).
     fn probe(&self, model: &str, abort: &AbortHandle) -> Result<ProbeResult, AiError> {
         let started = std::time::Instant::now();
@@ -69,7 +72,7 @@ pub struct HttpAiProvider {
 }
 
 impl HttpAiProvider {
-    pub fn validate(&self, model: &str) -> Result<(), AiError> {
+    pub fn validate_connection(&self) -> Result<(), AiError> {
         let url = self.base_url.trim();
         if url.is_empty() {
             return Err(AiError::Config("请先填写 AI 接口地址（Base URL）".into()));
@@ -78,9 +81,6 @@ impl HttpAiProvider {
             return Err(AiError::Config(
                 "接口地址需以 https:// 或 http:// 开头".into(),
             ));
-        }
-        if model.trim().is_empty() {
-            return Err(AiError::Config("请先指定要使用的模型名称".into()));
         }
         let has_key = self
             .api_key
@@ -92,6 +92,62 @@ impl HttpAiProvider {
             ));
         }
         Ok(())
+    }
+
+    pub fn validate(&self, model: &str) -> Result<(), AiError> {
+        self.validate_connection()?;
+        if model.trim().is_empty() {
+            return Err(AiError::Config("请先指定要使用的模型名称".into()));
+        }
+        Ok(())
+    }
+
+    /// Build the GET request URL & auth headers for fetching available models from the provider.
+    pub fn build_list_models_request(&self) -> Result<PreparedRequest, AiError> {
+        self.validate_connection()?;
+        let base = self.base_url.trim().trim_end_matches('/');
+        let key = self
+            .api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|k| !k.is_empty());
+
+        let (url, mut headers) = match self.protocol {
+            AiProtocol::OpenAiCompat => {
+                let root = base.trim_end_matches("/chat/completions");
+                let mut h = vec![("Accept".into(), "application/json".into())];
+                if let Some(k) = key {
+                    h.push(("Authorization".into(), format!("Bearer {k}")));
+                }
+                (format!("{root}/models"), h)
+            }
+            AiProtocol::Anthropic => {
+                let root = base
+                    .trim_end_matches("/v1/messages")
+                    .trim_end_matches("/v1");
+                let mut h = vec![
+                    ("Accept".into(), "application/json".into()),
+                    ("anthropic-version".into(), "2023-06-01".into()),
+                ];
+                if let Some(k) = key {
+                    h.push(("x-api-key".into(), k.to_owned()));
+                }
+                (format!("{root}/v1/models"), h)
+            }
+            AiProtocol::Gemini => {
+                let mut h = vec![("Accept".into(), "application/json".into())];
+                if let Some(k) = key {
+                    h.push(("x-goog-api-key".into(), k.to_owned()));
+                }
+                (format!("{base}/models?pageSize=100"), h)
+            }
+        };
+        headers.push(("User-Agent".into(), "MarkVerse/1.0".into()));
+        Ok(PreparedRequest {
+            url,
+            headers,
+            body: Value::Null,
+        })
     }
 
     /// Build the exact HTTP URL, headers, and JSON body for the configured wire protocol.
@@ -140,6 +196,26 @@ impl AiProvider for HttpAiProvider {
         #[cfg(not(feature = "desktop"))]
         {
             let _ = (prepared, on_event);
+            Err(AiError::Config(
+                "当前构建未启用网络能力（需 desktop 特性）".into(),
+            ))
+        }
+    }
+
+    fn list_models(&self, abort: &AbortHandle) -> Result<Vec<String>, AiError> {
+        if abort.is_aborted() {
+            return Err(AiError::Cancelled);
+        }
+        let prepared = self.build_list_models_request()?;
+
+        #[cfg(feature = "desktop")]
+        {
+            execute_http_list_models(self.protocol, prepared, abort)
+        }
+
+        #[cfg(not(feature = "desktop"))]
+        {
+            let _ = prepared;
             Err(AiError::Config(
                 "当前构建未启用网络能力（需 desktop 特性）".into(),
             ))
@@ -504,6 +580,113 @@ pub fn format_http_status_error(status: u16, body: &str) -> AiError {
     AiError::Api(msg)
 }
 
+/// Parse a provider's `/models` JSON payload into a deduplicated, sorted list of model IDs.
+pub fn parse_models_list_response(
+    protocol: AiProtocol,
+    body: &str,
+) -> Result<Vec<String>, AiError> {
+    let val: Value = serde_json::from_str(body)
+        .map_err(|e| AiError::Protocol(format!("解析模型列表 JSON 失败：{e}")))?;
+
+    let mut models: Vec<String> = Vec::new();
+    match protocol {
+        AiProtocol::OpenAiCompat | AiProtocol::Anthropic => {
+            if let Some(arr) = val
+                .get("data")
+                .and_then(Value::as_array)
+                .or_else(|| val.get("models").and_then(Value::as_array))
+                .or_else(|| val.as_array())
+            {
+                for item in arr {
+                    let id = item
+                        .get("id")
+                        .or_else(|| item.get("name"))
+                        .and_then(Value::as_str)
+                        .or_else(|| item.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    if let Some(id) = id {
+                        models.push(id.to_owned());
+                    }
+                }
+            }
+        }
+        AiProtocol::Gemini => {
+            if let Some(arr) = val.get("models").and_then(Value::as_array) {
+                for item in arr {
+                    let supports_gen = item
+                        .get("supportedGenerationMethods")
+                        .and_then(Value::as_array)
+                        .is_none_or(|methods| {
+                            methods
+                                .iter()
+                                .any(|m| m.as_str() == Some("generateContent"))
+                        });
+                    if !supports_gen {
+                        continue;
+                    }
+                    if let Some(name) = item.get("name").and_then(Value::as_str) {
+                        let clean = name.trim().trim_start_matches("models/");
+                        if !clean.is_empty() {
+                            models.push(clean.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    models.sort();
+    models.dedup();
+    if models.is_empty() {
+        return Err(AiError::Protocol(
+            "接口未返回可用模型列表，可手动输入模型名称".into(),
+        ));
+    }
+    Ok(models)
+}
+
+#[cfg(feature = "desktop")]
+fn execute_http_list_models(
+    protocol: AiProtocol,
+    prepared: PreparedRequest,
+    abort: &AbortHandle,
+) -> Result<Vec<String>, AiError> {
+    use std::time::Duration;
+
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(12)))
+        .timeout_recv_response(Some(Duration::from_secs(20)))
+        .timeout_global(Some(Duration::from_secs(25)))
+        .http_status_as_error(false)
+        .build()
+        .into();
+
+    let mut req = agent.get(&prepared.url);
+    for (k, v) in &prepared.headers {
+        req = req.header(k.as_str(), v.as_str());
+    }
+
+    let resp = req.call().map_err(|e| {
+        if abort.is_aborted() {
+            AiError::Cancelled
+        } else {
+            AiError::Network(format!("获取模型列表失败：{e}"))
+        }
+    })?;
+
+    if abort.is_aborted() {
+        return Err(AiError::Cancelled);
+    }
+
+    let status = resp.status().as_u16();
+    let body_text = resp.into_body().read_to_string().unwrap_or_default();
+    if !(200..300).contains(&status) {
+        return Err(format_http_status_error(status, &body_text));
+    }
+    parse_models_list_response(protocol, &body_text)
+}
+
 #[cfg(feature = "desktop")]
 fn execute_http_sse(
     protocol: AiProtocol,
@@ -657,5 +840,25 @@ mod tests {
         assert_eq!(text, "Hello MarkVerse");
         assert_eq!(usage.input_tokens, 9);
         assert_eq!(usage.output_tokens, 3);
+    }
+
+    #[test]
+    fn parses_model_lists_across_all_protocols() {
+        let openai_body = r#"{"data":[{"id":"deepseek-reasoner"},{"id":"deepseek-chat"},{"id":"deepseek-chat"}]}"#;
+        let openai = parse_models_list_response(AiProtocol::OpenAiCompat, openai_body).unwrap();
+        assert_eq!(openai, vec!["deepseek-chat", "deepseek-reasoner"]);
+
+        let anthropic_body =
+            r#"{"data":[{"id":"claude-sonnet-4-5"},{"id":"claude-3-5-haiku-latest"}]}"#;
+        let claude = parse_models_list_response(AiProtocol::Anthropic, anthropic_body).unwrap();
+        assert_eq!(claude, vec!["claude-3-5-haiku-latest", "claude-sonnet-4-5"]);
+
+        let gemini_body = r#"{"models":[
+            {"name":"models/gemini-2.5-flash","supportedGenerationMethods":["generateContent"]},
+            {"name":"models/text-embedding-004","supportedGenerationMethods":["embedContent"]},
+            {"name":"models/gemini-2.5-pro","supportedGenerationMethods":["generateContent"]}
+        ]}"#;
+        let gemini = parse_models_list_response(AiProtocol::Gemini, gemini_body).unwrap();
+        assert_eq!(gemini, vec!["gemini-2.5-flash", "gemini-2.5-pro"]);
     }
 }

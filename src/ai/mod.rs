@@ -235,4 +235,10 @@ impl AiManager {
         let model = self.effective_model(false);
         provider.probe(&model, abort)
     }
+
+    /// Fetch the live list of available models from the currently configured provider.
+    pub fn list_models(&self, abort: &AbortHandle) -> Result<Vec<String>, AiError> {
+        let provider = self.build_provider()?;
+        provider.list_models(abort)
+    }
 }

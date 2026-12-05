@@ -15,7 +15,7 @@ pub(crate) mod switch;
 
 pub(crate) use button::{ButtonScale, ButtonTone, UiButton};
 pub(crate) use dialog::{DialogTone, UiDialog, UiPopover};
-pub(crate) use input::UiTextField;
+pub(crate) use input::{UiTextArea, UiTextField};
 pub(crate) use kbd::UiKbd;
 pub(crate) use menu::{UiMenu, UiMenuLabel, UiMenuRow};
 pub(crate) use segmented::UiSegmented;

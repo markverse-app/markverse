@@ -152,6 +152,11 @@ impl Workbench {
         self.persist_ai_api_key(c);
         self.cancel_ai_probe(c);
         self.ai_probe_status = None;
+        self.ai_models_generation = self.ai_models_generation.wrapping_add(1);
+        self.ai_models_busy = false;
+        self.ai_models_fetched.clear();
+        self.ai_models_status = None;
+        self.ai_model_pick_fast = false;
 
         let preset = ai_preset(preset_id);
         self.prefs.ai.preset = preset_id;
@@ -173,22 +178,78 @@ impl Workbench {
         self.persist_preferences(c);
     }
 
-    pub(super) fn apply_ai_model_chip(
+    pub(super) fn apply_ai_model_name(
         &mut self,
-        model: &'static str,
+        model: String,
+        fast: bool,
         w: &mut Window,
         c: &mut Context<Self>,
     ) {
-        let preset = ai_preset(self.prefs.ai.preset);
-        self.prefs.ai.model = if model == preset.default_model {
-            String::new()
+        if fast {
+            self.prefs.ai.fast_model = model.clone();
+            self.ai_fast_model
+                .update(c, |i, c| i.set_value(model, w, c));
         } else {
-            model.to_owned()
-        };
-        self.ai_model.update(c, |i, c| i.set_value(model, w, c));
-        self.ai_probe_status = None;
+            let preset = ai_preset(self.prefs.ai.preset);
+            self.prefs.ai.model = if model == preset.default_model {
+                String::new()
+            } else {
+                model.clone()
+            };
+            self.ai_model.update(c, |i, c| i.set_value(model, w, c));
+            self.ai_probe_status = None;
+        }
         c.notify();
         self.persist_preferences(c);
+    }
+
+    pub(super) fn set_ai_model_pick_fast(&mut self, fast: bool, c: &mut Context<Self>) {
+        self.ai_model_pick_fast = fast;
+        c.notify();
+    }
+
+    /// Actively fetch the provider's live `/models` list on a background worker.
+    pub(super) fn fetch_ai_models(&mut self, c: &mut Context<Self>) {
+        if self.ai_models_busy {
+            return;
+        }
+        self.persist_ai_api_key(c);
+        self.ai_models_generation = self.ai_models_generation.wrapping_add(1);
+        let generation = self.ai_models_generation;
+        self.ai_models_busy = true;
+        self.ai_models_status = None;
+        c.notify();
+
+        let ai_prefs = self.prefs.ai.clone();
+        let secrets = self.effective_ai_secret_store(c);
+        let abort = AbortHandle::new();
+        let worker = c.background_executor().spawn(async move {
+            let mgr = AiManager::new(ai_prefs, secrets);
+            mgr.list_models(&abort)
+        });
+
+        c.spawn(async move |this, c| {
+            let result = worker.await;
+            let _ = this.update(c, |s, c| {
+                if s.ai_models_generation != generation {
+                    return;
+                }
+                s.ai_models_busy = false;
+                match result {
+                    Ok(models) => {
+                        let count = models.len();
+                        s.ai_models_fetched = models;
+                        s.ai_models_status = Some((true, format!("已获取 {count} 个可用模型")));
+                        s.ai_models_scroll.set_offset(point(px(0.), px(0.)));
+                    }
+                    Err(err) => {
+                        s.ai_models_status = Some((false, err.to_string()));
+                    }
+                }
+                c.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn reset_ai_base_url(&mut self, w: &mut Window, c: &mut Context<Self>) {
