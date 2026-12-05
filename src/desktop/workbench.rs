@@ -107,6 +107,10 @@ pub struct Workbench {
     pub(super) font_search: Entity<InputState>,
     pub(super) font_picker_scroll: ScrollHandle,
     pub(super) sidebar: bool,
+    pub(super) sidebar_width: f32,
+    pub(super) sidebar_resizing: bool,
+    pub(super) sidebar_resize_hover: bool,
+    pub(super) sidebar_resize_anchor: Option<(f32, f32)>,
     pub(super) outline: bool,
     pub(super) toc_pinned: bool,
     pub(super) toc_hover: bool,
@@ -243,6 +247,10 @@ impl Workbench {
         prefs.theme = THEME_FAMILIES[self.palette].id.into();
         prefs.prose = self.prose as u8;
         prefs.column = self.column as u16;
+        prefs.sidebar_width = self.sidebar_width.round().clamp(
+            f32::from(preferences::SIDEBAR_WIDTH_MIN),
+            f32::from(preferences::SIDEBAR_WIDTH_MAX),
+        ) as u16;
         prefs.serif = self.serif;
         prefs.system = prefs.appearance == AppearanceMode::System;
         prefs.paragraph_focus = self.paragraph_focus;
@@ -468,6 +476,10 @@ impl Workbench {
             font_search,
             font_picker_scroll: ScrollHandle::new(),
             sidebar: false,
+            sidebar_width: f32::from(preferences::SIDEBAR_WIDTH_DEFAULT),
+            sidebar_resizing: false,
+            sidebar_resize_hover: false,
+            sidebar_resize_anchor: None,
             outline: false,
             toc_pinned: true,
             toc_hover: false,
@@ -1519,6 +1531,10 @@ impl Workbench {
         self.palette = family_index(&prefs.theme);
         self.prose = f32::from(prefs.prose);
         self.column = f32::from(prefs.column);
+        self.sidebar_width = f32::from(prefs.sidebar_width.clamp(
+            preferences::SIDEBAR_WIDTH_MIN,
+            preferences::SIDEBAR_WIDTH_MAX,
+        ));
         self.serif = prefs.serif || prefs.prose_font == ProseFont::Serif;
         self.follow_system = prefs.appearance == AppearanceMode::System;
         self.dark = match prefs.appearance {
@@ -1830,6 +1846,23 @@ impl Workbench {
         }
         c.notify();
         self.persist_preferences(c);
+    }
+    pub(super) fn finish_sidebar_resize(&mut self, c: &mut Context<Self>) {
+        if !self.sidebar_resizing {
+            return;
+        }
+        self.sidebar_resizing = false;
+        self.sidebar_resize_anchor = None;
+        let rounded = self.sidebar_width.round().clamp(
+            f32::from(preferences::SIDEBAR_WIDTH_MIN),
+            f32::from(preferences::SIDEBAR_WIDTH_MAX),
+        ) as u16;
+        self.sidebar_width = f32::from(rounded);
+        if self.prefs.sidebar_width != rounded {
+            self.prefs.sidebar_width = rounded;
+            self.persist_preferences(c);
+        }
+        c.notify();
     }
     pub(super) fn set_mode(
         &mut self,

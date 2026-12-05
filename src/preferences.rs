@@ -276,6 +276,11 @@ impl Default for MediaPreferences {
     }
 }
 
+/// Bounded resizable sidebar width in DIP (min / default / max).
+pub const SIDEBAR_WIDTH_MIN: u16 = 200;
+pub const SIDEBAR_WIDTH_DEFAULT: u16 = 264;
+pub const SIDEBAR_WIDTH_MAX: u16 = 460;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Preferences {
     // ── Appearance ──────────────────────────────────────────────────────────
@@ -305,6 +310,8 @@ pub struct Preferences {
     pub code_size: u8,
     /// Reading column width in DIP (`640` | `720` | `840` | `960`).
     pub column: u16,
+    /// Resizable file sidebar width in DIP (`SIDEBAR_WIDTH_MIN..=SIDEBAR_WIDTH_MAX`).
+    pub sidebar_width: u16,
 
     // ── Reading & Preview ───────────────────────────────────────────────────
     pub open_in_preview: bool,
@@ -345,6 +352,7 @@ impl Default for Preferences {
             line_height_x100: 168,
             code_size: 14,
             column: 720,
+            sidebar_width: SIDEBAR_WIDTH_DEFAULT,
             open_in_preview: true,
             reading_ribbon: true,
             toc_auto_open: true,
@@ -496,6 +504,12 @@ impl Preferences {
                         return Err(io::Error::other("阅读宽度超出范围"));
                     }
                 }
+                "sidebar_width" => {
+                    result.sidebar_width = value.parse().map_err(io::Error::other)?;
+                    if !(SIDEBAR_WIDTH_MIN..=SIDEBAR_WIDTH_MAX).contains(&result.sidebar_width) {
+                        return Err(io::Error::other("侧边栏宽度超出范围"));
+                    }
+                }
                 "open_in_preview" => {
                     result.open_in_preview = value.parse().map_err(io::Error::other)?
                 }
@@ -627,6 +641,7 @@ prose={}\n\
 line_height={}\n\
 code_size={}\n\
 column={}\n\
+sidebar_width={}\n\
 open_in_preview={}\n\
 reading_ribbon={}\n\
 toc_auto_open={}\n\
@@ -666,6 +681,8 @@ media_s3_fallback_local={}\n",
             self.line_height_x100,
             self.code_size,
             self.column,
+            self.sidebar_width
+                .clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX),
             self.open_in_preview,
             self.reading_ribbon,
             self.toc_auto_open,
@@ -883,6 +900,7 @@ mod tests {
             line_height_x100: 185,
             code_size: 14,
             column: 960,
+            sidebar_width: 320,
             open_in_preview: false,
             reading_ribbon: false,
             toc_auto_open: false,
@@ -923,5 +941,10 @@ mod tests {
         let migrated = Preferences::parse(legacy_dark).unwrap();
         assert_eq!(migrated.theme, "sage");
         assert_eq!(migrated.appearance, AppearanceMode::Dark);
+        assert_eq!(migrated.sidebar_width, SIDEBAR_WIDTH_DEFAULT);
+
+        // Out-of-range sidebar width must be rejected
+        assert!(Preferences::parse("markverse-appearance-v2\nsidebar_width=120\n").is_err());
+        assert!(Preferences::parse("markverse-appearance-v2\nsidebar_width=800\n").is_err());
     }
 }

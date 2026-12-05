@@ -116,6 +116,7 @@ impl Workbench {
     fn titlebar(
         &self,
         sidebar_w: f32,
+        sidebar_inner_w: f32,
         chrome_opacity: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -291,10 +292,19 @@ impl Workbench {
                                 .flex_shrink_0()
                                 .bg(rgb(p.rail))
                                 .border_r_1()
-                                .border_color(rgb(p.edge))
+                                .border_color(if self.sidebar_resizing {
+                                    rgb(p.accent).into()
+                                } else if self.sidebar_resize_hover {
+                                    Hsla {
+                                        a: if p.dark { 0.55 } else { 0.52 },
+                                        ..rgb(p.muted).into()
+                                    }
+                                } else {
+                                    rgb(p.edge).into()
+                                })
                                 .child(
                                     div()
-                                        .w(px(263.))
+                                        .w(px((sidebar_inner_w - 1.).max(180.)))
                                         .h_full()
                                         .flex()
                                         .items_center()
@@ -337,6 +347,9 @@ impl Workbench {
                                             .on_click(
                                                 cx.listener(|s, _, _, c| {
                                                     s.sidebar = false;
+                                                    s.sidebar_resizing = false;
+                                                    s.sidebar_resize_hover = false;
+                                                    s.sidebar_resize_anchor = None;
                                                     c.notify();
                                                 }),
                                             ),
@@ -886,7 +899,7 @@ impl Workbench {
             .vertical_scrollbar(&self.toc_scroll)
     }
 
-    fn sidebar_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sidebar_view(&self, sidebar_inner_w: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.p();
         let ui = f32::from(self.prefs.ui_scale);
         let active_path_key = self.tabs[self.active]
@@ -1418,7 +1431,7 @@ impl Workbench {
         }
 
         div()
-            .w(px(263.))
+            .w(px((sidebar_inner_w - 1.).max(180.)))
             .h_full()
             .flex_shrink_0()
             .flex()
@@ -1841,8 +1854,14 @@ impl Render for Workbench {
             self.presented_panel = None;
             None
         };
+        let viewport = window.viewport_size();
+        let sidebar_min_w = f32::from(crate::preferences::SIDEBAR_WIDTH_MIN);
+        let sidebar_max_w = (f32::from(viewport.width) - 420.0)
+            .min(f32::from(crate::preferences::SIDEBAR_WIDTH_MAX))
+            .max(sidebar_min_w);
+        let sidebar_inner_w = self.sidebar_width.clamp(sidebar_min_w, sidebar_max_w);
         let sidebar_target = if self.sidebar && !self.focus_mode {
-            264.0_f32
+            sidebar_inner_w
         } else {
             0.0_f32
         };
@@ -1852,7 +1871,11 @@ impl Render for Workbench {
             motion::transition(
                 ElementId::from("sidebar-slide-w"),
                 sidebar_target,
-                Transition::new(Duration::from_millis(180)),
+                Transition::new(if self.sidebar_resizing {
+                    Duration::ZERO
+                } else {
+                    Duration::from_millis(180)
+                }),
                 window,
                 cx,
             )
@@ -1860,7 +1883,6 @@ impl Render for Workbench {
         let is_preview = writer.read(cx).read_only;
         let (toc_headings, active_heading) = self.toc_headings(cx);
         let has_headings = !toc_headings.is_empty();
-        let viewport = window.viewport_size();
         let canvas_w = f32::from(viewport.width) - sidebar_w;
         let wide_canvas = canvas_w >= 1120.0;
         let wide_toc_open = has_headings && !self.focus_mode && wide_canvas && self.toc_pinned;
@@ -1933,7 +1955,28 @@ impl Render for Workbench {
             .text_color(rgb(p.ink))
             .text_size(px(f32::from(self.prefs.ui_scale)))
             .font_family(cx.theme().font_family.clone())
+            .when(self.sidebar_resizing, |d| d.cursor_col_resize())
             .on_mouse_move(cx.listener(|s, event: &MouseMoveEvent, w, c| {
+                if s.sidebar_resizing {
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        s.finish_sidebar_resize(c);
+                        return;
+                    }
+                    if let Some((start_x, start_w)) = s.sidebar_resize_anchor {
+                        let min_w = f32::from(crate::preferences::SIDEBAR_WIDTH_MIN);
+                        let max_w = (f32::from(w.viewport_size().width) - 420.0)
+                            .min(f32::from(crate::preferences::SIDEBAR_WIDTH_MAX))
+                            .max(min_w);
+                        let next = (start_w + (f32::from(event.position.x) - start_x))
+                            .clamp(min_w, max_w)
+                            .round();
+                        if (next - s.sidebar_width).abs() >= 0.5 {
+                            s.sidebar_width = next;
+                            c.notify();
+                        }
+                    }
+                    return;
+                }
                 let pos = event.position;
                 if s.typing_quiet {
                     let in_chrome = pos.y <= px(52.) || pos.y >= w.viewport_size().height - px(40.);
@@ -1951,6 +1994,14 @@ impl Render for Workbench {
                     s.last_mouse = Some(pos);
                 }
             }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|s, _, _, c| s.finish_sidebar_resize(c)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|s, _, _, c| s.finish_sidebar_resize(c)),
+            )
             .on_drop::<ExternalPaths>(cx.listener(|s, paths: &ExternalPaths, w, c| {
                 s.open_external(paths.paths().to_vec(), w, c)
             }))
@@ -1991,6 +2042,11 @@ impl Render for Workbench {
             }))
             .on_action(cx.listener(|s, _: &ToggleSidebar, _, c| {
                 s.sidebar = !s.sidebar;
+                if !s.sidebar {
+                    s.sidebar_resizing = false;
+                    s.sidebar_resize_hover = false;
+                    s.sidebar_resize_anchor = None;
+                }
                 c.notify();
             }))
             .on_action(cx.listener(|s, _: &Dismiss, w, c| s.dismiss(w, c)))
@@ -1999,9 +2055,10 @@ impl Render for Workbench {
                     w.remove_window();
                 }
             }))
-            .child(self.titlebar(sidebar_w, chrome_opacity, window, cx))
+            .child(self.titlebar(sidebar_w, sidebar_inner_w, chrome_opacity, window, cx))
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .flex()
@@ -2016,7 +2073,7 @@ impl Render for Workbench {
                                 .bg(rgb(p.rail))
                                 .border_r_1()
                                 .border_color(rgb(p.edge))
-                                .child(self.sidebar_view(cx)),
+                                .child(self.sidebar_view(sidebar_inner_w, cx)),
                         )
                     })
                     .child(
@@ -2218,6 +2275,67 @@ impl Render for Workbench {
             .when(!self.focus_mode, |d| {
                 d.child(self.footer(chrome_opacity, wide_canvas, has_headings, cx))
             })
+            .when(
+                self.sidebar && !self.focus_mode && !has_panel && sidebar_w > 0.5,
+                |d| {
+                    let divider_active = self.sidebar_resizing || self.sidebar_resize_hover;
+                    let divider_color: Hsla = if self.sidebar_resizing {
+                        rgb(p.accent).into()
+                    } else if self.sidebar_resize_hover {
+                        Hsla {
+                            a: if p.dark { 0.58 } else { 0.52 },
+                            ..rgb(p.muted).into()
+                        }
+                    } else {
+                        transparent_black()
+                    };
+                    d.child(
+                        div()
+                            .id("sidebar-resize-handle")
+                            .absolute()
+                            .top(px(4.))
+                            .bottom(px(26.))
+                            .left(px(sidebar_w - 4.0))
+                            .w(px(7.))
+                            .cursor_col_resize()
+                            .flex()
+                            .justify_center()
+                            .on_hover(cx.listener(|s, hovered: &bool, _, c| {
+                                if s.sidebar_resize_hover != *hovered {
+                                    s.sidebar_resize_hover = *hovered;
+                                    c.notify();
+                                }
+                            }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|s, ev: &MouseDownEvent, _, c| {
+                                    c.stop_propagation();
+                                    if ev.click_count >= 2 {
+                                        let def = crate::preferences::SIDEBAR_WIDTH_DEFAULT;
+                                        s.sidebar_resizing = false;
+                                        s.sidebar_resize_anchor = None;
+                                        s.sidebar_width = f32::from(def);
+                                        if s.prefs.sidebar_width != def {
+                                            s.prefs.sidebar_width = def;
+                                            s.persist_preferences(c);
+                                        }
+                                    } else {
+                                        s.sidebar_resizing = true;
+                                        s.sidebar_resize_anchor =
+                                            Some((f32::from(ev.position.x), s.sidebar_width));
+                                    }
+                                    c.notify();
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .w(px(if divider_active { 2. } else { 0. }))
+                                    .h_full()
+                                    .bg(divider_color),
+                            ),
+                    )
+                },
+            )
             .children(panel)
     }
 }
