@@ -2532,6 +2532,56 @@ impl ProseEngine {
         (!target.is_empty()).then(|| target.to_owned())
     }
 
+    /// If `pos` sits inside a GFM footnote reference `[^id]` within a prose
+    /// textblock, return `id` (without brackets or caret).
+    pub fn footnote_at(&self, pos: usize) -> Option<String> {
+        let rpos = self.state.doc().resolve(pos).ok()?;
+        if !rpos.parent().inline_content() || rpos.parent().ty().name() == "codeBlock" {
+            return None;
+        }
+        let text = rpos.parent().text_content();
+        let rel_utf16 = pos.saturating_sub(rpos.start(rpos.depth));
+        let mut utf16_acc = 0usize;
+        let mut byte_idx = text.len();
+        for (b, ch) in text.char_indices() {
+            if utf16_acc >= rel_utf16 {
+                byte_idx = b;
+                break;
+            }
+            utf16_acc += ch.len_utf16();
+        }
+        let before = &text[..byte_idx.min(text.len())];
+        let open = before.rfind("[^")?;
+        if before[open + 2..].contains(']') {
+            return None;
+        }
+        let after = &text[open + 2..];
+        let close = after.find(']')?;
+        if byte_idx > open + 2 + close + 1 {
+            return None;
+        }
+        let id = after[..close].trim();
+        (!id.is_empty() && !id.contains(char::is_whitespace)).then(|| id.to_owned())
+    }
+
+    /// Locate the document position of a footnote definition block `[^id]: ...`.
+    pub fn find_footnote_definition(&self, id: &str) -> Option<usize> {
+        let prefix = format!("[^{id}]:");
+        let doc = self.state.doc();
+        let mut pos = 0usize;
+        for i in 0..doc.child_count() {
+            let child = doc.child(i);
+            if child.ty().name() == "codeBlock"
+                && child.attrs().get("raw").and_then(Value::as_str) == Some("footnote")
+                && child.text_content().trim_start().starts_with(&prefix)
+            {
+                return Some(pos + 1);
+            }
+            pos += child.node_size();
+        }
+        None
+    }
+
     /// Character count across all text nodes (for footer statistics).
     pub fn char_count(&self) -> usize {
         self.state.doc().text_content().chars().count()

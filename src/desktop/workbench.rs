@@ -94,6 +94,7 @@ pub(super) enum Panel {
         directory: bool,
     },
     RenameFile(PathBuf),
+    NewFolder(PathBuf),
     DeleteFile(PathBuf),
     NewFile,
     ImageLightbox {
@@ -475,6 +476,7 @@ impl Workbench {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     match s.panel.clone() {
                         Some(Panel::RenameFile(old)) => s.confirm_rename_file(old, w, c),
+                        Some(Panel::NewFolder(parent)) => s.confirm_new_folder(parent, w, c),
                         _ => s.create_folder_file(w, c),
                     }
                 }
@@ -2204,6 +2206,58 @@ impl Workbench {
         w.focus(&self.panel_focus, c);
         c.notify();
     }
+    pub(super) fn open_new_folder(
+        &mut self,
+        parent: PathBuf,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        self.entry_error = None;
+        self.new_file_name
+            .update(c, |input, c| input.set_value("", w, c));
+        self.panel = Some(Panel::NewFolder(parent));
+        w.focus(&self.new_file_name.focus_handle(c), c);
+        c.notify();
+    }
+    pub(super) fn confirm_new_folder(
+        &mut self,
+        parent: PathBuf,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        let raw = self.new_file_name.read(c).value().trim().to_owned();
+        if raw.is_empty()
+            || raw == "."
+            || raw == ".."
+            || raw.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+        {
+            self.entry_error = Some("请输入合法的文件夹名称".into());
+            c.notify();
+            return;
+        }
+        let target = parent.join(&raw);
+        if target.exists() {
+            self.entry_error = Some("目标文件夹已存在".into());
+            c.notify();
+            return;
+        }
+        match std::fs::create_dir(&target) {
+            Ok(()) => {
+                self.collapsed.remove(&parent);
+                self.panel = None;
+                self.entry_error = None;
+                self.notice = Some(format!("已创建文件夹：{raw}"));
+                if let Some(root) = self.folder.clone() {
+                    self.load_folder(root, w, c);
+                }
+                self.focus_writer(w, c);
+            }
+            Err(err) => {
+                self.entry_error = Some(format!("创建文件夹失败：{err}"));
+                c.notify();
+            }
+        }
+    }
     pub(super) fn open_rename_file(
         &mut self,
         path: PathBuf,
@@ -2403,6 +2457,18 @@ impl Workbench {
     pub(super) fn open_link_target(&mut self, target: &str, w: &mut Window, c: &mut Context<Self>) {
         let trimmed = target.trim();
         if trimmed.is_empty() {
+            return;
+        }
+        // 0. Same-document footnote jump (`^id` from `[^id]`)
+        if let Some(fn_id) = trimmed.strip_prefix('^') {
+            if let Some(pos) = self.writer().read(c).prose.find_footnote_definition(fn_id) {
+                self.writer()
+                    .update(c, |writer, c| writer.jump_to_heading(pos, w, c));
+                self.focus_writer(w, c);
+            } else {
+                self.notice = Some(format!("未找到脚注定义 [^{fn_id}]"));
+                c.notify();
+            }
             return;
         }
         // 1. Same-document heading jump (`#Heading` or `[[#Heading]]`)

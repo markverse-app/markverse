@@ -2652,45 +2652,68 @@ fn render_block_node(
                 return card.into_any_element();
             }
             if raw_kind == Some("math") && !editing_raw {
-                let badge = "LaTeX 公式";
+                return super::math_preview::render_math_block_preview(
+                    writer, &text, node_pos, p, cx,
+                );
+            }
+            if raw_kind == Some("footnote") && !editing_raw {
+                let trimmed = text.trim();
+                let (label, body) = trimmed
+                    .split_once("]:")
+                    .map(|(l, b)| (format!("{l}]"), b.trim().to_owned()))
+                    .unwrap_or_else(|| ("脚注".into(), trimmed.to_owned()));
                 return div()
-                    .id(("raw-block-preview", node_pos))
+                    .id(("footnote-preview", node_pos))
                     .w_full()
-                    .my(px(8.))
-                    .px(px(14.))
-                    .py(px(10.))
-                    .rounded(px(8.))
-                    .bg(rgb(p.rail))
-                    .border_1()
-                    .border_color(Hsla {
-                        a: 0.55,
-                        ..rgb(p.edge).into()
+                    .my(px(4.))
+                    .px(px(12.))
+                    .py(px(8.))
+                    .rounded(px(7.))
+                    .bg(Hsla {
+                        a: 0.42,
+                        ..rgb(p.rail).into()
                     })
-                    .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
-                    .on_click(cx.listener(move |s, _, w, c| {
-                        if !s.read_only && s.prose.focus_block(node_pos) {
-                            s.caret_placed = true;
-                            s.changed(w, c);
-                            s.focus(w, c);
-                        }
-                    }))
+                    .border_l_2()
+                    .border_color(rgb(p.edge))
+                    .when(!writer.read_only, |d| {
+                        d.cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                            .on_click(cx.listener(move |s, _, w, c| {
+                                if !s.read_only && s.prose.focus_block(node_pos) {
+                                    s.caret_placed = true;
+                                    s.changed(w, c);
+                                    s.focus(w, c);
+                                }
+                            }))
+                    })
                     .flex()
-                    .flex_col()
-                    .gap(px(4.))
+                    .items_start()
+                    .gap(px(8.))
                     .child(
                         div()
+                            .flex_shrink_0()
+                            .px(px(5.))
+                            .py(px(1.))
+                            .rounded(px(4.))
+                            .bg(rgb(p.paper))
+                            .border_1()
+                            .border_color(Hsla {
+                                a: 0.6,
+                                ..rgb(p.edge).into()
+                            })
                             .text_size(px(11.))
-                            .text_color(rgb(p.muted))
-                            .child(badge),
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(p.accent))
+                            .child(label),
                     )
                     .child(
                         div()
-                            .font_family(cx.theme().mono_font_family.clone())
-                            .text_size(px(writer.code_size.clamp(12., 16.) * 0.92))
-                            .line_height(px(writer.code_size.clamp(12., 16.) * 1.48))
-                            .text_color(rgb(p.accent))
-                            .child(text),
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(13.))
+                            .line_height(px(20.))
+                            .text_color(rgb(p.muted))
+                            .child(body),
                     )
                     .into_any_element();
             }
@@ -2700,6 +2723,14 @@ fn render_block_node(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_owned();
+            if raw_kind.is_none()
+                && !editing_raw
+                && lang.eq_ignore_ascii_case("mermaid")
+                && let Some(preview) =
+                    super::mermaid_preview::render_mermaid_preview(writer, &text, node_pos, p, cx)
+            {
+                return preview;
+            }
             let line_count = text.split('\n').count().max(1);
             let runs_spec = collect_code_spans(writer, block_id, &lang, &text);
             let content_start = node_pos + 1;

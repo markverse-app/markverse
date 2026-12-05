@@ -1723,6 +1723,8 @@ impl Writer {
                             }
                         } else if let Some(wiki_target) = self.prose.wikilink_at(pos) {
                             cx.emit(Changed::OpenTarget(wiki_target));
+                        } else if let Some(fn_id) = self.prose.footnote_at(pos) {
+                            cx.emit(Changed::OpenTarget(format!("^{fn_id}")));
                         }
                     }
                 }

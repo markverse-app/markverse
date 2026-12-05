@@ -327,3 +327,14 @@ fn wikilink_detection_handles_plain_alias_and_heading_targets() {
     let pos2 = engine.selection().from();
     assert_eq!(engine.wikilink_at(pos2).as_deref(), Some("#概述"));
 }
+
+#[test]
+fn footnote_reference_detection_and_definition_lookup() {
+    let mut engine =
+        ProseEngine::from_markdown("这是一段正文[^note1]。\n\n[^note1]: 这是脚注说明。\n");
+    assert!(engine.select_text_match("note1", 0));
+    let pos = engine.selection().from();
+    assert_eq!(engine.footnote_at(pos).as_deref(), Some("note1"));
+    assert!(engine.find_footnote_definition("note1").is_some());
+    assert!(engine.find_footnote_definition("missing").is_none());
+}

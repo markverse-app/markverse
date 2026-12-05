@@ -1758,6 +1758,13 @@ impl Workbench {
 
             Panel::SidebarFile { path, directory } => {
                 let p_rename = path.clone();
+                let p_new_folder = if directory {
+                    path.clone()
+                } else {
+                    path.parent()
+                        .map(std::path::Path::to_path_buf)
+                        .unwrap_or_else(|| path.clone())
+                };
                 let p_reveal = path.clone();
                 let p_copy = path.clone();
                 let p_delete = path.clone();
@@ -1773,6 +1780,14 @@ impl Workbench {
                 )
                 .headerless()
                 .compact()
+                .child(
+                    UiMenuRow::new("sb-new-folder", "新建文件夹…", p)
+                        .compact()
+                        .icon("folder")
+                        .on_click(cx.listener(move |s, _, w, c| {
+                            s.open_new_folder(p_new_folder.clone(), w, c);
+                        })),
+                )
                 .child(
                     UiMenuRow::new("sb-rename", "重命名…", p)
                         .compact()
@@ -1853,6 +1868,48 @@ impl Workbench {
                         .scale(ButtonScale::Lg)
                         .on_click(cx.listener(move |s, _, w, c| {
                             s.confirm_rename_file(old_submit.clone(), w, c);
+                        })),
+                )
+                .into_any_element()
+            }
+
+            Panel::NewFolder(parent_dir) => {
+                let parent_submit = parent_dir.clone();
+                UiDialog::new(
+                    "新建文件夹",
+                    p,
+                    self.panel_focus.clone(),
+                    progress,
+                    interactive,
+                    make_dismiss(),
+                )
+                .subtitle("在当前目录下创建新的子文件夹")
+                .width(420.0)
+                .body_child(
+                    UiTextField::new("new-folder-input", &self.new_file_name, p)
+                        .height(36.)
+                        .aria_label("文件夹名称"),
+                )
+                .body_when_some(self.entry_error.clone(), |d, err| {
+                    d.body_child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(rgb(p.danger()))
+                            .child(err),
+                    )
+                })
+                .footer_right(
+                    UiButton::new("new-folder-cancel", "取消", p)
+                        .tone(ButtonTone::Secondary)
+                        .scale(ButtonScale::Lg)
+                        .on_click(cx.listener(|s, _, w, c| s.dismiss(w, c))),
+                )
+                .footer_right(
+                    UiButton::new("new-folder-confirm", "创建文件夹", p)
+                        .tone(ButtonTone::Primary)
+                        .scale(ButtonScale::Lg)
+                        .on_click(cx.listener(move |s, _, w, c| {
+                            s.confirm_new_folder(parent_submit.clone(), w, c);
                         })),
                 )
                 .into_any_element()
