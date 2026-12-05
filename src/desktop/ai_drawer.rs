@@ -427,44 +427,56 @@ impl Workbench {
         };
         let preview_prose_engine = &active_writer.prose;
 
-        // ── Header ──────────────────────────────────────────────────────────
+        let active_tab_id = format!("tab:{}", self.tabs[self.active].id);
+        let active_doc_attached = self.ai_chat.has_attachment(&active_tab_id);
+
+        // ── Luminous Studio Header ──────────────────────────────────────────
         let header = div()
-            .h(px(40.))
+            .h(px(46.))
             .flex_shrink_0()
-            .px(px(12.))
+            .px(px(14.))
             .border_b_1()
             .border_color(Hsla {
-                a: 0.72,
+                a: 0.45,
                 ..rgb(p.edge).into()
             })
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(6.))
+            .gap(px(8.))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(7.))
+                    .gap(px(8.))
                     .min_w_0()
                     .child(
+                        // Glowing accent orb emblem
                         div()
-                            .text_color(rgb(p.accent))
+                            .size(px(24.))
                             .flex_shrink_0()
-                            .child(icon("sparkles").with_size(px(15.))),
+                            .rounded(px(7.))
+                            .bg(p.accent_soft(if p.dark { 0.22 } else { 0.13 }))
+                            .border_1()
+                            .border_color(p.accent_soft(if p.dark { 0.42 } else { 0.28 }))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(rgb(p.accent))
+                            .child(icon("sparkles").with_size(px(13.))),
                     )
                     .child(
                         div()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p.ink))
-                            .child(if en { "AI Companion" } else { "AI 伴写" }),
+                            .child(if en { "AI Studio" } else { "AI 伴写" }),
                     )
                     .child(
                         Button::new("ai-drawer-model-pill")
-                            .h(px(22.))
-                            .px(px(7.))
-                            .rounded(px(6.))
+                            .h(px(23.))
+                            .px(px(8.))
+                            .rounded_full()
                             .tooltip(if en {
                                 "Configure AI model & provider"
                             } else {
@@ -480,11 +492,35 @@ impl Workbench {
                             .bg(rgb(p.paper))
                             .border_1()
                             .border_color(Hsla {
-                                a: 0.7,
+                                a: 0.65,
                                 ..rgb(p.edge).into()
                             })
-                            .text_size(px(11.))
-                            .label(active_model.to_owned())
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .child(div().size(px(6.)).rounded_full().bg(rgb(
+                                        if self.ai_chat_busy {
+                                            p.accent
+                                        } else {
+                                            0x10b981
+                                        },
+                                    )))
+                                    .child(
+                                        div()
+                                            .max_w(px(116.))
+                                            .text_size(px(11.))
+                                            .text_color(rgb(p.ink))
+                                            .text_ellipsis()
+                                            .child(active_model.to_owned()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_color(rgb(p.muted))
+                                            .child(icon("chevron").with_size(px(10.))),
+                                    ),
+                            )
                             .on_click(cx.listener(|s, _, w, c| s.open_ai_settings(w, c))),
                     ),
             )
@@ -530,96 +566,224 @@ impl Workbench {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.ai_chat_scroll)
-            .px(px(12.))
-            .py(px(12.))
+            .px(px(14.))
+            .py(px(14.))
             .flex()
             .flex_col()
-            .gap(px(12.));
+            .gap(px(14.));
 
         if self.ai_chat.turns.is_empty() {
-            let starters: [(&str, &str); 3] = if en {
+            let starters: [(&str, &str, &str, &str); 4] = if en {
                 [
                     (
-                        "Summarize this note",
+                        "sparkles",
+                        "Distill key insights",
+                        "Condense core arguments & takeaways",
                         "请帮我提炼当前文档的核心观点与结构摘要。",
                     ),
                     (
-                        "Critique clarity & flow",
+                        "edit",
+                        "Refine logic & clarity",
+                        "Tighten flow, catch gaps & polish phrasing",
                         "请检查当前文档的逻辑衔接与表达，给出具体改进建议。",
                     ),
                     (
+                        "task-list",
                         "Extract action items",
-                        "请从当前文档中提取清晰的待办清单（Markdown 任务列表）。",
+                        "Turn discussion into a Markdown checklist",
+                        "请从当前文档中提取清晰的待办清单（使用 Markdown 任务列表格式）。",
+                    ),
+                    (
+                        "outline",
+                        "Expand structure",
+                        "Draft a crisp outline or next section",
+                        "请结合当前文档脉络，帮我梳理结构大纲并给出下一节写作建议。",
                     ),
                 ]
             } else {
                 [
                     (
-                        "总结当前文档要点",
+                        "sparkles",
+                        "提炼核心要点",
+                        "浓缩长文脉络、论点与关键结论",
                         "请帮我提炼当前文档的核心观点与结构摘要。",
                     ),
                     (
-                        "检查逻辑与表达问题",
+                        "edit",
+                        "润色逻辑与表达",
+                        "检查衔接断层，给出精炼改写建议",
                         "请检查当前文档的逻辑衔接与表达，给出具体改进建议。",
                     ),
                     (
-                        "提炼行动待办清单",
+                        "task-list",
+                        "提取行动待办",
+                        "自动梳理为可勾选的 Markdown 清单",
                         "请从当前文档中提取清晰的待办清单（使用 Markdown 任务列表格式）。",
+                    ),
+                    (
+                        "outline",
+                        "续写与大纲构思",
+                        "顺着当前思路规划下一章节与要点",
+                        "请结合当前文档脉络，帮我梳理结构大纲并给出下一节写作建议。",
                     ),
                 ]
             };
-            let mut starter_list = div().w_full().flex().flex_col().gap(px(6.));
-            for (idx, (label, prompt)) in starters.into_iter().enumerate() {
+            let mut starter_cards = div().w_full().flex().flex_col().gap(px(8.));
+            for (idx, (ic, title, desc, prompt)) in starters.into_iter().enumerate() {
                 let prompt_owned = prompt.to_owned();
-                starter_list = starter_list.child(
-                    UiButton::new(("ai-starter", idx), label, p)
-                        .scale(ButtonScale::Sm)
-                        .tone(ButtonTone::Secondary)
+                starter_cards = starter_cards.child(
+                    div()
+                        .id(("ai-starter", idx))
+                        .w_full()
+                        .px(px(11.))
+                        .py(px(10.))
+                        .rounded(px(11.))
+                        .bg(rgb(p.paper))
+                        .border_1()
+                        .border_color(Hsla {
+                            a: 0.58,
+                            ..rgb(p.edge).into()
+                        })
+                        .cursor_pointer()
+                        .hover(move |s| {
+                            s.border_color(p.accent_soft(if p.dark { 0.62 } else { 0.45 }))
+                                .bg(p.accent_soft(if p.dark { 0.10 } else { 0.05 }))
+                        })
+                        .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
                         .on_click(cx.listener(move |s, _, w, c| {
                             if s.ai_chat.attachments.is_empty() {
                                 s.attach_active_document_to_chat(c);
                             }
                             s.send_ai_chat_message(Some(prompt_owned.clone()), w, c);
-                        })),
+                        }))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .size(px(30.))
+                                .flex_shrink_0()
+                                .rounded(px(8.))
+                                .bg(p.accent_soft(if p.dark { 0.18 } else { 0.10 }))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_color(rgb(p.accent))
+                                .child(icon(ic).with_size(px(14.5))),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(p.ink))
+                                        .truncate()
+                                        .child(title),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(p.muted))
+                                        .truncate()
+                                        .child(desc),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(Hsla {
+                                    a: 0.55,
+                                    ..rgb(p.muted).into()
+                                })
+                                .child(icon("chevron-right").with_size(px(12.))),
+                        ),
                 );
             }
             messages_col = messages_col.child(
                 div()
                     .w_full()
-                    .pt(px(20.))
-                    .px(px(4.))
+                    .pt(px(26.))
+                    .px(px(2.))
                     .flex()
                     .flex_col()
-                    .gap(px(12.))
+                    .items_center()
+                    .gap(px(18.))
                     .child(
+                        // Centered Hero Aura + Editorial Welcome
                         div()
+                            .w_full()
                             .flex()
                             .flex_col()
-                            .gap(px(4.))
+                            .items_center()
+                            .gap(px(10.))
+                            .child(
+                                // Concentric luminous aura rings
+                                div()
+                                    .size(px(58.))
+                                    .rounded_full()
+                                    .bg(p.accent_soft(if p.dark { 0.10 } else { 0.07 }))
+                                    .border_1()
+                                    .border_color(p.accent_soft(if p.dark { 0.22 } else { 0.14 }))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        div()
+                                            .size(px(40.))
+                                            .rounded_full()
+                                            .bg(p.accent_soft(if p.dark { 0.22 } else { 0.14 }))
+                                            .border_1()
+                                            .border_color(p.accent_soft(if p.dark {
+                                                0.48
+                                            } else {
+                                                0.32
+                                            }))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_color(rgb(p.accent))
+                                            .child(icon("sparkles").with_size(px(19.))),
+                                    ),
+                            )
                             .child(
                                 div()
-                                    .text_size(px(14.))
-                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_size(px(15.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(p.ink))
+                                    .text_center()
                                     .child(if en {
-                                        "Quiet writing companion"
+                                        "What shall we refine today?"
                                     } else {
-                                        "伴随阅读与写作的 AI 助手"
+                                        "今天想一起打磨什么？"
                                     }),
                             )
                             .child(
                                 div()
-                                    .text_size(px(12.))
-                                    .line_height(relative(1.55))
+                                    .px(px(10.))
+                                    .py(px(3.))
+                                    .rounded_full()
+                                    .bg(rgb(p.paper))
+                                    .border_1()
+                                    .border_color(Hsla {
+                                        a: 0.55,
+                                        ..rgb(p.edge).into()
+                                    })
+                                    .text_size(px(11.))
                                     .text_color(rgb(p.muted))
                                     .child(if en {
-                                        "Attach files or selections explicitly via @ below; your notes stay local unless attached."
+                                        "Local-first · Only reads @ attached notes"
                                     } else {
-                                        "通过下方 @ 显式挂载当前文档、选区或本地多个笔记；未勾选的文件绝不会被读取。"
+                                        "本地隐私优先 · 仅读取 @ 显式挂载的上下文"
                                     }),
                             ),
                     )
-                    .child(starter_list),
+                    .child(starter_cards),
             );
         } else {
             for turn in &self.ai_chat.turns {
@@ -1032,97 +1196,164 @@ impl Workbench {
             "Ctrl+↵"
         };
 
-        let composer = div()
-            .w_full()
-            .flex_shrink_0()
-            .p(px(10.))
-            .border_t_1()
-            .border_color(Hsla {
-                a: 0.72,
-                ..rgb(p.edge).into()
-            })
-            .flex()
-            .flex_col()
-            .gap(px(7.))
-            .children(context_picker)
-            .when(!self.ai_chat.attachments.is_empty(), |d| d.child(chips_bar))
-            .child(
-                div()
-                    .on_key_down(cx.listener(|s, ev: &KeyDownEvent, w, c| {
-                        let mod_pressed =
-                            ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform;
-                        if mod_pressed && ev.keystroke.key == "enter" {
-                            c.stop_propagation();
-                            s.send_ai_chat_message(None, w, c);
-                        }
-                    }))
-                    .child(
-                        UiTextArea::new("ai-chat-composer", &self.ai_chat_input, p)
-                            .height(76.)
-                            .aria_label("AI 对话输入"),
-                    ),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(6.))
-                    .child(
-                        UiButton::new(
-                            "ai-ctx-trigger",
-                            if en { "@ Context" } else { "@ 添加上下文" },
-                            p,
-                        )
-                        .scale(ButtonScale::Sm)
-                        .tone(if self.ai_context_picker_open {
-                            ButtonTone::Primary
+        let composer =
+            div()
+                .w_full()
+                .flex_shrink_0()
+                .px(px(12.))
+                .pb(px(12.))
+                .pt(px(6.))
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .children(context_picker)
+                .child(
+                    // Unified floating studio composer card (Cursor / Claude style)
+                    div()
+                        .w_full()
+                        .p(px(10.))
+                        .rounded(px(14.))
+                        .bg(rgb(p.paper))
+                        .border_1()
+                        .border_color(if self.ai_chat_busy {
+                            p.accent_soft(if p.dark { 0.62 } else { 0.45 })
                         } else {
-                            ButtonTone::Secondary
+                            Hsla {
+                                a: 0.72,
+                                ..rgb(p.edge).into()
+                            }
                         })
-                        .on_click(cx.listener(|s, _, _, c| {
-                            s.ai_context_picker_open = !s.ai_context_picker_open;
-                            c.notify();
-                        })),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(UiKbd::new(send_shortcut, p).compact())
-                            .child(
-                                UiButton::new(
-                                    "ai-chat-send-btn",
-                                    if self.ai_chat_busy {
-                                        if en { "Stop" } else { "停止" }
-                                    } else if en {
-                                        "Send"
-                                    } else {
-                                        "发送"
-                                    },
-                                    p,
-                                )
-                                .scale(ButtonScale::Sm)
-                                .tone(if self.ai_chat_busy {
-                                    ButtonTone::Secondary
-                                } else {
-                                    ButtonTone::Primary
-                                })
-                                .icon(if self.ai_chat_busy {
-                                    "close"
-                                } else {
-                                    "sparkles"
-                                })
-                                .on_click(cx.listener(
-                                    |s, _, w, c| {
+                        .shadow_sm()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .when(!self.ai_chat.attachments.is_empty(), |d| d.child(chips_bar))
+                        .child(
+                            div()
+                                .on_key_down(cx.listener(|s, ev: &KeyDownEvent, w, c| {
+                                    let mod_pressed = ev.keystroke.modifiers.control
+                                        || ev.keystroke.modifiers.platform;
+                                    if mod_pressed && ev.keystroke.key == "enter" {
+                                        c.stop_propagation();
                                         s.send_ai_chat_message(None, w, c);
-                                    },
-                                )),
-                            ),
-                    ),
-            );
+                                    }
+                                }))
+                                .child(
+                                    UiTextArea::new("ai-chat-composer", &self.ai_chat_input, p)
+                                        .height(66.)
+                                        .aria_label("AI 对话输入"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.))
+                                        .child(
+                                            UiButton::new(
+                                                "ai-ctx-trigger",
+                                                if en { "@ Context" } else { "@ 上下文" },
+                                                p,
+                                            )
+                                            .scale(ButtonScale::Sm)
+                                            .tone(if self.ai_context_picker_open {
+                                                ButtonTone::Primary
+                                            } else {
+                                                ButtonTone::Ghost
+                                            })
+                                            .on_click(
+                                                cx.listener(|s, _, _, c| {
+                                                    s.ai_context_picker_open =
+                                                        !s.ai_context_picker_open;
+                                                    c.notify();
+                                                }),
+                                            ),
+                                        )
+                                        .when(!active_doc_attached, |d| {
+                                            d.child(
+                                                UiButton::new(
+                                                    "ai-quick-attach-doc",
+                                                    if en { "+ Doc" } else { "+ 当前文档" },
+                                                    p,
+                                                )
+                                                .scale(ButtonScale::Sm)
+                                                .tone(ButtonTone::Ghost)
+                                                .on_click(cx.listener(|s, _, _, c| {
+                                                    s.attach_active_document_to_chat(c);
+                                                })),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .child(UiKbd::new(send_shortcut, p).compact())
+                                        .child(
+                                            Button::new("ai-chat-send-btn")
+                                                .h(px(28.))
+                                                .px(px(12.))
+                                                .rounded_full()
+                                                .custom(
+                                                    ButtonCustomVariant::new(cx)
+                                                        .color(if self.ai_chat_busy {
+                                                            rgb(p.hover).into()
+                                                        } else {
+                                                            rgb(p.accent).into()
+                                                        })
+                                                        .foreground(if self.ai_chat_busy {
+                                                            rgb(p.ink).into()
+                                                        } else {
+                                                            rgb(0xffffff).into()
+                                                        })
+                                                        .hover(if self.ai_chat_busy {
+                                                            rgb(p.pressed).into()
+                                                        } else {
+                                                            Hsla {
+                                                                a: 0.90,
+                                                                ..rgb(p.accent).into()
+                                                            }
+                                                        })
+                                                        .active(rgb(p.accent).into()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(px(5.))
+                                                        .text_size(px(12.))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .child(
+                                                            icon(if self.ai_chat_busy {
+                                                                "close"
+                                                            } else {
+                                                                "sparkles"
+                                                            })
+                                                            .with_size(px(12.5)),
+                                                        )
+                                                        .child(if self.ai_chat_busy {
+                                                            if en { "Stop" } else { "停止" }
+                                                        } else if en {
+                                                            "Send"
+                                                        } else {
+                                                            "发送"
+                                                        }),
+                                                )
+                                                .on_click(cx.listener(|s, _, w, c| {
+                                                    s.send_ai_chat_message(None, w, c);
+                                                })),
+                                        ),
+                                ),
+                        ),
+                );
 
         div()
             .w(px((drawer_inner_w - 1.).max(260.)))

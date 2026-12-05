@@ -413,10 +413,8 @@ impl Workbench {
             TextareaState::new(window, c)
                 .placeholder("例如：\n- 保持克制、准确的中文技术写作风格\n- 优先使用简洁短句与清晰列表（支持多行）")
         });
-        let ai_chat_input = cx.new(|c| {
-            TextareaState::new(window, c)
-                .placeholder("向 AI 提问、讨论或起草内容…（点下方 @ 添加文档，Ctrl+Enter 发送）")
-        });
+        let ai_chat_input =
+            cx.new(|c| TextareaState::new(window, c).placeholder("输入问题、润色或起草指令…"));
         let secrets = crate::secrets::default_store(preview);
         let image_cache = crate::media::RemoteImageCache::new(preview);
         let subscriptions = vec![
