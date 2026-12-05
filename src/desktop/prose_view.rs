@@ -3081,6 +3081,28 @@ fn extract_picture_image(html: &str, dark: bool) -> Option<(String, String, Opti
     if !lower.contains("<picture") {
         return None;
     }
+    // Only take the standalone `<picture>` fast-path when the HTML block is just
+    // a single picture (optionally wrapped in `<p>`/`<div>`), never when it also
+    // holds headings, tables, lists, code blocks, or multiple images.
+    const MULTI_BLOCK_MARKERS: &[&str] = &[
+        "<h1",
+        "<h2",
+        "<h3",
+        "<h4",
+        "<h5",
+        "<h6",
+        "<table",
+        "<ul",
+        "<ol",
+        "<pre",
+        "<blockquote",
+    ];
+    if MULTI_BLOCK_MARKERS.iter().any(|m| lower.contains(m)) {
+        return None;
+    }
+    if lower.match_indices("<img").count() > 1 {
+        return None;
+    }
     let want_scheme = if dark { "dark" } else { "light" };
     let mut chosen_src: Option<String> = None;
     let mut scan = 0;
@@ -3208,9 +3230,25 @@ fn render_html_block_preview(
         if writer.read_only {
             inner
         } else {
+            let group_id = SharedString::from(format!("raw-html-{node_pos}"));
             div()
                 .id(("html-preview", node_pos))
+                .group(group_id.clone())
+                .relative()
                 .w_full()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .hover(move |s| {
+                    s.border_color(Hsla {
+                        a: 0.45,
+                        ..rgb(p.edge).into()
+                    })
+                    .bg(Hsla {
+                        a: 0.28,
+                        ..rgb(p.rail).into()
+                    })
+                })
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
                 .on_click(cx.listener(move |s, _, w, c| {
@@ -3221,6 +3259,26 @@ fn render_html_block_preview(
                     }
                 }))
                 .child(inner)
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(4.))
+                        .right(px(6.))
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .bg(rgb(p.rail))
+                        .border_1()
+                        .border_color(Hsla {
+                            a: 0.65,
+                            ..rgb(p.edge).into()
+                        })
+                        .text_size(px(10.5))
+                        .text_color(rgb(p.muted))
+                        .opacity(0.)
+                        .group_hover(group_id, |s| s.opacity(1.))
+                        .child("</> HTML"),
+                )
                 .into_any_element()
         }
     };
@@ -3460,6 +3518,104 @@ fn render_html_block_preview(
                     tbl = tbl.child(row_div);
                 }
                 stack = stack.child(tbl);
+            }
+            "bulletList" | "orderedList" => {
+                let ordered = child.ty().name() == "orderedList";
+                let mut list = div()
+                    .w_full()
+                    .my(px(4.))
+                    .pl(px(16.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.));
+                for idx in 0..child.child_count() {
+                    let item = child.child(idx);
+                    let marker = if ordered {
+                        format!("{}.", idx + 1)
+                    } else {
+                        "•".into()
+                    };
+                    let mut item_body = div().flex_1().min_w_0().flex().flex_col().gap(px(2.));
+                    for b in 0..item.child_count() {
+                        let sub = item.child(b);
+                        if !sub.text_content().trim().is_empty() {
+                            item_body = item_body.child(render_preview_inline_text(
+                                sub,
+                                px(prose_size),
+                                FontWeight::NORMAL,
+                                dimmed,
+                                p,
+                                cx,
+                            ));
+                        }
+                    }
+                    list = list.child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_start()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(prose_size))
+                                    .line_height(px(prose_size * 1.65))
+                                    .text_color(rgb(p.muted))
+                                    .child(marker),
+                            )
+                            .child(item_body),
+                    );
+                }
+                stack = stack.child(list);
+            }
+            "blockquote" => {
+                let mut quote = div()
+                    .w_full()
+                    .my(px(4.))
+                    .pl(px(12.))
+                    .border_l_2()
+                    .border_color(rgb(p.edge))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.));
+                for b in 0..child.child_count() {
+                    let sub = child.child(b);
+                    if !sub.text_content().trim().is_empty() {
+                        quote = quote.child(render_preview_inline_text(
+                            sub,
+                            px(prose_size),
+                            FontWeight::NORMAL,
+                            true,
+                            p,
+                            cx,
+                        ));
+                    }
+                }
+                stack = stack.child(quote);
+            }
+            "codeBlock" => {
+                let code_txt = child.text_content();
+                if !code_txt.trim().is_empty() {
+                    stack = stack.child(
+                        div()
+                            .w_full()
+                            .my(px(4.))
+                            .px(px(12.))
+                            .py(px(10.))
+                            .rounded(px(7.))
+                            .bg(rgb(p.rail))
+                            .border_1()
+                            .border_color(Hsla {
+                                a: 0.55,
+                                ..rgb(p.edge).into()
+                            })
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_size(px(writer.code_size.clamp(12., 16.)))
+                            .line_height(px(writer.code_size.clamp(12., 16.) * 1.5))
+                            .text_color(rgb(p.prose_ink()))
+                            .child(code_txt),
+                    );
+                }
             }
             _ => {
                 let txt = child.text_content();
