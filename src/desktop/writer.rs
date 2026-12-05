@@ -237,7 +237,7 @@ pub struct Writer {
     layout: Vec<Row>,
     pub(super) prose_layout: Rc<RefCell<super::prose_view::ProseLayout>>,
     pub(super) hovered_block: Option<usize>,
-    pub(super) hovered_image: Option<usize>,
+    pub(super) selected_image: Option<usize>,
     pub(super) block_drag: Option<super::prose_view::BlockDrag>,
     pub(super) prose_overlay_dirty: bool,
     bounds: Bounds<Pixels>,
@@ -489,7 +489,7 @@ impl Writer {
             layout: vec![],
             prose_layout: Rc::new(RefCell::new(super::prose_view::ProseLayout::default())),
             hovered_block: None,
-            hovered_image: None,
+            selected_image: None,
             block_drag: None,
             prose_overlay_dirty: false,
             bounds: Bounds::default(),
@@ -712,7 +712,7 @@ impl Writer {
         self.slash = None;
         self.block_drag = None;
         self.hovered_block = None;
-        self.hovered_image = None;
+        self.selected_image = None;
         self.prose_overlay_dirty = true;
         self.changed(window, cx);
         self.focus(window, cx);
@@ -984,6 +984,7 @@ impl Writer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.selected_image = None;
         if self.is_prose_mode() {
             self.prose.move_horizontal(forward, extend);
             self.slash = None;
@@ -1002,6 +1003,7 @@ impl Writer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.selected_image = None;
         if let Some(selected) = self.slash {
             let choices = self.choices();
             let count = choices.len();
@@ -1159,6 +1161,7 @@ impl Writer {
     }
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.scroll_anim = None;
+        self.selected_image = None;
         if self.uses_prose_canvas() {
             self.prose.cancel_preedit();
             self.slash = None;
@@ -1327,6 +1330,18 @@ impl Writer {
     }
     fn copy(&mut self, cut: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.uses_prose_canvas() {
+            if let Some(img_pos) = self.selected_image {
+                if let Some(md) = self.prose.block_markdown_at(img_pos) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(md));
+                    if cut && !self.read_only {
+                        self.selected_image = None;
+                        if self.prose.delete_block_at(img_pos) {
+                            self.after_prose_edit(window, cx);
+                        }
+                    }
+                }
+                return;
+            }
             self.prose.cancel_preedit();
             let text = self.prose.selected_markdown();
             if text.is_empty() {
@@ -1353,6 +1368,14 @@ impl Writer {
     }
     fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.read_only {
+            return;
+        }
+        if let Some(img_pos) = self.selected_image.take() {
+            if self.is_prose_mode() && self.prose.continue_after_block(img_pos) {
+                self.after_prose_edit(window, cx);
+            } else {
+                cx.notify();
+            }
             return;
         }
         if let Some(selected) = self.slash {
@@ -1494,6 +1517,7 @@ impl EntityInputHandler for Writer {
         if self.read_only {
             return;
         }
+        self.selected_image = None;
         if self.is_prose_mode() {
             let trigger = text == "/" && self.prose.can_open_slash();
             let had_preedit = self.prose.preedit().is_some();
@@ -1731,6 +1755,14 @@ impl Render for Writer {
             }))
             .on_action(cx.listener(|s, _: &Backspace, w, c| {
                 if !s.read_only {
+                    if let Some(img_pos) = s.selected_image.take() {
+                        if s.is_prose_mode() && s.prose.delete_block_at(img_pos) {
+                            s.after_prose_edit(w, c);
+                        } else {
+                            c.notify();
+                        }
+                        return;
+                    }
                     if s.is_prose_mode() {
                         if s.prose.delete_backward() {
                             s.after_prose_edit(w, c);
@@ -1743,6 +1775,14 @@ impl Render for Writer {
             }))
             .on_action(cx.listener(|s, _: &Delete, w, c| {
                 if !s.read_only {
+                    if let Some(img_pos) = s.selected_image.take() {
+                        if s.is_prose_mode() && s.prose.delete_block_at(img_pos) {
+                            s.after_prose_edit(w, c);
+                        } else {
+                            c.notify();
+                        }
+                        return;
+                    }
                     if s.is_prose_mode() {
                         if s.prose.delete_forward() {
                             s.after_prose_edit(w, c);
@@ -1872,6 +1912,7 @@ impl Render for Writer {
             .on_action(cx.listener(|s, _: &Escape, w, c| {
                 s.slash = None;
                 s.block_drag = None;
+                s.selected_image = None;
                 s.editor.cancel_composition();
                 s.prose.cancel_preedit();
                 s.changed(w, c);
@@ -1995,12 +2036,9 @@ impl Render for Writer {
                         s.scroll_anim = None;
                     }))
                     .on_hover(cx.listener(|s, hovered: &bool, _, c| {
-                        if !*hovered && s.block_drag.is_none() {
-                            let changed =
-                                s.hovered_block.take().is_some() | s.hovered_image.take().is_some();
-                            if changed {
-                                c.notify();
-                            }
+                        if !*hovered && s.block_drag.is_none() && s.hovered_block.is_some() {
+                            s.hovered_block = None;
+                            c.notify();
                         }
                     }))
                     .child(

@@ -666,8 +666,11 @@ impl Element for TextBlockElement {
         let (sel_from, sel_to) = (sel.from(), sel.to());
         let sel_head = sel.head();
         let focus = writer.focus_handle_clone();
-        let caret_visible =
-            sel.empty() && writer.blink_on && !writer.read_only && focus.is_focused(window);
+        let caret_visible = sel.empty()
+            && writer.selected_image.is_none()
+            && writer.blink_on
+            && !writer.read_only
+            && focus.is_focused(window);
         let preedit = writer.prose.preedit().cloned();
 
         // 1. Paint subtle, feather-light inline code / highlight pills BEFORE selection & text
@@ -2673,19 +2676,22 @@ fn render_image_card(
         let lb_alt_btn = alt.clone();
         let lb_url_btn = src.clone();
         let copy_url = src.clone();
-        let is_hovered = writer.hovered_image == Some(node_pos);
+        let select_key = delete_pos.unwrap_or(node_pos);
+        let is_selected = !writer.read_only && writer.selected_image == Some(select_key);
 
         let actions_bar = div()
             .id(("pm-img-actions", node_pos))
+            .role(Role::Toolbar)
+            .aria_label("图片操作")
             .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
             .absolute()
-            .top(px(8.))
-            .right(px(8.))
-            .h(px(30.))
-            .px(px(4.))
+            .top(px(10.))
+            .right(px(10.))
+            .h(px(32.))
+            .px(px(5.))
             .rounded(px(8.))
             .bg(Hsla {
-                a: 0.94,
+                a: 0.96,
                 ..rgb(fp.paper).into()
             })
             .border_1()
@@ -2695,9 +2701,11 @@ fn render_image_card(
             .items_center()
             .gap(px(2.))
             .child(
-                IconButton::new(("img-zoom", node_pos), "focus", "放大查看原图", fp)
-                    .compact()
-                    .quiet()
+                UiButton::new(("img-zoom", node_pos), "预览", fp)
+                    .tone(ButtonTone::Ghost)
+                    .scale(ButtonScale::Sm)
+                    .icon("focus")
+                    .tooltip("放大查看原图（也可双击图片）")
                     .on_click(cx.listener(move |_, _, _, c| {
                         c.emit(Changed::Lightbox {
                             path: lb_path_btn.clone(),
@@ -2717,79 +2725,105 @@ fn render_image_card(
             .when_some(
                 (!writer.read_only).then_some(delete_pos).flatten(),
                 |d, dpos| {
-                    d.child(
-                        IconButton::new(("img-del", node_pos), "trash", "删除图片", fp)
+                    d.child(div().w(px(1.)).h(px(15.)).mx(px(2.)).bg(rgb(fp.edge)))
+                        .child(
+                            IconButton::new(
+                                ("img-del", node_pos),
+                                "trash",
+                                "删除图片 (Backspace)",
+                                fp,
+                            )
                             .compact()
                             .quiet()
                             .danger()
-                            .on_click(cx.listener(move |s, _, w, c| {
-                                s.hovered_image = None;
-                                if !s.read_only && s.prose.delete_block_at(dpos) {
-                                    s.after_prose_edit(w, c);
-                                }
-                                s.focus(w, c);
-                            })),
-                    )
+                            .on_click(cx.listener(
+                                move |s, _, w, c| {
+                                    s.selected_image = None;
+                                    if !s.read_only && s.prose.delete_block_at(dpos) {
+                                        s.after_prose_edit(w, c);
+                                    }
+                                    s.focus(w, c);
+                                },
+                            )),
+                        )
                 },
             );
 
-        // Clean paper-integrated figure: tight frame hugging the actual image pixels,
-        // no oversized gray box behind narrow images, and flicker-free hover actions.
+        // Clean paper-integrated figure:
+        // - Tight frame hugging the actual image pixels (zero giant gray slab)
+        // - Single click in Writing mode selects the image (accent ring + floating toolbar)
+        // - Double click (or single click in Read-Only mode) opens the Lightbox
+        // - Backspace / Delete deletes the selected image in one undoable transaction
         return div()
             .id(("pm-img", node_pos))
             .w_full()
-            .my(px(12.))
+            .my(px(10.))
             .flex()
             .flex_col()
             .items_center()
             .gap(px(6.))
             .child(
                 div()
-                    .id(("pm-img-frame", node_pos))
-                    .relative()
+                    .id(("pm-img-halo", node_pos))
+                    .p(px(3.))
                     .max_w_full()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(Hsla {
-                        a: if is_hovered { 0.85 } else { 0.45 },
-                        ..rgb(p.edge).into()
+                    .rounded(px(11.))
+                    .bg(if is_selected {
+                        p.accent_soft(if p.dark { 0.24 } else { 0.14 })
+                    } else {
+                        transparent_black()
                     })
-                    .shadow_xs()
-                    .on_hover(cx.listener(move |s, hovered: &bool, _, c| {
-                        let next = if *hovered {
-                            Some(node_pos)
-                        } else if s.hovered_image == Some(node_pos) {
-                            None
-                        } else {
-                            s.hovered_image
-                        };
-                        if next != s.hovered_image {
-                            s.hovered_image = next;
-                            c.notify();
-                        }
-                    }))
                     .child(
                         div()
-                            .id(("pm-img-hit", node_pos))
-                            .cursor_pointer()
+                            .id(("pm-img-frame", node_pos))
+                            .relative()
                             .max_w_full()
-                            .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
-                            .on_click(cx.listener(move |_, _, _, c| {
-                                c.emit(Changed::Lightbox {
-                                    path: lb_path.clone(),
-                                    caption: lb_alt.clone(),
-                                    url: lb_url.clone(),
-                                });
-                            }))
+                            .rounded(px(8.))
+                            .border(px(if is_selected { 2. } else { 1. }))
+                            .border_color(if is_selected {
+                                rgb(p.accent).into()
+                            } else {
+                                Hsla {
+                                    a: 0.45,
+                                    ..rgb(p.edge).into()
+                                }
+                            })
+                            .shadow_xs()
                             .child(
-                                img(ImageSource::from(path))
-                                    .max_h(px(460.))
+                                div()
+                                    .id(("pm-img-hit", node_pos))
+                                    .cursor_pointer()
                                     .max_w_full()
-                                    .rounded(px(7.))
-                                    .object_fit(ObjectFit::Contain),
-                            ),
-                    )
-                    .when(is_hovered, |d| d.child(actions_bar)),
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |s, ev: &MouseDownEvent, w, c| {
+                                            c.stop_propagation();
+                                            s.slash = None;
+                                            if s.read_only || ev.click_count >= 2 {
+                                                c.emit(Changed::Lightbox {
+                                                    path: lb_path.clone(),
+                                                    caption: lb_alt.clone(),
+                                                    url: lb_url.clone(),
+                                                });
+                                            } else {
+                                                s.selected_image = Some(select_key);
+                                                let h = s.prose.selection().head();
+                                                s.prose.set_text_selection(h, h);
+                                                s.focus(w, c);
+                                                c.notify();
+                                            }
+                                        }),
+                                    )
+                                    .child(
+                                        img(ImageSource::from(path))
+                                            .max_h(px(460.))
+                                            .max_w_full()
+                                            .rounded(px(6.5))
+                                            .object_fit(ObjectFit::Contain),
+                                    ),
+                            )
+                            .when(is_selected, |d| d.child(actions_bar)),
+                    ),
             )
             .when(!alt.trim().is_empty(), |d| {
                 d.child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(alt))
@@ -2991,6 +3025,7 @@ pub(super) fn render_prose_bubble_menu(
     let sel = writer.prose.selection();
     let active = !writer.read_only
         && !sel.empty()
+        && writer.selected_image.is_none()
         && !writer.dragging
         && writer.slash.is_none()
         && writer.prose.preedit().is_none();

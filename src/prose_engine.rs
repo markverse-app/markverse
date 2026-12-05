@@ -570,9 +570,12 @@ impl ProseEngine {
     }
 
     /// Backspace handler matching NSH's `RichEditor` controller:
-    /// 1. Run ProseMirror plugins & base keymap (selection delete, join_backward,
+    /// 1. Delete an immediately preceding standalone image block (or inline image atom)
+    ///    so pressing Backspace on the line right below an image removes it cleanly instead
+    ///    of skipping over it.
+    /// 2. Run ProseMirror plugins & base keymap (selection delete, join_backward,
     ///    exit empty heading/list/blockquote/codeBlock, clear table cell selection).
-    /// 2. If unhandled inside a textblock (`parent_offset > 0`), delete one full
+    /// 3. If unhandled inside a textblock (`parent_offset > 0`), delete one full
     ///    Unicode grapheme cluster backward (ProseMirror leaves intra-textblock
     ///    character deletion to the host view).
     pub fn delete_backward(&mut self) -> bool {
@@ -580,6 +583,9 @@ impl ProseEngine {
         if !self.last_op_was_delete {
             self.close_history();
             self.last_op_was_delete = true;
+        }
+        if self.state.selection().empty() && self.try_delete_adjacent_image(false) {
+            return true;
         }
         if self.handle_key("Backspace") {
             return true;
@@ -617,14 +623,18 @@ impl ProseEngine {
     }
 
     /// Forward Delete handler matching NSH's `RichEditor` controller:
-    /// 1. Run ProseMirror plugins & base keymap (selection delete, join_forward, etc.).
-    /// 2. If unhandled inside a textblock (`head < block_end`), delete one full
+    /// 1. Delete an immediately following standalone image block (or inline image atom).
+    /// 2. Run ProseMirror plugins & base keymap (selection delete, join_forward, etc.).
+    /// 3. If unhandled inside a textblock (`head < block_end`), delete one full
     ///    Unicode grapheme cluster forward.
     pub fn delete_forward(&mut self) -> bool {
         self.cancel_preedit();
         if !self.last_op_was_delete {
             self.close_history();
             self.last_op_was_delete = true;
+        }
+        if self.state.selection().empty() && self.try_delete_adjacent_image(true) {
+            return true;
         }
         if self.handle_key("Delete") {
             return true;
@@ -655,6 +665,103 @@ impl ProseEngine {
             return false;
         }
         self.apply(tr)
+    }
+
+    fn is_standalone_image_block(node: &Node) -> bool {
+        node.ty().name() == "image"
+            || (node.ty().name() == "paragraph"
+                && node.child_count() == 1
+                && node.child(0).ty().name() == "image")
+    }
+
+    /// Delete an adjacent inline image atom or standalone image block before (`forward == false`)
+    /// or after (`forward == true`) the collapsed caret in one undoable transaction.
+    fn try_delete_adjacent_image(&mut self, forward: bool) -> bool {
+        let head = self.state.selection().head();
+        let Ok(rpos) = self.state.doc().resolve(head) else {
+            return false;
+        };
+
+        // Case 1: Inline image atom directly beside the caret inside the same textblock
+        if forward {
+            if let Some(after_node) = rpos.node_after()
+                && after_node.ty().name() == "image"
+            {
+                if rpos.depth >= 1 && Self::is_standalone_image_block(rpos.parent()) {
+                    return self.delete_block_at(rpos.before(rpos.depth));
+                }
+                let mut tr = self.state.tr();
+                tr.set_origin(TransactionOrigin::Input);
+                if tr.delete(head, head + after_node.node_size()).is_ok() {
+                    return self.apply(tr);
+                }
+            }
+        } else if let Some(before_node) = rpos.node_before()
+            && before_node.ty().name() == "image"
+        {
+            if rpos.depth >= 1 && Self::is_standalone_image_block(rpos.parent()) {
+                return self.delete_block_at(rpos.before(rpos.depth));
+            }
+            let mut tr = self.state.tr();
+            tr.set_origin(TransactionOrigin::Input);
+            if tr.delete(head - before_node.node_size(), head).is_ok() {
+                return self.apply(tr);
+            }
+        }
+
+        // Case 2: Caret at the very start/end of a textblock adjacent to a standalone image block
+        if rpos.depth < 1 || !rpos.parent().inline_content() {
+            return false;
+        }
+        let parent_depth = rpos.depth - 1;
+        let container = rpos.node(parent_depth);
+        let child_index = rpos.index(parent_depth);
+
+        if !forward && head == rpos.start(rpos.depth) && child_index > 0 {
+            let prev = container.child(child_index - 1);
+            if Self::is_standalone_image_block(prev) {
+                let block_end = rpos.before(rpos.depth);
+                let block_start = block_end.saturating_sub(prev.node_size());
+                let mut tr = self.state.tr();
+                tr.set_origin(TransactionOrigin::Input);
+                if tr.delete(block_start, block_end).is_ok() {
+                    let target = (block_start + 1).min(tr.doc().content().size());
+                    if let Ok(r) = tr.doc().resolve(target) {
+                        tr.set_selection(Selection::near(&r, 1));
+                    }
+                    return self.apply(tr);
+                }
+            }
+        } else if forward
+            && head == rpos.end(rpos.depth)
+            && child_index + 1 < container.child_count()
+        {
+            let next = container.child(child_index + 1);
+            if Self::is_standalone_image_block(next) {
+                let block_start = rpos.after(rpos.depth);
+                let block_end = block_start + next.node_size();
+                let mut tr = self.state.tr();
+                tr.set_origin(TransactionOrigin::Input);
+                if tr.delete(block_start, block_end).is_ok() {
+                    return self.apply(tr);
+                }
+            }
+        }
+
+        false
+    }
+
+    /// Serialize the standalone block at `node_pos` to Markdown (for copying a selected image block).
+    pub fn block_markdown_at(&self, node_pos: usize) -> Option<String> {
+        let node = self.state.doc().node_at(node_pos)?;
+        let temp = self
+            .state
+            .schema()
+            .top_node_type()
+            .create_checked(None, Fragment::from(node), vec![])
+            .ok()?;
+        let md = self.markdown.serialize(&temp).ok()?;
+        Some(md.trim().to_owned())
     }
 
     /// Leave an exitable inline mark (`code`, `bold`, `italic`, `strike`, `highlight`, `link`)
@@ -2088,5 +2195,27 @@ mod tests {
         );
         assert!(doc.undo());
         assert_eq!(doc.to_markdown().trim(), "第一段文字");
+
+        // 3. Pressing Backspace at the start of the line below an image deletes the image cleanly!
+        assert!(doc.insert_image("./assets/pic.png", "示例"));
+        assert!(doc.to_markdown().contains("![示例](./assets/pic.png)"));
+        assert!(doc.delete_backward());
+        assert!(
+            !doc.to_markdown().contains("pic.png"),
+            "backspace after image should delete it: {:?}",
+            doc.to_markdown()
+        );
+        assert!(doc.undo());
+        assert!(doc.to_markdown().contains("![示例](./assets/pic.png)"));
+
+        // 4. Pressing Delete at the end of the paragraph right above an image deletes the image too!
+        let p1_end = doc.textblock_end(1);
+        doc.set_text_selection(p1_end, p1_end);
+        assert!(doc.delete_forward());
+        assert!(
+            !doc.to_markdown().contains("pic.png"),
+            "delete before image should delete it: {:?}",
+            doc.to_markdown()
+        );
     }
 }
