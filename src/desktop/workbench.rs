@@ -74,6 +74,10 @@ pub(super) enum FontPickerTarget {
     Ui,
     Prose,
     Code,
+    S3Preset,
+    AiProvider,
+    AiPrimaryModel,
+    AiFastModel,
 }
 
 impl FontPickerTarget {
@@ -82,6 +86,10 @@ impl FontPickerTarget {
             Self::Ui => 0,
             Self::Prose => 1,
             Self::Code => 2,
+            Self::S3Preset => 3,
+            Self::AiProvider => 4,
+            Self::AiPrimaryModel => 5,
+            Self::AiFastModel => 6,
         }
     }
 }
@@ -102,7 +110,7 @@ pub struct Workbench {
     pub(super) settings_tab: usize,
     pub(super) settings_scroll: ScrollHandle,
     pub(super) font_picker: Option<FontPickerTarget>,
-    pub(super) font_picker_anchors: [std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>; 3],
+    pub(super) font_picker_anchors: [std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>; 7],
     pub(super) font_picker_highlight: usize,
     pub(super) font_search: Entity<InputState>,
     pub(super) font_picker_scroll: ScrollHandle,
@@ -182,11 +190,7 @@ pub struct Workbench {
     pub(super) ai_models_generation: u64,
     pub(super) ai_models_fetched: Vec<String>,
     pub(super) ai_models_status: Option<(bool, String)>,
-    pub(super) ai_model_pick_fast: bool,
-    pub(super) ai_models_scroll: ScrollHandle,
     pub(super) ai_base_url: Entity<InputState>,
-    pub(super) ai_model: Entity<InputState>,
-    pub(super) ai_fast_model: Entity<InputState>,
     pub(super) ai_api_key: Entity<InputState>,
     pub(super) ai_system_prompt: Entity<TextareaState>,
     _subscriptions: Vec<Subscription>,
@@ -304,7 +308,7 @@ impl Workbench {
         let command_query =
             cx.new(|c| InputState::new(window, c).placeholder("搜索命令、文档、大纲或主题…"));
         let new_file_name = cx.new(|c| InputState::new(window, c).placeholder("例如 读书笔记.md"));
-        let font_search = cx.new(|c| InputState::new(window, c).placeholder("搜索字体…"));
+        let font_search = cx.new(|c| InputState::new(window, c).placeholder("搜索或输入自定义项…"));
         let media_custom_dir =
             cx.new(|c| InputState::new(window, c).placeholder("例如 ./images 或 D:/Notes/Assets"));
         let s3_endpoint = cx.new(|c| {
@@ -324,10 +328,6 @@ impl Workbench {
         });
         let ai_base_url =
             cx.new(|c| InputState::new(window, c).placeholder("https://api.deepseek.com/v1"));
-        let ai_model = cx.new(|c| InputState::new(window, c).placeholder("deepseek-chat"));
-        let ai_fast_model = cx.new(|c| {
-            InputState::new(window, c).placeholder("留空则复用主模型（建议填轻量快速模型）")
-        });
         let ai_api_key = cx.new(|c| {
             InputState::new(window, c)
                 .masked(true)
@@ -494,27 +494,6 @@ impl Workbench {
                     }
                 }
             }),
-            cx.subscribe(&ai_model, |s, state, event: &InputEvent, c| {
-                if matches!(event, InputEvent::Change | InputEvent::Blur) {
-                    let val = state.read(c).value().trim().to_owned();
-                    let def = crate::ai::ai_preset(s.prefs.ai.preset).default_model;
-                    let normalized = if val == def { String::new() } else { val };
-                    if s.prefs.ai.model != normalized {
-                        s.prefs.ai.model = normalized;
-                        s.ai_probe_status = None;
-                        s.persist_preferences(c);
-                    }
-                }
-            }),
-            cx.subscribe(&ai_fast_model, |s, state, event: &InputEvent, c| {
-                if matches!(event, InputEvent::Change | InputEvent::Blur) {
-                    let val = state.read(c).value().trim().to_owned();
-                    if s.prefs.ai.fast_model != val {
-                        s.prefs.ai.fast_model = val;
-                        s.persist_preferences(c);
-                    }
-                }
-            }),
             cx.subscribe(&ai_api_key, |s, _, event: &InputEvent, c| {
                 if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
                     s.ai_probe_status = None;
@@ -547,6 +526,10 @@ impl Workbench {
             settings_scroll: ScrollHandle::new(),
             font_picker: None,
             font_picker_anchors: [
+                std::rc::Rc::new(std::cell::Cell::new(Bounds::default())),
+                std::rc::Rc::new(std::cell::Cell::new(Bounds::default())),
+                std::rc::Rc::new(std::cell::Cell::new(Bounds::default())),
+                std::rc::Rc::new(std::cell::Cell::new(Bounds::default())),
                 std::rc::Rc::new(std::cell::Cell::new(Bounds::default())),
                 std::rc::Rc::new(std::cell::Cell::new(Bounds::default())),
                 std::rc::Rc::new(std::cell::Cell::new(Bounds::default())),
@@ -631,11 +614,7 @@ impl Workbench {
             ai_models_generation: 0,
             ai_models_fetched: Vec::new(),
             ai_models_status: None,
-            ai_model_pick_fast: false,
-            ai_models_scroll: ScrollHandle::new(),
             ai_base_url,
-            ai_model,
-            ai_fast_model,
             ai_api_key,
             ai_system_prompt,
             _subscriptions: subscriptions,

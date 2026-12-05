@@ -114,17 +114,8 @@ impl Workbench {
         } else {
             ai.base_url.clone()
         };
-        let display_model = if ai.model.trim().is_empty() {
-            preset.default_model.to_owned()
-        } else {
-            ai.model.clone()
-        };
         self.ai_base_url
             .update(c, |i, c| i.set_value(display_url, w, c));
-        self.ai_model
-            .update(c, |i, c| i.set_value(display_model, w, c));
-        self.ai_fast_model
-            .update(c, |i, c| i.set_value(ai.fast_model, w, c));
         self.ai_system_prompt
             .update(c, |i, c| i.set_value(ai.system_prompt, w, c));
         self.load_ai_api_key(w, c);
@@ -156,7 +147,6 @@ impl Workbench {
         self.ai_models_busy = false;
         self.ai_models_fetched.clear();
         self.ai_models_status = None;
-        self.ai_model_pick_fast = false;
 
         let preset = ai_preset(preset_id);
         self.prefs.ai.preset = preset_id;
@@ -167,45 +157,31 @@ impl Workbench {
 
         self.ai_base_url
             .update(c, |i, c| i.set_value(preset.default_base_url, w, c));
-        self.ai_model
-            .update(c, |i, c| i.set_value(preset.default_model, w, c));
-        self.ai_fast_model.update(c, |i, c| i.set_value("", w, c));
         self.ai_api_key.update(c, |i, c| i.set_value("", w, c));
         self.ai_key_has_saved = false;
+        self.font_picker = None;
 
         self.load_ai_api_key(w, c);
         c.notify();
         self.persist_preferences(c);
     }
 
-    pub(super) fn apply_ai_model_name(
-        &mut self,
-        model: String,
-        fast: bool,
-        w: &mut Window,
-        c: &mut Context<Self>,
-    ) {
+    pub(super) fn apply_ai_model_name(&mut self, model: String, fast: bool, c: &mut Context<Self>) {
+        let trimmed = model.trim().to_owned();
         if fast {
-            self.prefs.ai.fast_model = model.clone();
-            self.ai_fast_model
-                .update(c, |i, c| i.set_value(model, w, c));
+            self.prefs.ai.fast_model = trimmed;
         } else {
             let preset = ai_preset(self.prefs.ai.preset);
-            self.prefs.ai.model = if model == preset.default_model {
+            self.prefs.ai.model = if trimmed == preset.default_model {
                 String::new()
             } else {
-                model.clone()
+                trimmed
             };
-            self.ai_model.update(c, |i, c| i.set_value(model, w, c));
             self.ai_probe_status = None;
         }
+        self.font_picker = None;
         c.notify();
         self.persist_preferences(c);
-    }
-
-    pub(super) fn set_ai_model_pick_fast(&mut self, fast: bool, c: &mut Context<Self>) {
-        self.ai_model_pick_fast = fast;
-        c.notify();
     }
 
     /// Actively fetch the provider's live `/models` list on a background worker.
@@ -240,7 +216,6 @@ impl Workbench {
                         let count = models.len();
                         s.ai_models_fetched = models;
                         s.ai_models_status = Some((true, format!("已获取 {count} 个可用模型")));
-                        s.ai_models_scroll.set_offset(point(px(0.), px(0.)));
                     }
                     Err(err) => {
                         s.ai_models_status = Some((false, err.to_string()));

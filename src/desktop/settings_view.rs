@@ -13,8 +13,8 @@ use super::workbench::{FontPickerTarget, Workbench};
 use crate::ai::{AI_PRESETS, AiProtocol, ai_preset};
 use crate::media::{S3_PRESETS, preview_local_markdown_path, s3_preset};
 use crate::preferences::{
-    AppearanceMode, ImageNamingRule, ImageStorageMode, LineEndingPref, LocalImageLayout, ProseFont,
-    UiLanguage,
+    AiProviderPresetId, AppearanceMode, ImageNamingRule, ImageStorageMode, LineEndingPref,
+    LocalImageLayout, ProseFont, S3PresetId, UiLanguage,
 };
 use gpui_kit::{
     component::{
@@ -33,12 +33,16 @@ enum FontOptionAction {
     Ui(String),
     Prose(ProseFont, String),
     Code(String),
+    S3Preset(S3PresetId),
+    AiProvider(AiProviderPresetId),
+    AiPrimaryModel(String),
+    AiFastModel(String),
 }
 
 struct FontOptionItem {
     label: SharedString,
     hint: Option<SharedString>,
-    preview_font: SharedString,
+    preview_font: Option<SharedString>,
     selected: bool,
     action: FontOptionAction,
 }
@@ -115,17 +119,218 @@ fn section_heading(title: impl Into<SharedString>, p: Palette) -> Div {
 impl Workbench {
     fn build_font_menu_rows(&self, target: FontPickerTarget, cx: &App) -> Vec<FontMenuRow> {
         let en = self.prefs.language == UiLanguage::En;
-        let query = self.font_search.read(cx).value().trim().to_lowercase();
+        let raw_query = self.font_search.read(cx).value().trim().to_owned();
+        let query = raw_query.to_lowercase();
+        let matches_query = |label: &str, hint: &str| -> bool {
+            query.is_empty()
+                || label.to_lowercase().contains(&query)
+                || hint.to_lowercase().contains(&query)
+        };
+
+        // Non-font Settings dropdowns share the same crisp anchored searchable popover!
+        match target {
+            FontPickerTarget::S3Preset => {
+                let mut rows = Vec::new();
+                for preset in S3_PRESETS {
+                    let lbl = if en { preset.label_en } else { preset.label_zh };
+                    let hint = preset.default_region;
+                    if matches_query(lbl, hint) {
+                        rows.push(FontMenuRow::Item(FontOptionItem {
+                            label: lbl.into(),
+                            hint: Some(hint.into()),
+                            preview_font: None,
+                            selected: self.prefs.media.s3.preset == preset.id,
+                            action: FontOptionAction::S3Preset(preset.id),
+                        }));
+                    }
+                }
+                return rows;
+            }
+            FontPickerTarget::AiProvider => {
+                let mut rows = Vec::new();
+                let proto_label = |p: AiProtocol| match p {
+                    AiProtocol::OpenAiCompat => "OpenAI SSE",
+                    AiProtocol::Anthropic => "Anthropic",
+                    AiProtocol::Gemini => "Gemini",
+                };
+                let cloud: Vec<_> = AI_PRESETS
+                    .iter()
+                    .filter(|p| p.requires_api_key)
+                    .filter(|p| {
+                        let lbl = if en { p.label_en } else { p.label_zh };
+                        matches_query(lbl, proto_label(p.protocol))
+                    })
+                    .collect();
+                if !cloud.is_empty() {
+                    rows.push(FontMenuRow::Section(
+                        if en {
+                            "Cloud Providers"
+                        } else {
+                            "云端主流服务商"
+                        }
+                        .into(),
+                    ));
+                    for preset in cloud {
+                        let lbl = if en { preset.label_en } else { preset.label_zh };
+                        rows.push(FontMenuRow::Item(FontOptionItem {
+                            label: lbl.into(),
+                            hint: Some(proto_label(preset.protocol).into()),
+                            preview_font: None,
+                            selected: self.prefs.ai.preset == preset.id,
+                            action: FontOptionAction::AiProvider(preset.id),
+                        }));
+                    }
+                }
+                let local: Vec<_> = AI_PRESETS
+                    .iter()
+                    .filter(|p| !p.requires_api_key)
+                    .filter(|p| {
+                        let lbl = if en { p.label_en } else { p.label_zh };
+                        matches_query(lbl, proto_label(p.protocol))
+                    })
+                    .collect();
+                if !local.is_empty() {
+                    rows.push(FontMenuRow::Section(
+                        if en {
+                            "Local & Custom"
+                        } else {
+                            "本地与自定义"
+                        }
+                        .into(),
+                    ));
+                    for preset in local {
+                        let lbl = if en { preset.label_en } else { preset.label_zh };
+                        rows.push(FontMenuRow::Item(FontOptionItem {
+                            label: lbl.into(),
+                            hint: Some(proto_label(preset.protocol).into()),
+                            preview_font: None,
+                            selected: self.prefs.ai.preset == preset.id,
+                            action: FontOptionAction::AiProvider(preset.id),
+                        }));
+                    }
+                }
+                return rows;
+            }
+            FontPickerTarget::AiPrimaryModel | FontPickerTarget::AiFastModel => {
+                let is_fast = target == FontPickerTarget::AiFastModel;
+                let preset = ai_preset(self.prefs.ai.preset);
+                let current = if is_fast {
+                    self.prefs.ai.fast_model.trim()
+                } else if self.prefs.ai.model.trim().is_empty() {
+                    preset.default_model
+                } else {
+                    self.prefs.ai.model.trim()
+                };
+                let mut rows = Vec::new();
+                if is_fast {
+                    let lbl = if en {
+                        "Same as Primary (Default)"
+                    } else {
+                        "同主模型（默认）"
+                    };
+                    if matches_query(lbl, "") {
+                        rows.push(FontMenuRow::Item(FontOptionItem {
+                            label: lbl.into(),
+                            hint: None,
+                            preview_font: None,
+                            selected: current.is_empty(),
+                            action: FontOptionAction::AiFastModel(String::new()),
+                        }));
+                    }
+                }
+
+                let has_fetched = !self.ai_models_fetched.is_empty();
+                let source: Vec<String> = if has_fetched {
+                    self.ai_models_fetched.clone()
+                } else {
+                    preset
+                        .suggested_models
+                        .iter()
+                        .map(|&s| s.to_owned())
+                        .collect()
+                };
+                let exact_match = !raw_query.is_empty()
+                    && source.iter().any(|m| m.eq_ignore_ascii_case(&raw_query));
+                if !raw_query.is_empty() && !exact_match {
+                    let custom_lbl = if en {
+                        format!("Use custom model \"{raw_query}\"")
+                    } else {
+                        format!("使用自定义模型「{raw_query}」")
+                    };
+                    rows.push(FontMenuRow::Item(FontOptionItem {
+                        label: custom_lbl.into(),
+                        hint: Some(if en { "Custom" } else { "自定义" }.into()),
+                        preview_font: None,
+                        selected: false,
+                        action: if is_fast {
+                            FontOptionAction::AiFastModel(raw_query.clone())
+                        } else {
+                            FontOptionAction::AiPrimaryModel(raw_query.clone())
+                        },
+                    }));
+                }
+
+                let filtered: Vec<String> = source
+                    .into_iter()
+                    .filter(|m| matches_query(m, ""))
+                    .collect();
+                if !filtered.is_empty() {
+                    rows.push(FontMenuRow::Section(
+                        if has_fetched {
+                            if en {
+                                format!("Fetched from Provider ({})", filtered.len())
+                            } else {
+                                format!("从服务商拉取的模型（{}）", filtered.len())
+                            }
+                        } else if en {
+                            "Recommended Models".into()
+                        } else {
+                            "常用推荐模型".into()
+                        }
+                        .into(),
+                    ));
+                    let cap = if query.is_empty() { 80 } else { 120 };
+                    let total = filtered.len();
+                    for m in filtered.into_iter().take(cap) {
+                        let is_def = m == preset.default_model;
+                        rows.push(FontMenuRow::Item(FontOptionItem {
+                            label: m.clone().into(),
+                            hint: if is_def {
+                                Some(if en { "Default" } else { "默认" }.into())
+                            } else {
+                                None
+                            },
+                            preview_font: None,
+                            selected: current == m,
+                            action: if is_fast {
+                                FontOptionAction::AiFastModel(m)
+                            } else {
+                                FontOptionAction::AiPrimaryModel(m)
+                            },
+                        }));
+                    }
+                    if total > cap {
+                        rows.push(FontMenuRow::Hint(
+                            if en {
+                                format!("Type above to filter all {total} models…")
+                            } else {
+                                format!("在上方输入关键词可筛选全部 {total} 个模型…")
+                            }
+                            .into(),
+                        ));
+                    }
+                }
+                return rows;
+            }
+            _ => {}
+        }
+
         let all_installed = installed_fonts(cx);
         let curated: Vec<&'static str> = match target {
             FontPickerTarget::Ui => curated_ui_fonts(cx),
             FontPickerTarget::Prose => curated_prose_fonts(cx),
             FontPickerTarget::Code => curated_code_fonts(cx),
-        };
-        let matches_query = |label: &str, hint: &str| -> bool {
-            query.is_empty()
-                || label.to_lowercase().contains(&query)
-                || hint.to_lowercase().contains(&query)
+            _ => Vec::new(),
         };
 
         let mut rows = Vec::new();
@@ -139,7 +344,7 @@ impl Workbench {
                     rows.push(FontMenuRow::Item(FontOptionItem {
                         label: lbl.into(),
                         hint: Some(def.clone()),
-                        preview_font: def,
+                        preview_font: Some(def),
                         selected: self.prefs.ui_font.is_empty(),
                         action: FontOptionAction::Ui(String::new()),
                     }));
@@ -172,7 +377,7 @@ impl Workbench {
                         rows.push(FontMenuRow::Item(FontOptionItem {
                             label: lbl.into(),
                             hint: Some(fam.clone()),
-                            preview_font: fam,
+                            preview_font: Some(fam),
                             selected: self.prefs.prose_font_family.is_empty()
                                 && self.prefs.prose_font == preset,
                             action: FontOptionAction::Prose(preset, String::new()),
@@ -187,23 +392,25 @@ impl Workbench {
                     rows.push(FontMenuRow::Item(FontOptionItem {
                         label: lbl.into(),
                         hint: Some(def.clone()),
-                        preview_font: def,
+                        preview_font: Some(def),
                         selected: self.prefs.code_font_family.is_empty(),
                         action: FontOptionAction::Code(String::new()),
                     }));
                 }
             }
+            _ => {}
         }
 
         let make_action = |name: String| match target {
             FontPickerTarget::Ui => FontOptionAction::Ui(name),
             FontPickerTarget::Prose => FontOptionAction::Prose(ProseFont::System, name),
-            FontPickerTarget::Code => FontOptionAction::Code(name),
+            _ => FontOptionAction::Code(name),
         };
         let is_selected = |name: &str| match target {
             FontPickerTarget::Ui => self.prefs.ui_font == name,
             FontPickerTarget::Prose => self.prefs.prose_font_family == name,
             FontPickerTarget::Code => self.prefs.code_font_family == name,
+            _ => false,
         };
 
         // 2. Curated recommended installed fonts
@@ -221,7 +428,7 @@ impl Workbench {
                 rows.push(FontMenuRow::Item(FontOptionItem {
                     label: owned.clone().into(),
                     hint: None,
-                    preview_font: owned.clone().into(),
+                    preview_font: Some(owned.clone().into()),
                     selected: is_selected(name),
                     action: make_action(owned),
                 }));
@@ -251,7 +458,7 @@ impl Workbench {
                 rows.push(FontMenuRow::Item(FontOptionItem {
                     label: name.clone().into(),
                     hint: None,
-                    preview_font: name.clone().into(),
+                    preview_font: Some(name.clone().into()),
                     selected: is_selected(name),
                     action: make_action(name.clone()),
                 }));
@@ -300,6 +507,10 @@ impl Workbench {
                 FontOptionAction::Ui(fam) => self.set_ui_font(fam, w, c),
                 FontOptionAction::Prose(preset, fam) => self.set_prose_font_family(preset, fam, c),
                 FontOptionAction::Code(fam) => self.set_code_font_family(fam, w, c),
+                FontOptionAction::S3Preset(preset) => self.apply_s3_preset(preset, w, c),
+                FontOptionAction::AiProvider(preset) => self.select_ai_preset(preset, w, c),
+                FontOptionAction::AiPrimaryModel(m) => self.apply_ai_model_name(m, false, c),
+                FontOptionAction::AiFastModel(m) => self.apply_ai_model_name(m, true, c),
             }
             w.focus(&self.panel_focus, c);
         }
@@ -365,7 +576,7 @@ impl Workbench {
                 };
                 ("font-picker-prose", label, resolved)
             }
-            FontPickerTarget::Code => {
+            _ => {
                 let resolved = resolve_code_font(&self.prefs.code_font_family, cx);
                 let label = if self.prefs.code_font_family.is_empty() {
                     if en {
@@ -1557,63 +1768,42 @@ impl Workbench {
                                 }),
                         );
                 } else {
-                    // ── S3 Provider Preset Pills ─────────────────────────────
-                    let mut preset_row = div().flex().flex_wrap().gap(px(6.)).pb(px(10.));
-                    for (preset_idx, preset) in S3_PRESETS.iter().enumerate() {
-                        let selected = media.s3.preset == preset.id;
-                        let bg: Hsla = if selected {
-                            rgb(fp.nav_selected_bg(true)).into()
-                        } else {
-                            rgb(base.rail).into()
-                        };
-                        let hover_bg: Hsla = if selected {
-                            rgb(fp.nav_selected_hover_bg(true)).into()
-                        } else {
-                            rgb(fp.hover).into()
-                        };
-                        let preset_id = preset.id;
-                        preset_row = preset_row.child(
-                            Button::new(("s3-preset", preset_idx))
-                                .h(px(28.))
-                                .px(px(10.))
-                                .rounded(px(7.))
-                                .border_1()
-                                .border_color(if selected {
-                                    rgb(fp.accent)
-                                } else {
-                                    rgb(fp.edge)
-                                })
-                                .custom(
-                                    ButtonCustomVariant::new(cx)
-                                        .color(bg)
-                                        .foreground(
-                                            rgb(if selected { fp.ink } else { fp.muted }).into(),
-                                        )
-                                        .hover(hover_bg)
-                                        .active(rgb(fp.pressed).into()),
-                                )
-                                .bg(bg)
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::NORMAL)
-                                .label(if en { preset.label_en } else { preset.label_zh })
-                                .on_click(cx.listener(move |s, _, w, c| {
-                                    s.apply_s3_preset(preset_id, w, c);
-                                })),
-                        );
-                    }
+                    // ── S3 Provider Preset Dropdown ──────────────────────────
+                    let s3_preset_label = if en {
+                        active_preset.label_en
+                    } else {
+                        active_preset.label_zh
+                    };
+                    let s3_trigger = UiSelectTrigger::new(
+                        "s3-preset-select",
+                        s3_preset_label,
+                        self.font_picker == Some(FontPickerTarget::S3Preset),
+                        self.font_picker_anchors[FontPickerTarget::S3Preset.index()].clone(),
+                        fp,
+                    )
+                    .width(248.)
+                    .on_click(cx.listener(|s, _, w, c| {
+                        s.toggle_font_picker(FontPickerTarget::S3Preset, w, c);
+                    }));
 
                     body = body
-                        .child(section_heading(
+                        .child(setting_row(
                             if en {
-                                "S3-Compatible Provider Preset"
+                                "S3 Provider Preset"
                             } else {
-                                "选择 S3 兼容服务商"
+                                "S3 兼容服务商"
+                            },
+                            if en {
+                                "Pre-fills typical region and path-style defaults"
+                            } else {
+                                "内置主流对象存储预设，自动填充典型 Region 与路径风格"
                             },
                             fp,
+                            s3_trigger,
                         ))
-                        .child(preset_row)
                         .child(
                             div()
+                                .pt(px(10.))
                                 .flex()
                                 .flex_col()
                                 .gap(px(10.))
@@ -1881,95 +2071,58 @@ impl Workbench {
                 ));
 
                 if ai.enabled {
-                    let mut preset_grid = div()
-                        .w_full()
-                        .pt(px(4.))
-                        .pb(px(6.))
-                        .flex()
-                        .flex_wrap()
-                        .gap(px(6.));
-                    for (p_idx, preset) in AI_PRESETS.iter().enumerate() {
-                        let pid = preset.id;
-                        let selected = pid == ai.preset;
-                        let label = if en { preset.label_en } else { preset.label_zh };
-                        preset_grid = preset_grid.child(
-                            UiButton::new(("ai-preset", p_idx), label, fp)
-                                .scale(ButtonScale::Sm)
-                                .tone(if selected {
-                                    ButtonTone::Primary
-                                } else {
-                                    ButtonTone::Secondary
-                                })
-                                .on_click(cx.listener(move |s, _, w, c| {
-                                    s.select_ai_preset(pid, w, c);
-                                })),
-                        );
-                    }
-
                     let effective_fast = ai.fast_model.trim();
-                    let pick_fast = self.ai_model_pick_fast;
-                    let model_candidates: Vec<String> = if !self.ai_models_fetched.is_empty() {
-                        self.ai_models_fetched.clone()
+                    let provider_label = if en {
+                        active_preset.label_en
                     } else {
-                        active_preset
-                            .suggested_models
-                            .iter()
-                            .map(|&s| s.to_owned())
-                            .collect()
+                        active_preset.label_zh
                     };
-                    let mut model_chips =
-                        div().w_full().flex().flex_wrap().items_center().gap(px(6.));
-                    for (m_idx, m) in model_candidates.into_iter().enumerate() {
-                        let is_cur = if pick_fast {
-                            effective_fast == m
+                    let fast_label: SharedString = if effective_fast.is_empty() {
+                        if en {
+                            "Same as Primary (Default)"
                         } else {
-                            effective_model == m
-                        };
-                        let m_click = m.clone();
-                        model_chips = model_chips.child(
-                            UiButton::new(("ai-model-chip", m_idx), m, fp)
-                                .scale(ButtonScale::Sm)
-                                .tone(if is_cur {
-                                    ButtonTone::Primary
-                                } else {
-                                    ButtonTone::Ghost
-                                })
-                                .on_click(cx.listener(move |s, _, w, c| {
-                                    s.apply_ai_model_name(m_click.clone(), pick_fast, w, c);
-                                })),
-                        );
-                    }
-                    let model_picker_tray = if !self.ai_models_fetched.is_empty() {
-                        div()
-                            .relative()
-                            .w_full()
-                            .max_h(px(124.))
-                            .rounded(px(8.))
-                            .bg(rgb(fp.rail))
-                            .border_1()
-                            .border_color(Hsla {
-                                a: 0.65,
-                                ..rgb(fp.edge).into()
-                            })
-                            .child(
-                                div()
-                                    .id("ai-models-tray-scroll")
-                                    .w_full()
-                                    .max_h(px(122.))
-                                    .overflow_y_scroll()
-                                    .track_scroll(&self.ai_models_scroll)
-                                    .p(px(8.))
-                                    .child(model_chips),
-                            )
-                            .vertical_scrollbar(&self.ai_models_scroll)
-                            .into_any_element()
+                            "同主模型（默认）"
+                        }
+                        .into()
                     } else {
-                        div()
-                            .w_full()
-                            .pt(px(2.))
-                            .child(model_chips)
-                            .into_any_element()
+                        effective_fast.to_owned().into()
                     };
+
+                    let provider_trigger = UiSelectTrigger::new(
+                        "ai-provider-select",
+                        provider_label,
+                        self.font_picker == Some(FontPickerTarget::AiProvider),
+                        self.font_picker_anchors[FontPickerTarget::AiProvider.index()].clone(),
+                        fp,
+                    )
+                    .width(248.)
+                    .on_click(cx.listener(|s, _, w, c| {
+                        s.toggle_font_picker(FontPickerTarget::AiProvider, w, c);
+                    }));
+
+                    let primary_model_trigger = UiSelectTrigger::new(
+                        "ai-primary-model-select",
+                        effective_model.to_owned(),
+                        self.font_picker == Some(FontPickerTarget::AiPrimaryModel),
+                        self.font_picker_anchors[FontPickerTarget::AiPrimaryModel.index()].clone(),
+                        fp,
+                    )
+                    .width(208.)
+                    .on_click(cx.listener(|s, _, w, c| {
+                        s.toggle_font_picker(FontPickerTarget::AiPrimaryModel, w, c);
+                    }));
+
+                    let fast_model_trigger = UiSelectTrigger::new(
+                        "ai-fast-model-select",
+                        fast_label,
+                        self.font_picker == Some(FontPickerTarget::AiFastModel),
+                        self.font_picker_anchors[FontPickerTarget::AiFastModel.index()].clone(),
+                        fp,
+                    )
+                    .width(248.)
+                    .on_click(cx.listener(|s, _, w, c| {
+                        s.toggle_font_picker(FontPickerTarget::AiFastModel, w, c);
+                    }));
 
                     let key_hint = if !active_preset.requires_api_key {
                         if en {
@@ -1989,6 +2142,19 @@ impl Workbench {
                         "将安全存储于系统密钥链（Keychain / 凭据管理器），按服务商独立隔离"
                     };
 
+                    let model_desc: String = match &self.ai_models_status {
+                        Some((_, msg)) => msg.clone(),
+                        None => {
+                            if en {
+                                "Pick from list, search, type a custom ID, or refresh live models"
+                                    .into()
+                            } else {
+                                "支持下拉搜索、直接键入自定义模型 ID，或点右侧按钮拉取最新列表"
+                                    .into()
+                            }
+                        }
+                    };
+
                     let has_custom_url = !ai.base_url.trim().is_empty();
                     let temp_bucket: u16 = if ai.temperature_x100 <= 45 {
                         30
@@ -1999,47 +2165,64 @@ impl Workbench {
                     };
 
                     body = body
-                        .child(
+                        .child(setting_row(
+                            if en { "AI Provider" } else { "模型服务商" },
+                            if en {
+                                format!("Protocol: {protocol_badge} · Keys isolated per provider")
+                            } else {
+                                format!("协议：{protocol_badge} · 各服务商密钥独立隔离保存")
+                            },
+                            fp,
+                            provider_trigger,
+                        ))
+                        .child(setting_row(
+                            if en { "Primary Model" } else { "主模型（对话与改写）" },
+                            model_desc,
+                            fp,
                             div()
-                                .pt(px(12.))
-                                .pb(px(5.))
                                 .flex()
                                 .items_center()
-                                .justify_between()
+                                .gap(px(6.))
+                                .child(primary_model_trigger)
                                 .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .text_color(Hsla {
-                                            a: 0.72,
-                                            ..rgb(fp.muted).into()
-                                        })
-                                        .child(if en {
-                                            "Provider Preset"
+                                    UiButton::new(
+                                        "ai-fetch-models-btn",
+                                        if self.ai_models_busy {
+                                            "…"
+                                        } else if en {
+                                            "Sync"
                                         } else {
-                                            "模型服务商"
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .px(px(7.))
-                                        .py(px(2.))
-                                        .rounded(px(5.))
-                                        .bg(rgb(fp.rail))
-                                        .border_1()
-                                        .border_color(Hsla {
-                                            a: 0.65,
-                                            ..rgb(fp.edge).into()
-                                        })
-                                        .text_size(px(10.5))
-                                        .text_color(rgb(fp.muted))
-                                        .child(protocol_badge),
+                                            "拉取"
+                                        },
+                                        fp,
+                                    )
+                                    .scale(ButtonScale::Sm)
+                                    .tone(ButtonTone::Secondary)
+                                    .icon("refresh")
+                                    .disabled(self.ai_models_busy)
+                                    .on_click(cx.listener(|s, _, _, c| {
+                                        s.fetch_ai_models(c);
+                                    })),
                                 ),
-                        )
-                        .child(preset_grid)
+                        ))
+                        .child(setting_row(
+                            if en {
+                                "Fast Model (Optional)"
+                            } else {
+                                "续写轻量模型（可选）"
+                            },
+                            if en {
+                                "Used for quick inline continuation; defaults to Primary Model"
+                            } else {
+                                "用于行内极速续写，留空默认复用主模型"
+                            },
+                            fp,
+                            fast_model_trigger,
+                        ))
                         .child(
                             div()
                                 .w_full()
-                                .py(px(8.))
+                                .py(px(10.))
                                 .flex()
                                 .flex_col()
                                 .gap(px(12.))
@@ -2053,135 +2236,6 @@ impl Workbench {
                                         .aria_label("AI API Key")
                                         .into_any_element(),
                                 ))
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(5.))
-                                        .child(
-                                            div()
-                                                .w_full()
-                                                .flex()
-                                                .items_start()
-                                                .gap(px(10.))
-                                                .child(field_block(
-                                                    if en {
-                                                        "Primary Model"
-                                                    } else {
-                                                        "主模型（对话与改写）"
-                                                    },
-                                                    None,
-                                                    UiTextField::new(
-                                                        "ai-model-field",
-                                                        &self.ai_model,
-                                                        fp,
-                                                    )
-                                                    .height(34.)
-                                                    .clearable()
-                                                    .recessed()
-                                                    .aria_label("AI 主模型")
-                                                    .into_any_element(),
-                                                ))
-                                                .child(field_block(
-                                                    if en {
-                                                        "Fast Model (Optional)"
-                                                    } else {
-                                                        "续写轻量模型（可选）"
-                                                    },
-                                                    None,
-                                                    UiTextField::new(
-                                                        "ai-fast-model-field",
-                                                        &self.ai_fast_model,
-                                                        fp,
-                                                    )
-                                                    .height(34.)
-                                                    .clearable()
-                                                    .recessed()
-                                                    .aria_label("AI 轻量模型")
-                                                    .into_any_element(),
-                                                )),
-                                        )
-                                        .child(
-                                            div()
-                                                .w_full()
-                                                .pt(px(4.))
-                                                .flex()
-                                                .items_center()
-                                                .justify_between()
-                                                .gap(px(8.))
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .items_center()
-                                                        .gap(px(8.))
-                                                        .child(
-                                                            UiButton::new(
-                                                                "ai-fetch-models-btn",
-                                                                if self.ai_models_busy {
-                                                                    if en {
-                                                                        "Fetching…"
-                                                                    } else {
-                                                                        "获取中…"
-                                                                    }
-                                                                } else if en {
-                                                                    "Fetch Models"
-                                                                } else {
-                                                                    "获取模型列表"
-                                                                },
-                                                                fp,
-                                                            )
-                                                            .scale(ButtonScale::Sm)
-                                                            .tone(ButtonTone::Secondary)
-                                                            .icon("refresh")
-                                                            .disabled(self.ai_models_busy)
-                                                            .on_click(cx.listener(|s, _, _, c| {
-                                                                s.fetch_ai_models(c);
-                                                            })),
-                                                        )
-                                                        .when_some(
-                                                            self.ai_models_status.clone(),
-                                                            |d, (ok, msg)| {
-                                                                let col = if ok {
-                                                                    0x2F7D4A
-                                                                } else {
-                                                                    fp.danger()
-                                                                };
-                                                                d.child(
-                                                                    div()
-                                                                        .text_size(px(11.5))
-                                                                        .text_color(rgb(col))
-                                                                        .child(msg),
-                                                                )
-                                                            },
-                                                        ),
-                                                )
-                                                .child(
-                                                    UiSegmented::render(
-                                                        "ai-model-pick-target",
-                                                        if en {
-                                                            &[
-                                                                ("Fill Primary", false),
-                                                                ("Fill Fast", true),
-                                                            ]
-                                                        } else {
-                                                            &[
-                                                                ("填入主模型", false),
-                                                                ("填入续写模型", true),
-                                                            ]
-                                                        },
-                                                        pick_fast,
-                                                        fp,
-                                                        |s, is_fast, _, c| {
-                                                            s.set_ai_model_pick_fast(is_fast, c)
-                                                        },
-                                                        window,
-                                                        cx,
-                                                    ),
-                                                ),
-                                        )
-                                        .child(model_picker_tray),
-                                )
                                 .child(
                                     div()
                                         .w_full()
@@ -2557,7 +2611,7 @@ impl Workbench {
                         SelectEntry::Item {
                             label: item.label,
                             hint: item.hint,
-                            preview_font: Some(item.preview_font),
+                            preview_font: item.preview_font,
                             selected: item.selected,
                             on_select: Rc::new(move |w, c| {
                                 let _ = weak_item.update(c, |s, c| match &action {
@@ -2568,6 +2622,18 @@ impl Workbench {
                                     FontOptionAction::Code(fam) => {
                                         s.set_code_font_family(fam.clone(), w, c)
                                     }
+                                    FontOptionAction::S3Preset(preset) => {
+                                        s.apply_s3_preset(*preset, w, c)
+                                    }
+                                    FontOptionAction::AiProvider(preset) => {
+                                        s.select_ai_preset(*preset, w, c)
+                                    }
+                                    FontOptionAction::AiPrimaryModel(m) => {
+                                        s.apply_ai_model_name(m.clone(), false, c)
+                                    }
+                                    FontOptionAction::AiFastModel(m) => {
+                                        s.apply_ai_model_name(m.clone(), true, c)
+                                    }
                                 });
                             }),
                         }
@@ -2575,6 +2641,22 @@ impl Workbench {
                 })
                 .collect();
             let weak_dismiss = weak.clone();
+            let empty_msg = match target {
+                FontPickerTarget::Ui | FontPickerTarget::Prose | FontPickerTarget::Code => {
+                    if en {
+                        "No matching fonts installed"
+                    } else {
+                        "未找到匹配的已安装字体"
+                    }
+                }
+                _ => {
+                    if en {
+                        "No matching options"
+                    } else {
+                        "未找到匹配项"
+                    }
+                }
+            };
             UiSelectPopover::new(
                 "font-select-popover",
                 anchor,
@@ -2582,11 +2664,7 @@ impl Workbench {
                 self.font_picker_scroll.clone(),
                 self.font_picker_highlight,
                 entries,
-                if en {
-                    "No matching fonts installed"
-                } else {
-                    "未找到匹配的已安装字体"
-                },
+                empty_msg,
                 move |w, c| {
                     let _ = weak_dismiss.update(c, |s, c| {
                         s.font_picker = None;

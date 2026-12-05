@@ -112,6 +112,7 @@ impl Workbench {
     pub(super) fn set_image_storage_mode(&mut self, mode: ImageStorageMode, c: &mut Context<Self>) {
         self.prefs.media.storage = mode;
         self.s3_probe_status = None;
+        self.font_picker = None;
         c.notify();
         self.persist_preferences(c);
     }
@@ -196,6 +197,7 @@ impl Workbench {
                 .update(c, |i, c| i.set_value(next.default_region, w, c));
         }
         self.s3_probe_status = None;
+        self.font_picker = None;
         c.notify();
         self.persist_preferences(c);
     }
@@ -203,6 +205,7 @@ impl Workbench {
     pub(super) fn toggle_s3_path_style(&mut self, c: &mut Context<Self>) {
         self.prefs.media.s3.force_path_style = !self.prefs.media.s3.force_path_style;
         self.s3_probe_status = None;
+        self.font_picker = None;
         c.notify();
         self.persist_preferences(c);
     }
@@ -221,6 +224,7 @@ impl Workbench {
         self.persist_s3_secret(c);
         self.s3_probe_busy = true;
         self.s3_probe_status = None;
+        self.font_picker = None;
         c.notify();
 
         let prefs = self.prefs.media.clone();
