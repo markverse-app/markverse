@@ -37,6 +37,7 @@ impl AssetSource for Assets {
             "exit-focus",
             "appearance",
             "settings",
+            "github",
             "bold",
             "italic",
             "code",

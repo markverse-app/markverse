@@ -490,6 +490,14 @@ impl Workbench {
                                 ),
                             )
                             .child(
+                                button("github-repo", "github", "GitHub 开源仓库", p, cx)
+                                    .compact()
+                                    .quiet()
+                                    .on_click(cx.listener(|_, _, _, c| {
+                                        c.open_url("https://github.com/markverse-app/markverse");
+                                    })),
+                            )
+                            .child(
                                 button(
                                     "view-menu",
                                     "more",
