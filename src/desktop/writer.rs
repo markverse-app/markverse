@@ -282,6 +282,8 @@ pub struct Writer {
     pub(super) block_drag: Option<super::prose_view::BlockDrag>,
     pub(super) inline_ai: Option<crate::ai::InlineAiSession>,
     pub(super) inline_ai_prompt: Option<Entity<gpui_kit::component::input::InputState>>,
+    pub(super) inline_ai_input_open: bool,
+    pub(super) inline_ai_refine_open: bool,
     inline_ai_prompt_sub: Option<Subscription>,
     pub(super) ghost_ink: Option<crate::ai::GhostInkSession>,
     pub(super) ai_generation: u64,
@@ -558,6 +560,8 @@ impl Writer {
             block_drag: None,
             inline_ai: None,
             inline_ai_prompt: None,
+            inline_ai_input_open: false,
+            inline_ai_refine_open: false,
             inline_ai_prompt_sub: None,
             ghost_ink: None,
             ai_generation: 0,
@@ -682,10 +686,24 @@ impl Writer {
     }
 
     /// Open the in-editor Inline AI staging bar on the current selection, enclosing block,
-    /// or an explicit `block_override` (e.g. from the left gutter sparkle button).
+    /// or an explicit `block_override` (e.g. from the left gutter wand button).
+    /// Defaults to Spotlight input mode (keyboard-triggered `Ctrl+K` / `/ai`).
     pub(super) fn open_inline_ai(
         &mut self,
         block_override: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_inline_ai_mode(block_override, true, window, cx);
+    }
+
+    /// Modality-adaptive entry for the Magic Wand:
+    /// - `open_input = false`: pointer-first compact one-click spell pill (gutter wand / selection bubble)
+    /// - `open_input = true`: keyboard-first single-line Spotlight command capsule (`Ctrl+K`)
+    pub(super) fn open_inline_ai_mode(
+        &mut self,
+        block_override: Option<usize>,
+        open_input: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -729,7 +747,7 @@ impl Writer {
         let placeholder = if session.is_draft() {
             "告诉 AI 想写什么…（例如：写一段项目架构总结，或生成对比表格）"
         } else {
-            "告诉 AI 如何修改…（或点击下方快捷指令，Enter 发送 / Esc 关闭）"
+            "让 AI 改写、润色、精简或翻译…"
         };
         if self.inline_ai_prompt.is_none() {
             let input = cx.new(|c| {
@@ -755,8 +773,49 @@ impl Writer {
             });
         }
         self.inline_ai = Some(session);
-        if let Some(input) = &self.inline_ai_prompt {
-            window.focus(&input.focus_handle(cx), cx);
+        self.inline_ai_input_open = open_input;
+        self.inline_ai_refine_open = false;
+        if open_input {
+            if let Some(input) = &self.inline_ai_prompt {
+                window.focus(&input.focus_handle(cx), cx);
+            }
+        } else {
+            self.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn set_inline_ai_input_open(
+        &mut self,
+        open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.inline_ai_input_open = open;
+        if open {
+            if let Some(input) = &self.inline_ai_prompt {
+                window.focus(&input.focus_handle(cx), cx);
+            }
+        } else {
+            self.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn set_inline_ai_refine_open(
+        &mut self,
+        open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.inline_ai_refine_open = open;
+        if open {
+            if let Some(input) = &self.inline_ai_prompt {
+                input.update(cx, |st, c| st.set_value("", window, c));
+                window.focus(&input.focus_handle(cx), cx);
+            }
+        } else {
+            self.focus(window, cx);
         }
         cx.notify();
     }
@@ -780,6 +839,7 @@ impl Writer {
         let abort = crate::ai::AbortHandle::new();
         session.generation = generation;
         session.begin_thinking(trimmed, abort.clone());
+        self.inline_ai_refine_open = false;
         if let Some(input) = &self.inline_ai_prompt {
             input.update(cx, |st, c| st.set_value("", window, c));
         }
@@ -815,14 +875,6 @@ impl Writer {
         }
     }
 
-    pub(super) fn focus_inline_ai_refine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(input) = &self.inline_ai_prompt {
-            input.update(cx, |st, c| st.set_value("", window, c));
-            window.focus(&input.focus_handle(cx), cx);
-        }
-        cx.notify();
-    }
-
     pub(super) fn accept_inline_ai(
         &mut self,
         append: bool,
@@ -835,6 +887,8 @@ impl Writer {
         let Some(mut session) = self.inline_ai.take() else {
             return;
         };
+        self.inline_ai_input_open = false;
+        self.inline_ai_refine_open = false;
         session.cancel_inflight();
         let md = session.commit_markdown();
         if md.is_empty() {
@@ -867,6 +921,8 @@ impl Writer {
     pub(super) fn dismiss_inline_ai(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(mut session) = self.inline_ai.take() {
             session.cancel_inflight();
+            self.inline_ai_input_open = false;
+            self.inline_ai_refine_open = false;
             self.focus(window, cx);
             cx.notify();
         }
@@ -2069,6 +2125,24 @@ impl EntityInputHandler for Writer {
         self.selected_image = None;
         if let Some(mut ghost) = self.ghost_ink.take() {
             ghost.cancel();
+        }
+        // Typing while the compact Magic Wand spell pill is open seamlessly expands it
+        // into the single-line Spotlight input capsule with the first keystroke preserved.
+        if !text.is_empty()
+            && !self.inline_ai_input_open
+            && matches!(
+                self.inline_ai.as_ref().map(|s| &s.phase),
+                Some(crate::ai::InlineAiPhase::Prompting)
+            )
+        {
+            self.inline_ai_input_open = true;
+            if let Some(input) = &self.inline_ai_prompt {
+                let initial = text.to_owned();
+                input.update(cx, |st, c| st.set_value(initial, window, c));
+                window.focus(&input.focus_handle(cx), cx);
+            }
+            cx.notify();
+            return;
         }
         if self.is_prose_mode() {
             let trigger = text == "/" && self.prose.can_open_slash();
