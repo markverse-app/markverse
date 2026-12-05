@@ -2218,19 +2218,30 @@ impl ProseEngine {
 
     /// Gather up to 2 neighbor blocks before and after `block_index` as local AI context.
     pub fn surrounding_context(&self, block_index: usize) -> (String, String) {
+        self.surrounding_context_range(block_index, block_index)
+    }
+
+    /// Gather up to 2 neighbor blocks before `start_block` and after `end_block` as local AI context.
+    pub fn surrounding_context_range(
+        &self,
+        start_block: usize,
+        end_block: usize,
+    ) -> (String, String) {
         let count = self.state.doc().child_count();
-        let before_start = block_index.saturating_sub(2);
+        let lo = start_block.min(end_block);
+        let hi = start_block.max(end_block);
+        let before_start = lo.saturating_sub(2);
         let mut before = Vec::new();
-        for i in before_start..block_index {
+        for i in before_start..lo {
             if let Some(md) = self.top_block_markdown(i)
                 && !md.is_empty()
             {
                 before.push(md);
             }
         }
-        let after_end = (block_index + 3).min(count);
+        let after_end = (hi + 3).min(count);
         let mut after = Vec::new();
-        for i in (block_index + 1)..after_end {
+        for i in (hi + 1)..after_end {
             if let Some(md) = self.top_block_markdown(i)
                 && !md.is_empty()
             {

@@ -94,6 +94,9 @@ pub enum InlineAiPhase {
 /// Isolated staging session for one in-editor AI rewrite or draft.
 #[derive(Clone, Debug)]
 pub struct InlineAiSession {
+    /// First top-level block covered by this session (equals `block_index` for single-block targets).
+    pub start_block_index: usize,
+    /// Last top-level block covered by this session (anchor where the floating capsule attaches).
     pub block_index: usize,
     /// Exact ProseMirror UTF-16 range when rewriting an inline selection (`None` = whole block / draft).
     pub selection_range: Option<(usize, usize)>,
@@ -119,6 +122,7 @@ impl InlineAiSession {
         generation: u64,
     ) -> Self {
         Self {
+            start_block_index: block_index,
             block_index,
             selection_range,
             original_text,
@@ -131,6 +135,11 @@ impl InlineAiSession {
             abort: None,
             generation,
         }
+    }
+
+    pub fn with_start_block(mut self, start_block_index: usize) -> Self {
+        self.start_block_index = start_block_index.min(self.block_index);
+        self
     }
 
     pub fn is_draft(&self) -> bool {

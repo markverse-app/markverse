@@ -1424,7 +1424,13 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
                 s.phase,
                 InlineAiPhase::Streaming { .. } | InlineAiPhase::Reviewing
             );
-        (s.block_index, thinking_t, dim_original, is_prompting)
+        (
+            s.start_block_index,
+            s.block_index,
+            thinking_t,
+            dim_original,
+            is_prompting,
+        )
     });
     let reduced_motion = cx.reduce_motion();
 
@@ -1699,16 +1705,17 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
                             )
                         },
                     )
-                    .when(
-                        ai_target_state.is_some_and(|(b_idx, _, _, prompting)| {
-                            b_idx == block_index && prompting
+                    .when_some(
+                        ai_target_state.and_then(|(start_b, end_b, _, _, prompting)| {
+                            (prompting && block_index >= start_b && block_index <= end_b)
+                                .then_some((block_index > start_b, block_index < end_b))
                         }),
-                        |d| {
+                        |d, (has_prev, has_next)| {
                             d.child(
                                 div()
                                     .absolute()
-                                    .top(px(-2.))
-                                    .bottom(px(-2.))
+                                    .top(px(if has_prev { -4. } else { -2. }))
+                                    .bottom(px(if has_next { -4. } else { -2. }))
                                     .left(px(-8.))
                                     .right(px(-8.))
                                     .rounded(px(6.))
@@ -1717,8 +1724,8 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
                             .child(
                                 div()
                                     .absolute()
-                                    .top(px(1.))
-                                    .bottom(px(1.))
+                                    .top(px(if has_prev { -8. } else { 1. }))
+                                    .bottom(px(if has_next { -8. } else { 1. }))
                                     .left(px(-10.))
                                     .w(px(2.5))
                                     .rounded_full()
@@ -1728,15 +1735,17 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
                     )
                     .when_some(
                         ai_target_state
-                            .and_then(|(b_idx, thinking_t, _, _)| {
-                                (b_idx == block_index).then_some(thinking_t)
+                            .and_then(|(start_b, end_b, thinking_t, _, _)| {
+                                (block_index >= start_b && block_index <= end_b)
+                                    .then_some(thinking_t)
                             })
                             .flatten(),
                         |d, elapsed| d.child(render_soft_paper_shimmer(p, elapsed, reduced_motion)),
                     )
                     .when(
-                        ai_target_state
-                            .is_some_and(|(b_idx, _, dim, _)| b_idx == block_index && dim),
+                        ai_target_state.is_some_and(|(start_b, end_b, _, dim, _)| {
+                            dim && block_index >= start_b && block_index <= end_b
+                        }),
                         |d| {
                             d.child(
                                 div()
@@ -1780,8 +1789,9 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
                         div()
                             .w_full()
                             .when(
-                                ai_target_state
-                                    .is_some_and(|(b_idx, _, dim, _)| b_idx == block_index && dim),
+                                ai_target_state.is_some_and(|(start_b, end_b, _, dim, _)| {
+                                    dim && block_index >= start_b && block_index <= end_b
+                                }),
                                 |d| d.opacity(0.42),
                             )
                             .child(content_el),

@@ -718,23 +718,32 @@ impl Writer {
             prev.cancel_inflight();
         }
         let sel = self.prose.selection();
-        let (block_index, selection_range, original_text) = if let Some(b_idx) = block_override {
-            let md = self.prose.top_block_markdown(b_idx).unwrap_or_default();
-            (b_idx, None, md)
-        } else if !sel.empty() {
-            let b_idx = self
-                .prose
-                .top_block_index_at(sel.to())
-                .or_else(|| self.prose.top_block_index_at(sel.from()))
-                .unwrap_or(0);
-            let sel_md = self.prose.selected_markdown();
-            (b_idx, Some((sel.from(), sel.to())), sel_md)
-        } else {
-            let b_idx = self.prose.top_block_index_at(sel.head()).unwrap_or(0);
-            let md = self.prose.top_block_markdown(b_idx).unwrap_or_default();
-            (b_idx, None, md)
-        };
-        let (before, after) = self.prose.surrounding_context(block_index);
+        let (start_block_index, block_index, selection_range, original_text) =
+            if let Some(b_idx) = block_override {
+                let md = self.prose.top_block_markdown(b_idx).unwrap_or_default();
+                (b_idx, b_idx, None, md)
+            } else if !sel.empty() {
+                let start_b = self
+                    .prose
+                    .top_block_index_at(sel.from())
+                    .or_else(|| self.prose.top_block_index_at(sel.to()))
+                    .unwrap_or(0);
+                let end_b = self
+                    .prose
+                    .top_block_index_at(sel.to())
+                    .or_else(|| self.prose.top_block_index_at(sel.from()))
+                    .unwrap_or(start_b);
+                let (lo_b, hi_b) = (start_b.min(end_b), start_b.max(end_b));
+                let sel_md = self.prose.selected_markdown();
+                (lo_b, hi_b, Some((sel.from(), sel.to())), sel_md)
+            } else {
+                let b_idx = self.prose.top_block_index_at(sel.head()).unwrap_or(0);
+                let md = self.prose.top_block_markdown(b_idx).unwrap_or_default();
+                (b_idx, b_idx, None, md)
+            };
+        let (before, after) = self
+            .prose
+            .surrounding_context_range(start_block_index, block_index);
         self.ai_generation = self.ai_generation.wrapping_add(1);
         let session = crate::ai::InlineAiSession::new(
             block_index,
@@ -743,7 +752,8 @@ impl Writer {
             before,
             after,
             self.ai_generation,
-        );
+        )
+        .with_start_block(start_block_index);
         let placeholder = if session.is_draft() {
             "告诉 AI 想写什么…（例如：写一段项目架构总结，或生成对比表格）"
         } else {
