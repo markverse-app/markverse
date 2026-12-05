@@ -1506,6 +1506,7 @@ impl Writer {
     ) {
         self.selected_image = None;
         self.caret_placed = true;
+        self.caret_downstream = true;
         if self.is_prose_mode() {
             self.prose.move_horizontal(forward, extend);
             self.slash = None;
@@ -1557,16 +1558,19 @@ impl Writer {
             let anchor = self.prose.selection().anchor();
             let moved = {
                 let layout = self.prose_layout.borrow();
-                let x = self
-                    .preferred_x
-                    .or_else(|| layout.caret_bounds(head).map(|b| b.left()));
+                let x = self.preferred_x.or_else(|| {
+                    layout
+                        .caret_bounds_with_affinity(head, self.caret_downstream)
+                        .map(|b| b.left())
+                });
                 x.and_then(|x| {
                     layout
-                        .move_vertical(head, down, x)
-                        .map(|target| (target, x))
+                        .move_vertical(head, self.caret_downstream, down, x)
+                        .map(|(target, downstream)| (target, downstream, x))
                 })
             };
-            if let Some((target, x)) = moved {
+            if let Some((target, downstream, x)) = moved {
+                self.caret_downstream = downstream;
                 self.prose
                     .set_text_selection(if extend { anchor } else { target }, target);
                 self.prose_overlay_dirty = true;
@@ -1611,6 +1615,7 @@ impl Writer {
         cx: &mut Context<Self>,
     ) {
         self.caret_placed = true;
+        self.caret_downstream = !end;
         if self.is_prose_mode() {
             if whole {
                 self.prose.cancel_preedit();
@@ -1795,9 +1800,17 @@ impl Writer {
             return;
         }
         if self.dragging {
+            if event.pressed_button != Some(MouseButton::Left) {
+                self.dragging = false;
+                return;
+            }
             if self.uses_prose_canvas() {
-                let hit = self.prose_layout.borrow().pos_at(event.position);
-                if let Some(pos) = hit {
+                let hit = self
+                    .prose_layout
+                    .borrow()
+                    .pos_at_with_affinity(event.position);
+                if let Some((pos, downstream)) = hit {
+                    self.caret_downstream = downstream;
                     let anchor = self.prose.selection().anchor();
                     self.prose.set_text_selection(anchor, pos);
                     self.prose_overlay_dirty = true;
@@ -2181,7 +2194,10 @@ impl EntityInputHandler for Writer {
     ) -> Option<Bounds<Pixels>> {
         if self.is_prose_mode() {
             let head = self.prose.selection().head();
-            return self.prose_layout.borrow().caret_bounds(head);
+            return self
+                .prose_layout
+                .borrow()
+                .caret_bounds_with_affinity(head, self.caret_downstream);
         }
         let range = self.editor.byte_range(range);
         self.caret(range.start)

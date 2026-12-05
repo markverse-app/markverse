@@ -160,11 +160,15 @@ impl ProseLayout {
                     ya.partial_cmp(&yb).unwrap_or(std::cmp::Ordering::Equal)
                 })
             })?;
+        let max_line_y =
+            ((seg.shape.wrap_boundaries.len() + 1) as f32 * f32::from(best.line_height) - 0.5)
+                .max(0.0);
         let local = point(
             (pt.x - seg.origin.x).max(px(0.)),
             (pt.y - seg.origin.y)
                 .max(px(0.))
-                .min((seg.height - px(1.)).max(px(0.))),
+                .min((seg.height - px(1.)).max(px(0.)))
+                .min(px(max_line_y)),
         );
         let seg_text = &best.text[seg.byte_range.clone()];
         let byte_idx = if seg_text.is_empty() {
@@ -262,16 +266,22 @@ impl ProseLayout {
                 let a = if seg_text.is_empty() {
                     point(px(0.), px(0.))
                 } else {
-                    seg.shape
-                        .position_for_index(u16_to_byte(seg_text, s_u16), block.line_height)
-                        .unwrap_or_default()
+                    caret_position_for_index(
+                        &seg.shape,
+                        u16_to_byte(seg_text, s_u16),
+                        block.line_height,
+                        true,
+                    )
                 };
                 let b = if seg_text.is_empty() {
                     point(px(4.), px(0.))
                 } else {
-                    seg.shape
-                        .position_for_index(u16_to_byte(seg_text, e_u16), block.line_height)
-                        .unwrap_or_default()
+                    caret_position_for_index(
+                        &seg.shape,
+                        u16_to_byte(seg_text, e_u16),
+                        block.line_height,
+                        false,
+                    )
                 };
                 let mut y = a.y;
                 while y <= b.y {
@@ -292,9 +302,15 @@ impl ProseLayout {
         rects
     }
 
-    /// Vertical caret movement across blocks with column memory.
-    pub fn move_vertical(&self, pos: usize, down: bool, preferred_x: Pixels) -> Option<usize> {
-        let caret = self.caret_bounds(pos)?;
+    /// Vertical caret movement across blocks with column memory and soft-wrap affinity.
+    pub fn move_vertical(
+        &self,
+        pos: usize,
+        downstream: bool,
+        down: bool,
+        preferred_x: Pixels,
+    ) -> Option<(usize, bool)> {
+        let caret = self.caret_bounds_with_affinity(pos, downstream)?;
         let step = caret.size.height.max(px(18.));
         // Probe vertically in small increments to smoothly cross block margins
         for mult in 1..=12 {
@@ -304,9 +320,10 @@ impl ProseLayout {
             } else {
                 caret.top() - dy * 0.65
             };
-            if let Some(candidate) = self.pos_at(point(preferred_x, probe_y))
-                && candidate != pos
-                && let Some(c_bounds) = self.caret_bounds(candidate)
+            if let Some((candidate, cand_downstream)) =
+                self.pos_at_with_affinity(point(preferred_x, probe_y))
+                && (candidate != pos || cand_downstream != downstream)
+                && let Some(c_bounds) = self.caret_bounds_with_affinity(candidate, cand_downstream)
             {
                 let moved = if down {
                     c_bounds.top() > caret.top() + px(2.)
@@ -314,7 +331,7 @@ impl ProseLayout {
                     c_bounds.top() + px(2.) < caret.top()
                 };
                 if moved {
-                    return Some(candidate);
+                    return Some((candidate, cand_downstream));
                 }
             }
         }
@@ -835,16 +852,22 @@ impl Element for TextBlockElement {
                 let a = if seg_text.is_empty() {
                     point(px(0.), px(0.))
                 } else {
-                    seg.shape
-                        .position_for_index(u16_to_byte(seg_text, s_u16), self.line_height)
-                        .unwrap_or_default()
+                    caret_position_for_index(
+                        &seg.shape,
+                        u16_to_byte(seg_text, s_u16),
+                        self.line_height,
+                        true,
+                    )
                 };
                 let b = if seg_text.is_empty() {
                     point(px(6.), px(0.))
                 } else {
-                    seg.shape
-                        .position_for_index(u16_to_byte(seg_text, e_u16), self.line_height)
-                        .unwrap_or_default()
+                    caret_position_for_index(
+                        &seg.shape,
+                        u16_to_byte(seg_text, e_u16),
+                        self.line_height,
+                        false,
+                    )
                 };
                 let mut y = a.y;
                 while y <= b.y {
