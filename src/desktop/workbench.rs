@@ -1170,6 +1170,58 @@ impl Workbench {
             w.remove_window();
         }
     }
+    fn close_tabs_matching(
+        &mut self,
+        predicate: impl Fn(usize, &TabState, &App) -> bool,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        let mut closed = 0usize;
+        let mut skipped_dirty = 0usize;
+        // Iterate in reverse so indices remain valid as tabs are removed.
+        for i in (0..self.tabs.len()).rev() {
+            let tab = &self.tabs[i];
+            if !predicate(i, tab, c) {
+                continue;
+            }
+            if tab.dirty(c) {
+                skipped_dirty += 1;
+                continue;
+            }
+            self.remove_tab(i, w, c);
+            closed += 1;
+        }
+        self.panel = None;
+        self.notice = Some(match (closed, skipped_dirty) {
+            (0, 0) => "没有可关闭的标签".into(),
+            (0, d) => format!("已保留 {d} 个有未保存修改的文档"),
+            (n, 0) => format!("已批量关闭 {n} 个标签"),
+            (n, d) => format!("已关闭 {n} 个标签（保留 {d} 个未保存文档）"),
+        });
+        c.notify();
+    }
+    pub(super) fn close_other_tabs(
+        &mut self,
+        keep_index: usize,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        let Some(keep_id) = self.tabs.get(keep_index).map(|t| t.id) else {
+            return;
+        };
+        self.close_tabs_matching(|_, tab, _| tab.id != keep_id, w, c);
+    }
+    pub(super) fn close_tabs_right(
+        &mut self,
+        pivot_index: usize,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        self.close_tabs_matching(|i, _, _| i > pivot_index, w, c);
+    }
+    pub(super) fn close_clean_tabs(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        self.close_tabs_matching(|_, tab, cx| !tab.dirty(cx), w, c);
+    }
     pub(super) fn prompt_open(&mut self, folder: bool, w: &mut Window, c: &mut Context<Self>) {
         if self.ephemeral {
             self.notice = Some("预览使用内存中的示例文档".into());
