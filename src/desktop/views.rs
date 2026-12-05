@@ -255,10 +255,6 @@ impl Workbench {
         let actions_right_pad = platform::titlebar_right_padding(has_right_controls);
 
         let show_inline_tabs = multi_tab && !self.focus_mode;
-        let title_edge = Hsla {
-            a: 0.48 * chrome_opacity,
-            ..rgb(p.edge).into()
-        };
 
         TitleBar::new()
             .h(px(platform::TITLEBAR_HEIGHT))
@@ -280,19 +276,6 @@ impl Workbench {
                     .h_full()
                     .opacity(chrome_opacity)
                     .min_w_0()
-                    .when(show_inline_tabs, |d| {
-                        // Draw bottom 1px hairline BEHIND the inline folder-tabs so the
-                        // active `p.paper` tab cap opens seamlessly into the writing canvas.
-                        d.child(
-                            div()
-                                .absolute()
-                                .bottom_0()
-                                .left(px(sidebar_w))
-                                .right_0()
-                                .h(px(1.))
-                                .bg(title_edge),
-                        )
-                    })
                     .when(sidebar_w > 0.5, |d| {
                         d.child(
                             div()
@@ -592,16 +575,32 @@ impl Workbench {
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .rounded_tl(px(8.))
-                    .rounded_tr(px(8.))
+                    .rounded_tl(px(9.))
+                    .rounded_tr(px(9.))
                     .rounded_bl(px(0.))
                     .rounded_br(px(0.))
                     .bg(bg)
                     .when(active, |d| {
-                        d.border_t_1().border_l_1().border_r_1().border_color(Hsla {
-                            a: 0.58,
-                            ..rgb(p.edge).into()
-                        })
+                        // Silky Chrome/Edge-style inverted concave bottom fillets on
+                        // both sides of the active tab so it flares seamlessly into the page.
+                        d.child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left(px(-8.))
+                                .size(px(8.))
+                                .bg(rgb(p.paper))
+                                .child(div().size_full().rounded_br(px(8.)).bg(rgb(p.rail))),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .right(px(-8.))
+                                .size(px(8.))
+                                .bg(rgb(p.paper))
+                                .child(div().size_full().rounded_bl(px(8.)).bg(rgb(p.rail))),
+                        )
                     })
                     .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
                     .on_hover(cx.listener(move |s, is_hovered: &bool, _, c| {
@@ -684,9 +683,10 @@ impl Workbench {
                     .flex_1()
                     .min_w_0()
                     .h_full()
+                    .px(px(8.))
                     .flex()
                     .items_end()
-                    .gap(px(2.))
+                    .gap(px(4.))
                     .overflow_x_scroll()
                     .track_scroll(&self.tab_scroll)
                     .on_scroll(cx.listener(|s, ev: &ScrollEvent, _w, c| {
