@@ -2031,6 +2031,28 @@ impl Render for Writer {
             }
             .into_any_element()
         };
+        let box_w = if is_prose_canvas {
+            self.column + 172.
+        } else {
+            self.column + 96.
+        };
+        // Optical window-compensated centering: gently pull the prose column toward the
+        // true window center when asymmetric side chrome (sidebar/TOC on left, or future
+        // AI drawer on right) is open, while keeping comfortable clearance and a flush
+        // right-edge scrollbar.
+        let viewport_w = f32::from(window.viewport_size().width);
+        let scroll_bounds = self.scroll.bounds();
+        let avail_w = f32::from(scroll_bounds.size.width);
+        let optical_shift = if avail_w > 1.0 && viewport_w > 1.0 {
+            let left_chrome = f32::from(scroll_bounds.left()).max(0.0);
+            let right_chrome = (viewport_w - f32::from(scroll_bounds.right())).max(0.0);
+            let imbalance = left_chrome - right_chrome;
+            let free_half = ((avail_w - box_w) * 0.5).max(0.0);
+            let max_pull = (free_half - 16.0).max(0.0);
+            (imbalance * 0.45).clamp(-max_pull, max_pull)
+        } else {
+            0.0
+        };
         root = root
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(
@@ -2059,88 +2081,91 @@ impl Render for Writer {
                     .child(
                         div()
                             .w_full()
-                            .max_w(px(if is_prose_canvas {
-                                self.column + 172.
-                            } else {
-                                self.column + 96.
-                            }))
-                            .mx_auto()
-                            .pl(px(if is_prose_canvas { 12. } else { 48. }))
-                            .pr(px(if is_prose_canvas { 86. } else { 48. }))
-                            .pt(pad_top)
-                            .pb(pad_bottom)
-                            .when(self.block_drag.is_some(), |d| {
-                                #[cfg(target_os = "windows")]
-                                {
-                                    d.cursor_pointer()
-                                }
-                                #[cfg(not(target_os = "windows"))]
-                                {
-                                    d.cursor_grabbing()
-                                }
-                            })
-                            .when(self.block_drag.is_none(), |d| d.cursor_text())
-                            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(|_, event: &MouseDownEvent, _, c| {
-                                    c.emit(Changed::ContextMenu(event.position));
-                                }),
-                            )
-                            .child(canvas_body)
-                            .when(
-                                canvas_empty && !self.read_only && self.slash.is_none(),
-                                |d| {
-                                    let kbd = |key: &'static str, label: &'static str| {
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(6.))
-                                            .child(
-                                                div()
-                                                    .px(px(6.))
-                                                    .py(px(2.))
-                                                    .rounded(px(5.))
-                                                    .bg(rgb(p.rail))
-                                                    .border_1()
-                                                    .border_color(rgb(p.edge))
-                                                    .font_family(
-                                                        cx.theme().mono_font_family.clone(),
-                                                    )
-                                                    .text_size(px(11.))
-                                                    .text_color(rgb(p.muted))
-                                                    .child(key),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(12.))
-                                                    .text_color(Hsla {
-                                                        a: 0.72,
-                                                        ..rgb(p.muted).into()
-                                                    })
-                                                    .child(label),
-                                            )
-                                    };
-                                    d.child(
-                                        div()
-                                            .mt(px(28.))
-                                            .flex()
-                                            .flex_wrap()
-                                            .items_center()
-                                            .gap(px(18.))
-                                            .child(kbd("/", "插入标题、表格、代码"))
-                                            .child(kbd(
-                                                if cfg!(target_os = "macos") {
-                                                    "⌘P"
-                                                } else {
-                                                    "Ctrl+P"
-                                                },
-                                                "命令面板",
-                                            ))
-                                            .child(kbd("F8", "段落聚焦"))
-                                            .child(kbd("F9", "打字机模式")),
+                            .flex()
+                            .justify_center()
+                            .when(optical_shift > 0.5, |d| d.pr(px(optical_shift * 2.0)))
+                            .when(optical_shift < -0.5, |d| d.pl(px((-optical_shift) * 2.0)))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .max_w(px(box_w))
+                                    .pl(px(if is_prose_canvas { 12. } else { 48. }))
+                                    .pr(px(if is_prose_canvas { 86. } else { 48. }))
+                                    .pt(pad_top)
+                                    .pb(pad_bottom)
+                                    .when(self.block_drag.is_some(), |d| {
+                                        #[cfg(target_os = "windows")]
+                                        {
+                                            d.cursor_pointer()
+                                        }
+                                        #[cfg(not(target_os = "windows"))]
+                                        {
+                                            d.cursor_grabbing()
+                                        }
+                                    })
+                                    .when(self.block_drag.is_none(), |d| d.cursor_text())
+                                    .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(|_, event: &MouseDownEvent, _, c| {
+                                            c.emit(Changed::ContextMenu(event.position));
+                                        }),
                                     )
-                                },
+                                    .child(canvas_body)
+                                    .when(
+                                        canvas_empty && !self.read_only && self.slash.is_none(),
+                                        |d| {
+                                            let kbd = |key: &'static str, label: &'static str| {
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(6.))
+                                                    .child(
+                                                        div()
+                                                            .px(px(6.))
+                                                            .py(px(2.))
+                                                            .rounded(px(5.))
+                                                            .bg(rgb(p.rail))
+                                                            .border_1()
+                                                            .border_color(rgb(p.edge))
+                                                            .font_family(
+                                                                cx.theme().mono_font_family.clone(),
+                                                            )
+                                                            .text_size(px(11.))
+                                                            .text_color(rgb(p.muted))
+                                                            .child(key),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.))
+                                                            .text_color(Hsla {
+                                                                a: 0.72,
+                                                                ..rgb(p.muted).into()
+                                                            })
+                                                            .child(label),
+                                                    )
+                                            };
+                                            d.child(
+                                                div()
+                                                    .mt(px(28.))
+                                                    .flex()
+                                                    .flex_wrap()
+                                                    .items_center()
+                                                    .gap(px(18.))
+                                                    .child(kbd("/", "插入标题、表格、代码"))
+                                                    .child(kbd(
+                                                        if cfg!(target_os = "macos") {
+                                                            "⌘P"
+                                                        } else {
+                                                            "Ctrl+P"
+                                                        },
+                                                        "命令面板",
+                                                    ))
+                                                    .child(kbd("F8", "段落聚焦"))
+                                                    .child(kbd("F9", "打字机模式")),
+                                            )
+                                        },
+                                    ),
                             ),
                     ),
             );

@@ -294,7 +294,7 @@ impl Workbench {
                                 .border_color(rgb(p.edge))
                                 .child(
                                     div()
-                                        .w(px(235.))
+                                        .w(px(263.))
                                         .h_full()
                                         .flex()
                                         .items_center()
@@ -1418,7 +1418,7 @@ impl Workbench {
         }
 
         div()
-            .w(px(235.))
+            .w(px(263.))
             .h_full()
             .flex_shrink_0()
             .flex()
@@ -1842,7 +1842,7 @@ impl Render for Workbench {
             None
         };
         let sidebar_target = if self.sidebar && !self.focus_mode {
-            236.0_f32
+            264.0_f32
         } else {
             0.0_f32
         };
