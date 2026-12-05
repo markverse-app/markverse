@@ -528,6 +528,7 @@ impl Writer {
             self.editor.cancel_composition();
             let len = self.editor.document.source().len();
             let _ = self.editor.document.replace(0..len, &md);
+            self.editor.reproject();
         }
     }
     pub(super) fn after_prose_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -699,6 +700,7 @@ impl Writer {
         if !was_source && source {
             self.prose.cancel_preedit();
             self.sync_prose_to_editor();
+            self.editor.reproject();
         }
         self.editor.set_source_mode(source);
         self.read_only = read_only;
@@ -2347,8 +2349,9 @@ impl Render for Writer {
                             self.editor.projection().syntax.tables.get(ti).cloned()
                         {
                             let source = self.editor.document.source();
-                            let head_cells =
-                                crate::markdown::table_cells(&source[table.head.clone()]);
+                            let head_cells = crate::markdown::table_cells(
+                                source.get(table.head.clone()).unwrap_or_default(),
+                            );
                             let cols = table.alignments.len().max(head_cells.len()).max(1);
                             let mut grid = div()
                                 .id(("visual-table", ti))
@@ -2415,8 +2418,9 @@ impl Render for Writer {
                             grid = grid.child(header_row);
                             // Body rows
                             for (r_idx, row_range) in table.rows.iter().enumerate() {
-                                let cells =
-                                    crate::markdown::table_cells(&source[row_range.clone()]);
+                                let cells = crate::markdown::table_cells(
+                                    source.get(row_range.clone()).unwrap_or_default(),
+                                );
                                 let mut body_row = div()
                                     .h(px(38.))
                                     .w_full()

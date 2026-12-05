@@ -2042,7 +2042,11 @@ impl Workbench {
                 .iter()
                 .filter(|l| l.heading > 0)
             {
-                let text = source[line.content.clone()].trim().to_owned();
+                let text = source
+                    .get(line.content.clone())
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned();
                 if !text.is_empty() {
                     items.push(CommandItem {
                         icon: match line.heading {

@@ -714,12 +714,10 @@ impl Workbench {
                 .lines()
                 .iter()
                 .filter(|l| l.heading > 0)
-                .map(|l| {
-                    (
-                        l.content.start,
-                        l.heading,
-                        source[l.content.clone()].to_owned(),
-                    )
+                .filter_map(|l| {
+                    source
+                        .get(l.content.clone())
+                        .map(|text| (l.content.start, l.heading, text.to_owned()))
                 })
                 .collect()
         };
@@ -1620,7 +1618,11 @@ impl Workbench {
                     "新文档".into()
                 }
             });
-        let line = source[..head].bytes().filter(|&b| b == b'\n').count() + 1;
+        let mut safe_head = head.min(source.len());
+        while safe_head > 0 && !source.is_char_boundary(safe_head) {
+            safe_head -= 1;
+        }
+        let line = source[..safe_head].bytes().filter(|&b| b == b'\n').count() + 1;
         div()
             .h(px(26.))
             .flex_shrink_0()
