@@ -1426,7 +1426,7 @@ impl ProseEngine {
         }
         let target = moved_caret_pos.min(tr.doc().content().size());
         if let Ok(r) = tr.doc().resolve(target) {
-            tr.set_selection(Selection::near(&r, 1));
+            tr.set_selection(Selection::near(&r, -1));
         }
         self.apply(tr)
     }
@@ -1586,6 +1586,21 @@ impl ProseEngine {
         out
     }
 
+    /// End-of-text position for the textblock containing `pos` (for example a
+    /// heading returned by [`Self::headings`]), so TOC jumps place the caret
+    /// naturally at the end of the heading (`标题|`) rather than before its
+    /// first character (`|标题`).
+    pub fn textblock_end(&self, pos: usize) -> usize {
+        let clamped = pos.min(self.state.doc().content().size());
+        self.state
+            .doc()
+            .resolve(clamped)
+            .ok()
+            .filter(|r| r.parent().is_textblock())
+            .map(|r| r.end(r.depth))
+            .unwrap_or(clamped)
+    }
+
     /// Active link href at current selection, if any.
     pub fn active_link_href(&self) -> Option<String> {
         let rpos = self
@@ -1698,7 +1713,13 @@ fn repack_drag_units(
         match &units[i] {
             FlatUnit::Block(node) => {
                 if i == moved_unit_idx {
-                    moved_caret = doc_pos + 1;
+                    // Land caret at the end of the moved block's content (`内容|`)
+                    // rather than before the first character (`|内容`).
+                    moved_caret = if node.is_leaf() {
+                        doc_pos + node.node_size()
+                    } else {
+                        doc_pos + node.node_size().saturating_sub(1)
+                    };
                 }
                 doc_pos += node.node_size();
                 blocks.push(node.clone());
@@ -1730,7 +1751,8 @@ fn repack_drag_units(
                         break;
                     }
                     if i == moved_unit_idx {
-                        moved_caret = doc_pos + item_offset + 2;
+                        // Land caret at the end of the moved list item's content.
+                        moved_caret = doc_pos + item_offset + item.node_size().saturating_sub(1);
                     }
                     item_offset += item.node_size();
                     items.push(item.clone());
@@ -1956,5 +1978,43 @@ mod tests {
         );
         assert!(engine.undo());
         assert!(engine.to_markdown().starts_with("Intro"));
+    }
+
+    #[test]
+    fn drag_and_heading_jump_place_caret_at_target_end() {
+        // 1. Heading TOC jump lands at the end of the heading text (`标题|`)
+        let mut engine =
+            ProseEngine::from_markdown("# 主标题\n\n正文段落\n\n## 二级标题\n\n尾部\n");
+        let headings = engine.headings();
+        assert_eq!(headings.len(), 2);
+        let h2_pos = headings[1].0;
+        let h2_end = engine.textblock_end(h2_pos);
+        assert!(h2_end > h2_pos);
+        engine.set_text_selection(h2_end, h2_end);
+        assert!(engine.insert_text("（续）"));
+        assert!(
+            engine.to_markdown().contains("## 二级标题（续）"),
+            "heading jump should append at end: {:?}",
+            engine.to_markdown()
+        );
+
+        // 2. Dragging a paragraph lands caret at the end of the moved paragraph
+        let mut drag_doc = ProseEngine::from_markdown("第一段\n\n第二段\n\n- 列表甲\n- 列表乙\n");
+        assert!(drag_doc.move_drag_unit_to(0, 2));
+        assert!(drag_doc.insert_text("！"));
+        assert!(
+            drag_doc.to_markdown().contains("第二段\n\n第一段！"),
+            "dragged paragraph caret should land at end: {:?}",
+            drag_doc.to_markdown()
+        );
+
+        // 3. Dragging a list item lands caret at the end of the moved list item
+        assert!(drag_doc.move_drag_unit_to(3, 2));
+        assert!(drag_doc.insert_text("✓"));
+        assert!(
+            drag_doc.to_markdown().contains("- 列表乙✓\n- 列表甲"),
+            "dragged list item caret should land at end: {:?}",
+            drag_doc.to_markdown()
+        );
     }
 }

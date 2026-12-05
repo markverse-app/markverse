@@ -585,11 +585,16 @@ impl Writer {
         cx: &mut Context<Self>,
     ) {
         if self.uses_prose_canvas() {
-            self.prose.set_text_selection(pos, pos);
+            let caret_pos = self.prose.textblock_end(pos);
+            self.prose.set_text_selection(caret_pos, caret_pos);
             if !cx.reduce_motion() {
                 self.heading_flash = Some((pos, cx.background_executor().now()));
             }
-            let caret = self.prose_layout.borrow().caret_bounds(pos);
+            let caret = self
+                .prose_layout
+                .borrow()
+                .caret_bounds(pos)
+                .or_else(|| self.prose_layout.borrow().caret_bounds(caret_pos));
             if let Some(caret) = caret {
                 let viewport = self.scroll.bounds();
                 let current_offset = self.scroll.offset();
@@ -604,7 +609,15 @@ impl Writer {
                 cx.notify();
             }
         } else {
-            self.select_source(pos..pos, window, cx);
+            let end_pos = self
+                .editor
+                .projection()
+                .lines()
+                .iter()
+                .find(|l| l.content.start <= pos && pos <= l.content.end)
+                .map(|l| l.content.end)
+                .unwrap_or(pos);
+            self.select_source(end_pos..end_pos, window, cx);
             let row_origin_y = self
                 .layout
                 .iter()
