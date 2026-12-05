@@ -240,6 +240,113 @@ fn events_only() -> bool {
     std::env::args().any(|arg| arg == "--events-only")
 }
 
+fn showcase_only() -> bool {
+    std::env::args().any(|arg| arg == "--showcase")
+}
+
+fn showcase_captures(output: &str) {
+    let mut cx = context();
+    cx.update(desktop::init);
+    let (handle, view) = cx
+        .update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: Default::default(),
+                        size: size(px(1320.), px(840.)),
+                    })),
+                    show: false,
+                    focus: false,
+                    ..Default::default()
+                },
+                cx,
+                |w, c| c.new(|c| Workbench::new(true, w, c)),
+            )
+        })
+        .unwrap();
+
+    // 1. Signature Paper Light writing workbench (1320 × 840 @ 2x)
+    cx.update_window(handle, |_, w, c| {
+        view.update(c, |v, c| {
+            v.set_appearance(AppearanceMode::Light, w, c);
+            v.set_palette(0, w, c);
+        });
+        w.render_frame(c);
+    })
+    .unwrap();
+    save_screenshot(&mut cx, handle, format!("{output}/showcase-light.png"));
+    println!("Captured showcase-light.png (1320 × 840, paper light)");
+
+    // 2. Graphite Dark writing workbench (1320 × 840 @ 2x)
+    cx.update_window(handle, |_, w, c| {
+        view.update(c, |v, c| {
+            v.set_appearance(AppearanceMode::Dark, w, c);
+            v.set_palette(4, w, c);
+        });
+        w.render_frame(c);
+    })
+    .unwrap();
+    save_screenshot(&mut cx, handle, format!("{output}/showcase-dark.png"));
+    println!("Captured showcase-dark.png (1320 × 840, graphite dark)");
+
+    // 3. Paper Dark writing workbench (1320 × 840 @ 2x)
+    cx.update_window(handle, |_, w, c| {
+        view.update(c, |v, c| {
+            v.set_appearance(AppearanceMode::Dark, w, c);
+            v.set_palette(0, w, c);
+        });
+        w.render_frame(c);
+    })
+    .unwrap();
+    save_screenshot(&mut cx, handle, format!("{output}/showcase-paper-dark.png"));
+    println!("Captured showcase-paper-dark.png (1320 × 840, paper dark)");
+
+    // 4. Settings & Appearance modal in Light mode (8 paired theme cards)
+    cx.update_window(handle, |_, w, c| {
+        view.update(c, |v, c| {
+            v.set_appearance(AppearanceMode::Light, w, c);
+            v.set_palette(0, w, c);
+        });
+        w.render_frame(c);
+        w.click("appearance", c);
+        w.render_frame(c);
+    })
+    .unwrap();
+    save_screenshot(&mut cx, handle, format!("{output}/showcase-settings.png"));
+    println!("Captured showcase-settings.png (1320 × 840, paper light settings)");
+
+    // 5. Settings & Appearance modal in Graphite Dark mode
+    cx.update_window(handle, |_, w, c| {
+        view.update(c, |v, c| {
+            v.set_appearance(AppearanceMode::Dark, w, c);
+            v.set_palette(4, w, c);
+        });
+        w.render_frame(c);
+    })
+    .unwrap();
+    save_screenshot(
+        &mut cx,
+        handle,
+        format!("{output}/showcase-settings-dark.png"),
+    );
+    println!("Captured showcase-settings-dark.png (1320 × 840, graphite dark settings)");
+
+    // 6. Command Palette (UiDialog + UiKbd) in Light mode
+    cx.update_window(handle, |_, w, c| {
+        w.press("escape", c);
+        view.update(c, |v, c| {
+            v.set_appearance(AppearanceMode::Light, w, c);
+            v.set_palette(0, w, c);
+        });
+        w.render_frame(c);
+        w.press(&shortcut("p"), c);
+        w.render_frame(c);
+    })
+    .unwrap();
+    save_screenshot(&mut cx, handle, format!("{output}/showcase-palette.png"));
+    println!("Captured showcase-palette.png (1320 × 840, paper light command palette)");
+}
+
 fn workbench_surfaces(output: &str) {
     let mut cx = context();
     cx.update(desktop::init);
@@ -548,6 +655,10 @@ fn main() {
         .find(|arg| !arg.starts_with("--"))
         .unwrap_or_else(|| "build/gpui-evidence".into());
     std::fs::create_dir_all(&output).unwrap();
+    if showcase_only() {
+        showcase_captures(&output);
+        return;
+    }
     for (name, width, height, palette, dark, preview) in [
         ("paper", 1320., 840., 0, false, true),
         ("warm", 1320., 840., 1, false, true),
@@ -931,10 +1042,28 @@ fn interactions(output: &str) {
         assert!(w.try_find("cancel-close").is_some());
         w.click("cancel-close", c);
         assert_eq!(view.read(c).inspection(c).0, 2);
-        // Verify Command Palette, Paragraph Focus and Typewriter toggles
+        // Verify Command Palette (including ↑/↓ navigation), Paragraph Focus and Typewriter toggles
         w.press(&shortcut("p"), c);
         assert!(w.try_find(("cmd-item", 0usize)).is_some());
+        w.press("down", c);
+        w.press("up", c);
         w.press("escape", c);
+        // Verify UiMenu keyboard navigation (↓/Enter) toggles Preview and back to Writing
+        w.click("view-menu", c);
+        w.press("down", c);
+        w.press("down", c);
+        w.press("down", c);
+        w.press("enter", c);
+        let readonly_snap = view.read(c).inspection(c).2;
+        w.input("菜单键盘切换预览后不可写入", c);
+        assert_eq!(
+            view.read(c).inspection(c).2,
+            readonly_snap,
+            "UiMenu ↓/Enter activates preview mode"
+        );
+        w.click("view-menu", c);
+        w.press("down", c);
+        w.press("enter", c);
         w.click("footer-focus", c);
         w.click("footer-typewriter", c);
         w.click("footer-focus", c);

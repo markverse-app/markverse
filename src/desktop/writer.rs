@@ -2783,17 +2783,13 @@ impl Render for Writer {
                                                 .text_ellipsis()
                                                 .child(b.title),
                                         )
-                                        .child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .text_size(px(11.))
-                                                .font_weight(FontWeight::NORMAL)
-                                                .text_color(Hsla {
-                                                    a: 0.72,
-                                                    ..rgb(sp.muted).into()
-                                                })
-                                                .child(b.hint),
-                                        ),
+                                        .when(!b.hint.is_empty(), |d| {
+                                            d.child(
+                                                super::ui::UiKbd::new(b.hint, sp)
+                                                    .compact()
+                                                    .active(is_selected),
+                                            )
+                                        }),
                                 )
                                 .on_click(cx.listener(move |s, _, w, c| s.block(index, w, c))),
                         ),

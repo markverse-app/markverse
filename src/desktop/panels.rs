@@ -1,20 +1,283 @@
-use super::ui::{ButtonScale, ButtonTone, UiButton, UiTextField};
-use super::views::{button, ctx_menu_row, menu_row, separator};
+use super::ui::{
+    ButtonScale, ButtonTone, DialogTone, UiButton, UiDialog, UiKbd, UiMenu, UiMenuLabel, UiMenuRow,
+    UiTextField,
+};
+use super::views::button;
 use super::workbench::Panel;
 use super::*;
 use assets::icon;
-use gpui_kit::base::FocusTrapElement;
 use gpui_kit::base::Selectable;
 use gpui_kit::{
     component::{
-        Disableable, Sizable,
-        button::{Button, ButtonVariants},
-        input::{Input, InputGroup},
+        Sizable,
+        button::{Button, ButtonCustomVariant, ButtonVariants},
+        scroll::ScrollableElement,
     },
     prelude::*,
 };
 
 impl Workbench {
+    fn panel_enabled_indices(&self, cx: &App) -> Vec<usize> {
+        let Some(panel) = &self.panel else {
+            return Vec::new();
+        };
+        match panel {
+            Panel::View => (0..13).collect(),
+            Panel::Format => {
+                let extra = if self.writer().read(cx).table_context() {
+                    writer::TABLE_OPS.len()
+                } else {
+                    0
+                };
+                (0..writer::BLOCKS.len() + extra).collect()
+            }
+            Panel::Tabs => (0..self.tabs.len()).collect(),
+            Panel::Document(id) => {
+                let Some(index) = self.tabs.iter().position(|t| t.id == *id) else {
+                    return Vec::new();
+                };
+                let tab = &self.tabs[index];
+                let mut indices = Vec::new();
+                if tab.path.is_some() {
+                    indices.push(0); // copy-path
+                }
+                indices.push(1); // save
+                if tab.path.is_some() && !tab.saving {
+                    indices.push(2); // reload
+                }
+                indices.push(3); // close
+                indices
+            }
+            Panel::ContextMenu => {
+                let readonly = self.writer().read(cx).read_only;
+                if readonly {
+                    (7..10).collect()
+                } else {
+                    (0..10).collect()
+                }
+            }
+            Panel::Recent => {
+                let query = self.recent_filter.read(cx).value().to_lowercase();
+                self.recent
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, path)| path.to_lowercase().contains(&query))
+                    .map(|(idx, _)| idx)
+                    .collect()
+            }
+            Panel::CommandPalette => (0..self.command_items(cx).len().min(40)).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub(super) fn step_panel_menu(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let enabled = self.panel_enabled_indices(cx);
+        if enabled.is_empty() {
+            self.panel_highlight = None;
+            return;
+        }
+        let next = match self
+            .panel_highlight
+            .and_then(|cur| enabled.iter().position(|&idx| idx == cur))
+        {
+            Some(pos) => {
+                let len = enabled.len();
+                let next_pos = if delta < 0 {
+                    (pos + len - 1) % len
+                } else {
+                    (pos + 1) % len
+                };
+                enabled[next_pos]
+            }
+            None => {
+                if delta < 0 {
+                    *enabled.last().unwrap()
+                } else {
+                    enabled[0]
+                }
+            }
+        };
+        self.panel_highlight = Some(next);
+        if matches!(self.panel, Some(Panel::CommandPalette)) {
+            let est_y = (next as f32) * 40.0;
+            let cur = f32::from(-self.command_scroll.offset().y).max(0.0);
+            if est_y < cur {
+                self.command_scroll.set_offset(point(px(0.), px(-est_y)));
+            } else if est_y + 42.0 > cur + 320.0 {
+                self.command_scroll
+                    .set_offset(point(px(0.), px(-(est_y + 42.0 - 320.0))));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn activate_panel_menu(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        let Some(panel) = self.panel.clone() else {
+            return;
+        };
+        match panel {
+            Panel::CommandPalette => self.run_highlighted_command(w, c),
+            Panel::View => {
+                let Some(idx) = self.panel_highlight else {
+                    return;
+                };
+                match idx {
+                    0 => self.set_mode(false, false, w, c),
+                    1 => self.set_mode(true, false, w, c),
+                    2 => self.set_mode(false, true, w, c),
+                    3 => {
+                        self.focus_mode = !self.focus_mode;
+                        if self.focus_mode {
+                            self.sidebar = false;
+                        }
+                        self.dismiss(w, c);
+                    }
+                    4 => {
+                        self.toggle_paragraph_focus(c);
+                        self.dismiss(w, c);
+                    }
+                    5 => {
+                        self.toggle_typewriter(w, c);
+                        self.dismiss(w, c);
+                    }
+                    6 => self.show_panel(Panel::Format, w, c),
+                    7 => self.open_command_palette(w, c),
+                    8 => self.export_html(w, c),
+                    9 => {
+                        self.panel = None;
+                        self.save(false, None, w, c);
+                    }
+                    10 => self.prompt_open(false, w, c),
+                    11 => self.save(true, None, w, c),
+                    12 => self.show_panel(Panel::Recent, w, c),
+                    _ => {}
+                }
+            }
+            Panel::Format => {
+                let Some(idx) = self.panel_highlight else {
+                    return;
+                };
+                let max = writer::BLOCKS.len()
+                    + if self.writer().read(c).table_context() {
+                        writer::TABLE_OPS.len()
+                    } else {
+                        0
+                    };
+                if idx < max {
+                    self.panel = None;
+                    self.writer().update(c, |writer, c| writer.block(idx, w, c));
+                    c.notify();
+                }
+            }
+            Panel::Tabs => {
+                if let Some(idx) = self.panel_highlight.filter(|&i| i < self.tabs.len()) {
+                    self.panel = None;
+                    self.activate(idx, w, c);
+                }
+            }
+            Panel::Document(id) => {
+                let Some(idx) = self.panel_highlight else {
+                    return;
+                };
+                let Some(tab_index) = self.tabs.iter().position(|t| t.id == id) else {
+                    return;
+                };
+                match idx {
+                    0 => {
+                        if let Some(path) = self.tabs[tab_index].path.clone() {
+                            c.write_to_clipboard(ClipboardItem::new_string(
+                                path.to_string_lossy().into_owned(),
+                            ));
+                            self.dismiss(w, c);
+                            self.notice = Some("已复制文件路径".into());
+                        }
+                    }
+                    1 => {
+                        self.activate(tab_index, w, c);
+                        self.panel = None;
+                        self.save(false, None, w, c);
+                    }
+                    2 => {
+                        let tab = &self.tabs[tab_index];
+                        if tab.path.is_some() && !tab.saving {
+                            self.request_reload(id, w, c);
+                        }
+                    }
+                    3 => self.request_close(tab_index, w, c),
+                    _ => {}
+                }
+            }
+            Panel::ContextMenu => {
+                let Some(idx) = self.panel_highlight else {
+                    return;
+                };
+                let readonly = self.writer().read(c).read_only;
+                if readonly && idx < 7 {
+                    return;
+                }
+                match idx {
+                    0 => {
+                        self.panel = None;
+                        self.writer()
+                            .update(c, |writer, c| writer.format("**", w, c));
+                        c.notify();
+                    }
+                    1 => {
+                        self.panel = None;
+                        self.writer()
+                            .update(c, |writer, c| writer.format("*", w, c));
+                        c.notify();
+                    }
+                    2 => {
+                        self.panel = None;
+                        self.writer()
+                            .update(c, |writer, c| writer.format("`", w, c));
+                        c.notify();
+                    }
+                    3 => self.open_link(w, c),
+                    4 => {
+                        self.panel = None;
+                        self.writer().update(c, |writer, c| writer.block(10, w, c));
+                        c.notify();
+                    }
+                    5 => {
+                        self.panel = None;
+                        self.writer().update(c, |writer, c| writer.block(7, w, c));
+                        c.notify();
+                    }
+                    6 => {
+                        self.panel = None;
+                        self.writer().update(c, |writer, c| writer.block(9, w, c));
+                        c.notify();
+                    }
+                    7 => {
+                        self.toggle_paragraph_focus(c);
+                        self.dismiss(w, c);
+                    }
+                    8 => {
+                        self.toggle_typewriter(w, c);
+                        self.dismiss(w, c);
+                    }
+                    9 => self.export_html(w, c),
+                    _ => {}
+                }
+            }
+            Panel::Recent => {
+                let enabled = self.panel_enabled_indices(c);
+                let target = self
+                    .panel_highlight
+                    .filter(|idx| enabled.contains(idx))
+                    .or_else(|| enabled.first().copied());
+                if let Some(idx) = target.filter(|&i| i < self.recent.len()) {
+                    let path = std::path::PathBuf::from(&self.recent[idx]);
+                    self.panel = None;
+                    self.open_path(path, w, c);
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn search_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.p().floating();
         div()
@@ -34,7 +297,7 @@ impl Workbench {
             .border_1()
             .border_color(rgb(p.edge))
             .rounded(px(10.))
-            .shadow_md()
+            .shadow_lg()
             .child(
                 div()
                     .flex()
@@ -130,7 +393,7 @@ impl Workbench {
                 d.child(
                     div()
                         .text_size(px(11.5))
-                        .text_color(rgb(p.accent))
+                        .text_color(rgb(p.danger()))
                         .child(error),
                 )
             })
@@ -177,592 +440,453 @@ impl Workbench {
         if matches!(panel, Panel::Appearance) {
             return self.settings_modal(progress, interactive, window, cx);
         }
+
         let p = self.p().floating();
-        let utility = matches!(
-            &panel,
-            Panel::View
-                | Panel::Format
-                | Panel::Tabs
-                | Panel::Recent
-                | Panel::Document(_)
-                | Panel::ContextMenu
-        );
-        let is_context_menu = matches!(&panel, Panel::ContextMenu);
-        let width = match &panel {
-            Panel::CommandPalette => 520.,
-            Panel::Tabs => 360.,
-            Panel::Recent => 400.,
-            Panel::View | Panel::Format | Panel::Document(_) => 304.,
-            Panel::ContextMenu => 208.,
-            Panel::Appearance => 448.,
-            _ => 420.,
-        };
         let viewport = window.viewport_size();
-        let anchor = match &panel {
-            Panel::Tabs => point(
-                viewport.width
-                    - px(if platform::has_right_window_controls(window, cx) {
-                        117.
-                    } else {
-                        0.
-                    })
-                    - px(80. + width),
-                px(48.),
-            ),
-            Panel::Format => point(
-                (viewport.width - px(width)) / 2.,
-                px(if self.show_toolbar { 88. } else { 48. }),
-            ),
-            Panel::Document(_) | Panel::ContextMenu => self.panel_anchor,
-            _ => point(viewport.width - px(width + 16.), px(48.)),
+        let weak = cx.entity().downgrade();
+        let make_dismiss = || {
+            let weak = weak.clone();
+            move |w: &mut Window, c: &mut App| {
+                let _ = weak.update(c, |s, c| s.dismiss(w, c));
+            }
         };
-        let anchor = point(
-            anchor.x.clamp(px(8.), viewport.width - px(width + 8.)),
-            anchor.y.clamp(px(48.), viewport.height - px(248.)),
-        );
-        let max_height = if utility {
-            viewport.height - anchor.y - px(32.)
-        } else {
-            viewport.height - px(64.)
+        let make_menu_keys = |handle_enter: bool| {
+            let weak = weak.clone();
+            move |ev: &KeyDownEvent, w: &mut Window, c: &mut App| match ev.keystroke.key.as_str() {
+                "down" => {
+                    let _ = weak.update(c, |s, c| s.step_panel_menu(1, c));
+                    c.stop_propagation();
+                }
+                "up" => {
+                    let _ = weak.update(c, |s, c| s.step_panel_menu(-1, c));
+                    c.stop_propagation();
+                }
+                "enter" if handle_enter => {
+                    let _ = weak.update(c, |s, c| s.activate_panel_menu(w, c));
+                    c.stop_propagation();
+                }
+                _ => {}
+            }
         };
-        let title = match &panel {
-            Panel::Appearance => "外观与纸张",
-            Panel::View => "视图与文件",
-            Panel::Format => "插入格式",
-            Panel::Close { .. } => "保留这次修改？",
-            Panel::Error(_) => "操作未完成",
-            Panel::Exit => "退出前，保留未完成的文字",
-            Panel::Recent => "最近打开",
-            Panel::Tabs => "打开的文档",
-            Panel::Document(_) => "文档操作",
-            Panel::Reload { .. } => "重新载入文件",
-            Panel::Link { .. } => "编辑链接",
-            Panel::Code { .. } => "代码语言",
-            Panel::CommandPalette => "命令面板",
-            Panel::ContextMenu => "编辑操作",
-            Panel::NewFile => "新建 Markdown 笔记",
+        let hover_sync = |idx: usize| {
+            let weak = weak.clone();
+            move |hovered: &bool, _w: &mut Window, c: &mut App| {
+                if *hovered {
+                    let _ = weak.update(c, |s, c| {
+                        if s.panel_highlight != Some(idx) {
+                            s.panel_highlight = Some(idx);
+                            c.notify();
+                        }
+                    });
+                }
+            }
         };
-        let mut content = div()
-            .id("panel-body")
-            .flex()
-            .flex_col()
-            .gap(px(if is_context_menu {
-                1.
-            } else if utility {
-                2.
-            } else {
-                12.
-            }))
-            .p(px(if is_context_menu {
-                5.
-            } else if utility {
-                6.
-            } else {
-                18.
-            }))
-            .w(px(width))
-            .max_h(max_height)
-            .overflow_y_scroll()
-            .bg(rgb(p.paper))
-            .border_1()
-            .border_color(rgb(p.edge))
-            .rounded(px(if utility { 9. } else { 12. }))
-            .shadow_md()
-            .opacity(progress)
-            .relative()
-            .top(px((1. - progress) * if interactive { -4. } else { -2. }))
-            .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation());
-        if !is_context_menu {
-            content = content.child(
-                div()
-                    .h(px(if utility { 28. } else { 32. }))
-                    .flex_shrink_0()
-                    .when(utility, |d| d.pl(px(9.)))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(if utility { 12. } else { 14. }))
-                            .text_color(rgb(if utility { p.muted } else { p.ink }))
-                            .font_weight(if utility {
-                                FontWeight::NORMAL
-                            } else {
-                                FontWeight::SEMIBOLD
-                            })
-                            .child(title),
-                    )
-                    .child(
-                        button("close-panel", "close", "关闭", p, cx)
-                            .compact()
-                            .quiet()
-                            .on_click(cx.listener(|s, _, w, c| s.dismiss(w, c))),
-                    ),
-            );
-        }
+        let highlighted = self.panel_highlight;
+
         match panel {
             Panel::Appearance => unreachable!("handled by settings_modal"),
+
+            // ── Anchored floating menus (UiMenu + UiMenuRow + UiKbd) ─────────
             Panel::View => {
+                let width = 304.0;
+                let anchor = point(viewport.width - px(width + 16.), px(48.));
                 let writer = self.writer();
                 let writer = writer.read(cx);
                 let source = writer.editor.source_mode();
                 let reading = writer.read_only;
-                for (index, label, checked) in [
-                    (0, "写作模式", !source && !reading),
-                    (1, "Markdown 源码", source),
-                    (2, "预览模式", reading),
+
+                let mut menu = UiMenu::new(
+                    "视图与文件",
+                    p,
+                    anchor,
+                    width,
+                    self.panel_focus.clone(),
+                    progress,
+                    interactive,
+                    make_dismiss(),
+                )
+                .on_key_down(make_menu_keys(true));
+
+                for (index, label, ic, checked) in [
+                    (0usize, "写作模式", "edit", !source && !reading),
+                    (1, "Markdown 源码", "code", source),
+                    (2, "预览模式", "read", reading),
                 ] {
-                    content = content.child(
-                        menu_row(
-                            ("mode", index as usize),
-                            if checked {
-                                "check"
-                            } else if index == 2 {
-                                "read"
-                            } else if index == 1 {
-                                "code"
+                    menu = menu.child(
+                        UiMenuRow::new(("mode", index), label, p)
+                            .icon(ic)
+                            .shortcut(if index == 1 {
+                                platform::shift_shortcut("M")
                             } else {
-                                "edit"
-                            },
-                            label,
-                            if index == 1 {
-                                if cfg!(target_os = "macos") {
-                                    "⇧⌘M"
-                                } else {
-                                    "Ctrl+Shift+M"
-                                }
-                            } else {
-                                ""
-                            },
-                            p,
-                        )
-                        .when(checked, |b| b.bg(rgb(p.hover)))
-                        .on_click(
-                            cx.listener(move |s, _, w, c| s.set_mode(index == 1, index == 2, w, c)),
-                        ),
+                                String::new()
+                            })
+                            .checked(checked)
+                            .highlighted(highlighted == Some(index))
+                            .on_hover(hover_sync(index))
+                            .on_click(cx.listener(move |s, _, w, c| {
+                                s.set_mode(index == 1, index == 2, w, c)
+                            })),
                     );
                 }
-                content = content
-                    .child(separator(p))
+
+                menu = menu
+                    .separator(p)
                     .child(
-                        menu_row(
-                            "menu-focus-mode",
-                            if self.focus_mode { "check" } else { "focus" },
-                            "全屏沉浸模式",
-                            "",
-                            p,
-                        )
-                        .when(self.focus_mode, |b| b.bg(rgb(p.hover)))
-                        .on_click(cx.listener(|s, _, w, c| {
-                            s.focus_mode = !s.focus_mode;
-                            if s.focus_mode {
-                                s.sidebar = false;
-                            }
-                            s.dismiss(w, c);
-                        })),
+                        UiMenuRow::new("menu-focus-mode", "全屏沉浸模式", p)
+                            .icon("focus")
+                            .checked(self.focus_mode)
+                            .highlighted(highlighted == Some(3))
+                            .on_hover(hover_sync(3))
+                            .on_click(cx.listener(|s, _, w, c| {
+                                s.focus_mode = !s.focus_mode;
+                                if s.focus_mode {
+                                    s.sidebar = false;
+                                }
+                                s.dismiss(w, c);
+                            })),
                     )
                     .child(
-                        menu_row(
-                            "menu-paragraph-focus",
-                            if self.paragraph_focus {
-                                "check"
-                            } else {
-                                "focus"
-                            },
-                            "段落聚焦模式",
-                            "F8",
-                            p,
-                        )
-                        .when(self.paragraph_focus, |b| b.bg(rgb(p.hover)))
-                        .on_click(cx.listener(|s, _, w, c| {
-                            s.toggle_paragraph_focus(c);
-                            s.dismiss(w, c);
-                        })),
+                        UiMenuRow::new("menu-paragraph-focus", "段落聚焦模式", p)
+                            .icon("focus")
+                            .shortcut("F8")
+                            .checked(self.paragraph_focus)
+                            .highlighted(highlighted == Some(4))
+                            .on_hover(hover_sync(4))
+                            .on_click(cx.listener(|s, _, w, c| {
+                                s.toggle_paragraph_focus(c);
+                                s.dismiss(w, c);
+                            })),
                     )
                     .child(
-                        menu_row(
-                            "menu-typewriter",
-                            if self.typewriter { "check" } else { "edit" },
-                            "打字机居中模式",
-                            "F9",
-                            p,
-                        )
-                        .when(self.typewriter, |b| b.bg(rgb(p.hover)))
-                        .on_click(cx.listener(|s, _, w, c| {
-                            s.toggle_typewriter(w, c);
-                            s.dismiss(w, c);
-                        })),
+                        UiMenuRow::new("menu-typewriter", "打字机居中模式", p)
+                            .icon("edit")
+                            .shortcut("F9")
+                            .checked(self.typewriter)
+                            .highlighted(highlighted == Some(5))
+                            .on_hover(hover_sync(5))
+                            .on_click(cx.listener(|s, _, w, c| {
+                                s.toggle_typewriter(w, c);
+                                s.dismiss(w, c);
+                            })),
                     )
                     .child(
-                        menu_row("menu-insert-format", "plus", "插入块格式…", "/", p)
+                        UiMenuRow::new("menu-insert-format", "插入块格式…", p)
+                            .icon("plus")
+                            .shortcut("/")
+                            .highlighted(highlighted == Some(6))
+                            .on_hover(hover_sync(6))
                             .on_click(cx.listener(|s, _, w, c| s.show_panel(Panel::Format, w, c))),
                     )
                     .child(
-                        menu_row(
-                            "menu-command-palette",
-                            "search",
-                            "全局命令面板…",
-                            if cfg!(target_os = "macos") {
-                                "⌘P"
-                            } else {
-                                "Ctrl+P"
-                            },
-                            p,
-                        )
-                        .on_click(cx.listener(|s, _, w, c| s.open_command_palette(w, c))),
+                        UiMenuRow::new("menu-command-palette", "全局命令面板…", p)
+                            .icon("search")
+                            .shortcut(platform::shortcut("P"))
+                            .highlighted(highlighted == Some(7))
+                            .on_hover(hover_sync(7))
+                            .on_click(cx.listener(|s, _, w, c| s.open_command_palette(w, c))),
                     )
-                    .child(separator(p))
+                    .separator(p)
                     .child(
-                        menu_row(
-                            "menu-export-html",
-                            "read",
-                            "导出主题化 HTML…",
-                            if cfg!(target_os = "macos") {
-                                "⇧⌘E"
-                            } else {
-                                "Ctrl+Shift+E"
-                            },
-                            p,
-                        )
-                        .on_click(cx.listener(|s, _, w, c| s.export_html(w, c))),
+                        UiMenuRow::new("menu-export-html", "导出主题化 HTML…", p)
+                            .icon("read")
+                            .shortcut(platform::shift_shortcut("E"))
+                            .highlighted(highlighted == Some(8))
+                            .on_hover(hover_sync(8))
+                            .on_click(cx.listener(|s, _, w, c| s.export_html(w, c))),
                     )
                     .child(
-                        menu_row(
-                            "menu-save",
-                            "save",
-                            "保存文档",
-                            if cfg!(target_os = "macos") {
-                                "⌘S"
-                            } else {
-                                "Ctrl+S"
-                            },
-                            p,
-                        )
-                        .on_click(cx.listener(|s, _, w, c| {
-                            s.panel = None;
-                            s.save(false, None, w, c);
-                        })),
+                        UiMenuRow::new("menu-save", "保存文档", p)
+                            .icon("save")
+                            .shortcut(platform::shortcut("S"))
+                            .highlighted(highlighted == Some(9))
+                            .on_hover(hover_sync(9))
+                            .on_click(cx.listener(|s, _, w, c| {
+                                s.panel = None;
+                                s.save(false, None, w, c);
+                            })),
                     )
                     .child(
-                        menu_row(
-                            "menu-open",
-                            "folder",
-                            "打开文档…",
-                            if cfg!(target_os = "macos") {
-                                "⌘O"
-                            } else {
-                                "Ctrl+O"
-                            },
-                            p,
-                        )
-                        .on_click(cx.listener(|s, _, w, c| s.prompt_open(false, w, c))),
+                        UiMenuRow::new("menu-open", "打开文档…", p)
+                            .icon("folder")
+                            .shortcut(platform::shortcut("O"))
+                            .highlighted(highlighted == Some(10))
+                            .on_hover(hover_sync(10))
+                            .on_click(cx.listener(|s, _, w, c| s.prompt_open(false, w, c))),
                     )
                     .child(
-                        menu_row(
-                            "menu-save-as",
-                            "save",
-                            "另存为…",
-                            if cfg!(target_os = "macos") {
-                                "⇧⌘S"
-                            } else {
-                                "Ctrl+Shift+S"
-                            },
-                            p,
-                        )
-                        .on_click(cx.listener(|s, _, w, c| s.save(true, None, w, c))),
+                        UiMenuRow::new("menu-save-as", "另存为…", p)
+                            .icon("save")
+                            .shortcut(platform::shift_shortcut("S"))
+                            .highlighted(highlighted == Some(11))
+                            .on_hover(hover_sync(11))
+                            .on_click(cx.listener(|s, _, w, c| s.save(true, None, w, c))),
                     )
                     .child(
-                        menu_row("menu-recent", "recovery", "最近打开…", "", p)
+                        UiMenuRow::new("menu-recent", "最近打开…", p)
+                            .icon("recovery")
+                            .highlighted(highlighted == Some(12))
+                            .on_hover(hover_sync(12))
                             .on_click(cx.listener(|s, _, w, c| s.show_panel(Panel::Recent, w, c))),
                     );
+
+                menu.into_any_element()
             }
+
+            Panel::Format => {
+                let width = 304.0;
+                let anchor = point(
+                    (viewport.width - px(width)) / 2.,
+                    px(if self.show_toolbar { 88. } else { 48. }),
+                );
+                let mut menu = UiMenu::new(
+                    "插入格式",
+                    p,
+                    anchor,
+                    width,
+                    self.panel_focus.clone(),
+                    progress,
+                    interactive,
+                    make_dismiss(),
+                )
+                .on_key_down(make_menu_keys(true));
+
+                for (index, b) in writer::BLOCKS.iter().enumerate() {
+                    menu = menu.child(
+                        UiMenuRow::new(("format", index), b.title, p)
+                            .icon(b.icon)
+                            .shortcut(b.hint)
+                            .highlighted(highlighted == Some(index))
+                            .on_hover(hover_sync(index))
+                            .on_click(cx.listener(move |s, _, w, c| {
+                                s.panel = None;
+                                s.writer().update(c, |writer, c| writer.block(index, w, c));
+                                c.notify();
+                            })),
+                    );
+                }
+                if self.writer().read(cx).table_context() {
+                    menu = menu.separator(p);
+                    for (op, b) in writer::TABLE_OPS.iter().enumerate() {
+                        let full_idx = writer::BLOCKS.len() + op;
+                        menu = menu.child(
+                            UiMenuRow::new(("format-table", op), b.1, p)
+                                .icon(b.0)
+                                .highlighted(highlighted == Some(full_idx))
+                                .on_hover(hover_sync(full_idx))
+                                .on_click(cx.listener(move |s, _, w, c| {
+                                    s.panel = None;
+                                    s.writer()
+                                        .update(c, |writer, c| writer.block(full_idx, w, c));
+                                    c.notify();
+                                })),
+                        );
+                    }
+                }
+                menu.into_any_element()
+            }
+
             Panel::Tabs => {
+                let width = 360.0;
+                let anchor = point(
+                    viewport.width
+                        - px(if platform::has_right_window_controls(window, cx) {
+                            117.
+                        } else {
+                            0.
+                        })
+                        - px(80. + width),
+                    px(48.),
+                );
+                let mut menu = UiMenu::new(
+                    "打开的文档",
+                    p,
+                    anchor,
+                    width,
+                    self.panel_focus.clone(),
+                    progress,
+                    interactive,
+                    make_dismiss(),
+                )
+                .on_key_down(make_menu_keys(true));
+
                 for (index, tab) in self.tabs.iter().enumerate() {
                     let detail = tab
                         .path
                         .as_ref()
-                        .map(|p| crate::storage::display_path(p))
+                        .map(|path| crate::storage::display_path(path))
                         .unwrap_or_else(|| "尚未保存".into());
-                    content = content.child(
-                        Button::new(("all-tab", tab.id))
-                            .ghost()
-                            .selected(index == self.active)
-                            .h(px(52.))
+                    let active = index == self.active;
+                    let is_hl = highlighted == Some(index);
+                    let row_bg: Hsla = if active {
+                        p.accent_soft(if p.dark { 0.16 } else { 0.09 })
+                    } else if is_hl {
+                        rgb(p.hover).into()
+                    } else {
+                        transparent_black()
+                    };
+                    let hover_cb = hover_sync(index);
+                    menu = menu.child(
+                        div()
+                            .id(("all-tab-wrap", tab.id))
                             .w_full()
-                            .px(px(10.))
-                            .rounded(px(8.))
-                            .when(index == self.active, |b| b.bg(rgb(p.hover)))
-                            .accessibility_label(format!("{}，{}", tab.name, detail))
-                            .tooltip(detail.clone())
-                            .justify_start()
+                            .on_hover(move |h, w, c| hover_cb(h, w, c))
                             .child(
-                                div()
+                                Button::new(("all-tab", tab.id))
+                                    .selected(active)
+                                    .h(px(52.))
                                     .w_full()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(10.))
-                                    .min_w_0()
-                                    .child(icon("file").with_size(px(16.)).flex_shrink_0())
+                                    .px(px(10.))
+                                    .rounded(px(7.))
+                                    .custom(
+                                        ButtonCustomVariant::new(cx)
+                                            .color(row_bg)
+                                            .foreground(rgb(p.ink).into())
+                                            .hover(if active {
+                                                p.accent_soft(if p.dark { 0.24 } else { 0.14 })
+                                            } else {
+                                                rgb(p.hover).into()
+                                            })
+                                            .active(rgb(p.pressed).into()),
+                                    )
+                                    .accessibility_label(format!("{}，{}", tab.name, detail))
+                                    .tooltip(detail.clone())
+                                    .justify_start()
                                     .child(
                                         div()
-                                            .flex_1()
-                                            .min_w_0()
+                                            .w_full()
                                             .flex()
-                                            .flex_col()
-                                            .gap(px(2.))
+                                            .items_center()
+                                            .gap(px(10.))
+                                            .min_w_0()
                                             .child(
                                                 div()
-                                                    .text_size(px(13.))
-                                                    .text_ellipsis()
-                                                    .child(tab.name.clone()),
+                                                    .size(px(16.))
+                                                    .flex_shrink_0()
+                                                    .text_color(rgb(if active || is_hl {
+                                                        p.accent
+                                                    } else {
+                                                        p.muted
+                                                    }))
+                                                    .child(icon("file").with_size(px(16.))),
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(11.))
-                                                    .text_color(rgb(p.muted))
-                                                    .text_ellipsis()
-                                                    .child(detail),
-                                            ),
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap(px(2.))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(13.))
+                                                            .font_weight(FontWeight::NORMAL)
+                                                            .text_ellipsis()
+                                                            .child(tab.name.clone()),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.))
+                                                            .text_color(rgb(p.muted))
+                                                            .text_ellipsis()
+                                                            .child(detail),
+                                                    ),
+                                            )
+                                            .child(div().size(px(16.)).flex_shrink_0().when(
+                                                active,
+                                                |d| {
+                                                    d.text_color(rgb(p.accent))
+                                                        .child(icon("check").with_size(px(15.)))
+                                                },
+                                            )),
                                     )
-                                    .child(div().size(px(16.)).flex_shrink_0().when(
-                                        index == self.active,
-                                        |d| {
-                                            d.text_color(rgb(p.accent))
-                                                .child(icon("check").with_size(px(16.)))
-                                        },
-                                    )),
-                            )
-                            .on_click(cx.listener(move |s, _, w, c| {
-                                s.panel = None;
-                                s.activate(index, w, c);
-                            })),
+                                    .on_click(cx.listener(move |s, _, w, c| {
+                                        s.panel = None;
+                                        s.activate(index, w, c);
+                                    })),
+                            ),
                     );
                 }
+                menu.into_any_element()
             }
+
             Panel::Document(id) => {
+                let width = 304.0;
+                let mut menu = UiMenu::new(
+                    "文档操作",
+                    p,
+                    self.panel_anchor,
+                    width,
+                    self.panel_focus.clone(),
+                    progress,
+                    interactive,
+                    make_dismiss(),
+                )
+                .on_key_down(make_menu_keys(true));
+
                 if let Some(index) = self.tabs.iter().position(|t| t.id == id) {
                     let tab = &self.tabs[index];
-                    content = content.child(
-                        div()
+                    menu = menu.child(
+                        UiMenuLabel::new(tab.name.clone(), p)
                             .id("context-document-name")
-                            .w_full()
-                            .min_w_0()
-                            .px(px(10.))
-                            .py(px(4.))
-                            .text_size(px(12.))
-                            .text_color(rgb(p.muted))
-                            .text_ellipsis()
-                            .aria_label(tab.name.clone())
-                            .child(tab.name.clone()),
+                            .first(),
                     );
                     if let Some(path) = tab.path.clone() {
-                        content = content.child(
-                            menu_row("copy-path", "copy", "复制完整路径", "", p).on_click(
-                                cx.listener(move |s, _, w, c| {
+                        menu = menu.child(
+                            UiMenuRow::new("copy-path", "复制完整路径", p)
+                                .icon("copy")
+                                .highlighted(highlighted == Some(0))
+                                .on_hover(hover_sync(0))
+                                .on_click(cx.listener(move |s, _, w, c| {
                                     c.write_to_clipboard(ClipboardItem::new_string(
                                         path.to_string_lossy().into_owned(),
                                     ));
                                     s.dismiss(w, c);
                                     s.notice = Some("已复制文件路径".into());
-                                }),
-                            ),
+                                })),
                         );
                     }
-                    content = content
+                    menu = menu
                         .child(
-                            menu_row("context-save", "save", "保存此文档", "", p).on_click(
-                                cx.listener(move |s, _, w, c| {
+                            UiMenuRow::new("context-save", "保存此文档", p)
+                                .icon("save")
+                                .shortcut(platform::shortcut("S"))
+                                .highlighted(highlighted == Some(1))
+                                .on_hover(hover_sync(1))
+                                .on_click(cx.listener(move |s, _, w, c| {
                                     s.activate(index, w, c);
                                     s.panel = None;
                                     s.save(false, None, w, c);
-                                }),
-                            ),
+                                })),
                         )
                         .child(
-                            menu_row("reload-file", "refresh", "从磁盘重新载入…", "", p)
+                            UiMenuRow::new("reload-file", "从磁盘重新载入…", p)
+                                .icon("refresh")
                                 .disabled(tab.path.is_none() || tab.saving)
+                                .highlighted(highlighted == Some(2))
+                                .on_hover(hover_sync(2))
                                 .on_click(
                                     cx.listener(move |s, _, w, c| s.request_reload(id, w, c)),
                                 ),
                         )
+                        .separator(p)
                         .child(
-                            menu_row("context-close", "close", "关闭此文档", "", p).on_click(
-                                cx.listener(move |s, _, w, c| s.request_close(index, w, c)),
-                            ),
+                            UiMenuRow::new("context-close", "关闭此文档", p)
+                                .icon("close")
+                                .shortcut(platform::shortcut("W"))
+                                .danger(true)
+                                .highlighted(highlighted == Some(3))
+                                .on_hover(hover_sync(3))
+                                .on_click(
+                                    cx.listener(move |s, _, w, c| s.request_close(index, w, c)),
+                                ),
                         );
                 }
+                menu.into_any_element()
             }
-            Panel::Reload { tab, revision } => {
-                content = content
-                    .child("当前修改会替换为磁盘上的内容。重新载入后仍可撤销，恢复修改。")
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap(px(8.))
-                            .child(
-                                Button::new("cancel-reload")
-                                    .h(px(36.))
-                                    .label("继续编辑")
-                                    .on_click(cx.listener(|s, _, w, c| s.dismiss(w, c))),
-                            )
-                            .child(
-                                Button::new("confirm-reload")
-                                    .primary()
-                                    .h(px(36.))
-                                    .label("重新载入")
-                                    .on_click(cx.listener(move |s, _, w, c| {
-                                        s.reload_document(tab, revision, w, c)
-                                    })),
-                            ),
-                    );
-            }
-            Panel::Format => {
-                for (index, b) in writer::BLOCKS.iter().enumerate() {
-                    content = content.child(
-                        menu_row(("format", index), b.icon, b.title, b.hint, p).on_click(
-                            cx.listener(move |s, _, w, c| {
-                                s.panel = None;
-                                s.writer().update(c, |writer, c| writer.block(index, w, c));
-                                c.notify();
-                            }),
-                        ),
-                    );
-                }
-                if self.writer().read(cx).table_context() {
-                    content = content.child(separator(p));
-                    for (op, b) in writer::TABLE_OPS.iter().enumerate() {
-                        content = content.child(
-                            menu_row(("format-table", op), b.0, b.1, "", p).on_click(cx.listener(
-                                move |s, _, w, c| {
-                                    s.panel = None;
-                                    s.writer().update(c, |writer, c| {
-                                        writer.block(writer::BLOCKS.len() + op, w, c)
-                                    });
-                                    c.notify();
-                                },
-                            )),
-                        );
-                    }
-                }
-            }
-            Panel::Close { index, window: all } => {
-                content = content
-                    .child(div().text_size(px(14.)).child(format!(
-                        "“{}”有尚未保存的修改。关闭后，这些修改将丢失。",
-                        self.tabs.get(index).map_or("文档", |t| t.name.as_str())
-                    )))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .pt(px(8.))
-                            .child(
-                                Button::new("discard")
-                                    .ghost()
-                                    .h(px(36.))
-                                    .label("不保存")
-                                    .on_click(cx.listener(move |s, _, w, c| {
-                                        s.discard_close(index, all, w, c)
-                                    })),
-                            )
-                            .child(div().flex_1())
-                            .child(
-                                Button::new("cancel-close")
-                                    .h(px(36.))
-                                    .label("继续编辑")
-                                    .on_click(cx.listener(|s, _, w, c| s.dismiss(w, c))),
-                            )
-                            .child(
-                                Button::new("save-close")
-                                    .primary()
-                                    .h(px(36.))
-                                    .label("保存")
-                                    .on_click(cx.listener(move |s, _, w, c| {
-                                        s.save(false, Some((index, all)), w, c)
-                                    })),
-                            ),
-                    );
-            }
-            Panel::Error(message) => {
-                content = content
-                    .child(div().text_size(px(14.)).child(message))
-                    .when(
-                        self.session_error.is_some() && self.journal.is_some(),
-                        |d| {
-                            d.child(
-                                Button::new("retry-backup")
-                                    .h(px(36.))
-                                    .label("重试草稿备份")
-                                    .on_click(cx.listener(|s, _, w, c| s.retry_checkpoint(w, c))),
-                            )
-                        },
-                    )
-                    .child(
-                        Button::new("error-return")
-                            .primary()
-                            .h(px(36.))
-                            .label("返回编辑")
-                            .on_click(cx.listener(|s, _, w, c| s.dismiss(w, c))),
-                    );
-            }
-            Panel::Exit => {
-                content = content.child(div().text_size(px(14.)).child(if self.ephemeral {
-                    "预览中的示例仅保存在内存。关闭后将丢弃本次修改。"
-                } else {
-                    "保留草稿会保存本次写作进度，下次打开时恢复；不会改动原始 Markdown 文件。"
-                }));
-                content = content.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .mt(px(16.))
-                        .child(
-                            Button::new("discard-exit")
-                                .ghost()
-                                .label("不保留")
-                                .h(px(36.))
-                                .on_click(cx.listener(|s, _, w, c| s.discard_and_quit(w, c))),
-                        )
-                        .child(div().flex_1())
-                        .child(
-                            Button::new("cancel-exit")
-                                .ghost()
-                                .label("取消")
-                                .h(px(36.))
-                                .on_click(cx.listener(|s, _, w, c| s.dismiss(w, c))),
-                        )
-                        .when(!self.ephemeral, |d| {
-                            d.child(
-                                Button::new("save-exit")
-                                    .ghost()
-                                    .label("保存全部")
-                                    .h(px(36.))
-                                    .on_click(cx.listener(|s, _, w, c| s.save_next_and_quit(w, c))),
-                            )
-                        })
-                        .when(!self.ephemeral, |d| {
-                            d.child(
-                                Button::new("keep-exit")
-                                    .primary()
-                                    .label("保留草稿")
-                                    .h(px(36.))
-                                    .on_click(cx.listener(|s, _, w, c| s.keep_and_quit(w, c))),
-                            )
-                        }),
-                );
-            }
+
             Panel::Recent => {
-                content = content.child(
-                    UiTextField::new("recent-filter-field", &self.recent_filter, p)
-                        .icon("search")
-                        .height(32.)
-                        .clearable()
-                        .recessed()
-                        .aria_label("搜索最近文档"),
-                );
+                let width = 400.0;
+                let anchor = point(viewport.width - px(width + 16.), px(48.));
                 let query = self.recent_filter.read(cx).value().to_lowercase();
                 let mut count = 0;
                 let mut rows = div()
@@ -784,17 +908,21 @@ impl Workbench {
                             .flex()
                             .flex_shrink_0()
                             .items_center()
+                            .gap(px(2.))
                             .child(
-                                menu_row(
+                                UiMenuRow::new(
                                     ("recent", index),
-                                    "file",
-                                    &path.file_name().unwrap_or_default().to_string_lossy(),
-                                    "",
+                                    path.file_name()
+                                        .unwrap_or_default()
+                                        .to_string_lossy()
+                                        .into_owned(),
                                     p,
                                 )
-                                .flex_1()
-                                .min_w_0()
+                                .icon("file")
+                                .flex_fill()
+                                .highlighted(highlighted == Some(index))
                                 .tooltip(crate::storage::display_path(&path))
+                                .on_hover(hover_sync(index))
                                 .on_click(cx.listener(
                                     move |s, _, w, c| {
                                         s.panel = None;
@@ -821,6 +949,7 @@ impl Workbench {
                         div()
                             .py(px(24.))
                             .px(px(10.))
+                            .text_size(px(12.5))
                             .text_color(rgb(p.muted))
                             .child("打开过的文档会出现在这里"),
                     );
@@ -829,12 +958,39 @@ impl Workbench {
                         div()
                             .py(px(24.))
                             .px(px(10.))
+                            .text_size(px(12.5))
                             .text_color(rgb(p.muted))
                             .child("没有匹配的最近文档"),
                     );
                 }
-                content = content.child(rows).child(separator(p)).child(
-                    menu_row("clear-recent", "recovery", "清除记录", "", p)
+
+                UiMenu::new(
+                    "最近打开",
+                    p,
+                    anchor,
+                    width,
+                    self.panel_focus.clone(),
+                    progress,
+                    interactive,
+                    make_dismiss(),
+                )
+                .on_key_down(make_menu_keys(false))
+                .child(
+                    div().px(px(2.)).pb(px(4.)).child(
+                        UiTextField::new("recent-filter-field", &self.recent_filter, p)
+                            .icon("search")
+                            .height(32.)
+                            .clearable()
+                            .recessed()
+                            .aria_label("搜索最近文档"),
+                    ),
+                )
+                .child(rows)
+                .separator(p)
+                .child(
+                    UiMenuRow::new("clear-recent", "清除记录", p)
+                        .icon("recovery")
+                        .danger(!self.recent.is_empty())
                         .disabled(self.recent.is_empty())
                         .on_click(cx.listener(|s, _, _, c| {
                             s.recent.clear();
@@ -844,112 +1000,206 @@ impl Workbench {
                             }
                             c.notify();
                         })),
-                );
+                )
+                .into_any_element()
             }
-            Panel::Link { existing, .. } => {
-                content = content
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(p.muted))
-                            .child("显示文字"),
-                    )
-                    .child(
-                        InputGroup::new("link-label-field")
-                            .h(px(36.))
-                            .invalid(self.entry_error.is_some() && self.entry_label_invalid)
-                            .input(Input::new(&self.entry_label).aria_label("显示文字")),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(p.muted))
-                            .child("链接地址"),
-                    )
-                    .child(
-                        InputGroup::new("link-address-field")
-                            .h(px(36.))
-                            .invalid(self.entry_error.is_some() && !self.entry_label_invalid)
-                            .input(Input::new(&self.entry_value).aria_label("链接地址")),
-                    )
-                    .when_some(self.entry_error.clone(), |d, error| {
-                        d.child(
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(rgb(p.accent))
-                                .child(error),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(8.))
-                            .when(existing, |d| {
-                                d.child(
-                                    UiButton::new("remove-link", "移除链接", p)
-                                        .tone(ButtonTone::Danger)
-                                        .scale(ButtonScale::Lg)
-                                        .on_click(
-                                            cx.listener(|s, _, w, c| s.apply_entry(true, w, c)),
-                                        ),
-                                )
-                            })
-                            .child(div().flex_1())
-                            .child(
-                                UiButton::new("cancel-entry", "取消", p)
-                                    .tone(ButtonTone::Secondary)
-                                    .scale(ButtonScale::Lg)
-                                    .on_click(cx.listener(|s, _, w, c| s.dismiss(w, c))),
-                            )
-                            .child(
-                                UiButton::new("apply-entry", "应用", p)
-                                    .tone(ButtonTone::Primary)
-                                    .scale(ButtonScale::Lg)
-                                    .on_click(cx.listener(|s, _, w, c| s.apply_entry(false, w, c))),
-                            ),
-                    );
+
+            Panel::ContextMenu => {
+                let readonly = self.writer().read(cx).read_only;
+                UiMenu::new(
+                    "编辑操作",
+                    p,
+                    self.panel_anchor,
+                    224.0,
+                    self.panel_focus.clone(),
+                    progress,
+                    interactive,
+                    make_dismiss(),
+                )
+                .headerless()
+                .compact()
+                .on_key_down(make_menu_keys(true))
+                .child(
+                    UiMenuRow::new("ctx-bold", "加粗", p)
+                        .compact()
+                        .icon("bold")
+                        .shortcut(platform::shortcut("B"))
+                        .disabled(readonly)
+                        .highlighted(highlighted == Some(0))
+                        .on_hover(hover_sync(0))
+                        .on_click(cx.listener(|s, _, w, c| {
+                            s.panel = None;
+                            s.writer().update(c, |writer, c| writer.format("**", w, c));
+                            c.notify();
+                        })),
+                )
+                .child(
+                    UiMenuRow::new("ctx-italic", "斜体", p)
+                        .compact()
+                        .icon("italic")
+                        .shortcut(platform::shortcut("I"))
+                        .disabled(readonly)
+                        .highlighted(highlighted == Some(1))
+                        .on_hover(hover_sync(1))
+                        .on_click(cx.listener(|s, _, w, c| {
+                            s.panel = None;
+                            s.writer().update(c, |writer, c| writer.format("*", w, c));
+                            c.notify();
+                        })),
+                )
+                .child(
+                    UiMenuRow::new("ctx-code", "行内代码", p)
+                        .compact()
+                        .icon("code")
+                        .shortcut(platform::shortcut("E"))
+                        .disabled(readonly)
+                        .highlighted(highlighted == Some(2))
+                        .on_hover(hover_sync(2))
+                        .on_click(cx.listener(|s, _, w, c| {
+                            s.panel = None;
+                            s.writer().update(c, |writer, c| writer.format("`", w, c));
+                            c.notify();
+                        })),
+                )
+                .child(
+                    UiMenuRow::new("ctx-link", "编辑链接…", p)
+                        .compact()
+                        .icon("link")
+                        .shortcut(platform::shortcut("K"))
+                        .disabled(readonly)
+                        .highlighted(highlighted == Some(3))
+                        .on_hover(hover_sync(3))
+                        .on_click(cx.listener(|s, _, w, c| s.open_link(w, c))),
+                )
+                .separator(p)
+                .child(
+                    UiMenuRow::new("ctx-table", "插入表格", p)
+                        .compact()
+                        .icon("table")
+                        .disabled(readonly)
+                        .highlighted(highlighted == Some(4))
+                        .on_hover(hover_sync(4))
+                        .on_click(cx.listener(|s, _, w, c| {
+                            s.panel = None;
+                            s.writer().update(c, |writer, c| writer.block(10, w, c));
+                            c.notify();
+                        })),
+                )
+                .child(
+                    UiMenuRow::new("ctx-codeblock", "插入代码块", p)
+                        .compact()
+                        .icon("code")
+                        .disabled(readonly)
+                        .highlighted(highlighted == Some(5))
+                        .on_hover(hover_sync(5))
+                        .on_click(cx.listener(|s, _, w, c| {
+                            s.panel = None;
+                            s.writer().update(c, |writer, c| writer.block(7, w, c));
+                            c.notify();
+                        })),
+                )
+                .child(
+                    UiMenuRow::new("ctx-divider", "插入分割线", p)
+                        .compact()
+                        .icon("divider")
+                        .shortcut("---")
+                        .disabled(readonly)
+                        .highlighted(highlighted == Some(6))
+                        .on_hover(hover_sync(6))
+                        .on_click(cx.listener(|s, _, w, c| {
+                            s.panel = None;
+                            s.writer().update(c, |writer, c| writer.block(9, w, c));
+                            c.notify();
+                        })),
+                )
+                .separator(p)
+                .child(
+                    UiMenuRow::new("ctx-focus", "段落聚焦模式", p)
+                        .compact()
+                        .icon("focus")
+                        .shortcut("F8")
+                        .checked(self.paragraph_focus)
+                        .highlighted(highlighted == Some(7))
+                        .on_hover(hover_sync(7))
+                        .on_click(cx.listener(|s, _, w, c| {
+                            s.toggle_paragraph_focus(c);
+                            s.dismiss(w, c);
+                        })),
+                )
+                .child(
+                    UiMenuRow::new("ctx-typewriter", "打字机模式", p)
+                        .compact()
+                        .icon("edit")
+                        .shortcut("F9")
+                        .checked(self.typewriter)
+                        .highlighted(highlighted == Some(8))
+                        .on_hover(hover_sync(8))
+                        .on_click(cx.listener(|s, _, w, c| {
+                            s.toggle_typewriter(w, c);
+                            s.dismiss(w, c);
+                        })),
+                )
+                .child(
+                    UiMenuRow::new("ctx-export", "导出主题化 HTML…", p)
+                        .compact()
+                        .icon("read")
+                        .highlighted(highlighted == Some(9))
+                        .on_hover(hover_sync(9))
+                        .on_click(cx.listener(|s, _, w, c| s.export_html(w, c))),
+                )
+                .into_any_element()
             }
+
+            // ── Modal dialogs (UiDialog + UiButton + UiTextField + UiKbd) ────
             Panel::CommandPalette => {
                 let items = self.command_items(cx);
-                content = content
-                    .child(
-                        UiTextField::new("command-query-field", &self.command_query, p)
-                            .icon("search")
-                            .height(34.)
-                            .clearable()
-                            .recessed()
-                            .aria_label("搜索命令、文档、大纲或主题"),
-                    )
-                    .child({
-                        let mut list = div()
-                            .id("command-list")
-                            .max_h(px(340.))
-                            .overflow_y_scroll()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.));
-                        if items.is_empty() {
-                            list = list.child(
-                                div()
-                                    .py(px(28.))
-                                    .text_center()
-                                    .text_size(px(13.))
-                                    .text_color(rgb(p.muted))
-                                    .child("没有匹配的命令、文档或大纲"),
-                            );
-                        }
-                        for (idx, item) in items.into_iter().take(40).enumerate() {
-                            let action = item.action.clone();
-                            let highlighted = idx == 0;
-                            list = list.child(
+                let active_idx = highlighted.unwrap_or(0).min(items.len().saturating_sub(1));
+                let mut list = div()
+                    .id("command-list")
+                    .max_h(px(340.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.command_scroll)
+                    .pr(px(4.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.));
+                if items.is_empty() {
+                    list = list.child(
+                        div()
+                            .py(px(28.))
+                            .text_center()
+                            .text_size(px(13.))
+                            .text_color(rgb(p.muted))
+                            .child("没有匹配的命令、文档或大纲"),
+                    );
+                }
+                for (idx, item) in items.into_iter().take(40).enumerate() {
+                    let action = item.action.clone();
+                    let is_hl = idx == active_idx;
+                    let hover_cb = hover_sync(idx);
+                    list = list.child(
+                        div()
+                            .id(("cmd-wrap", idx))
+                            .w_full()
+                            .on_hover(move |h, w, c| hover_cb(h, w, c))
+                            .child(
                                 Button::new(("cmd-item", idx))
-                                    .ghost()
                                     .h(px(38.))
                                     .w_full()
                                     .px(px(10.))
-                                    .rounded(px(8.))
+                                    .rounded(px(7.5))
                                     .justify_start()
-                                    .when(highlighted, |b| b.bg(rgb(p.hover)))
+                                    .custom(
+                                        ButtonCustomVariant::new(cx)
+                                            .color(if is_hl {
+                                                rgb(p.hover).into()
+                                            } else {
+                                                transparent_black()
+                                            })
+                                            .foreground(rgb(p.ink).into())
+                                            .hover(rgb(p.hover).into())
+                                            .active(rgb(p.pressed).into()),
+                                    )
                                     .accessibility_label(item.title.clone())
                                     .child(
                                         div()
@@ -962,18 +1212,18 @@ impl Workbench {
                                                 div()
                                                     .size(px(16.))
                                                     .flex_shrink_0()
-                                                    .text_color(rgb(if highlighted {
+                                                    .text_color(rgb(if is_hl {
                                                         p.accent
                                                     } else {
                                                         p.muted
                                                     }))
-                                                    .child(icon(item.icon).with_size(px(16.))),
+                                                    .child(icon(item.icon).with_size(px(15.5))),
                                             )
                                             .child(
                                                 div()
                                                     .px(px(6.))
-                                                    .py(px(1.))
-                                                    .rounded(px(4.))
+                                                    .py(px(1.5))
+                                                    .rounded(px(4.5))
                                                     .bg(rgb(p.rail))
                                                     .text_size(px(10.5))
                                                     .text_color(rgb(p.muted))
@@ -986,257 +1236,393 @@ impl Workbench {
                                                     .min_w_0()
                                                     .text_ellipsis()
                                                     .text_size(px(13.))
+                                                    .font_weight(FontWeight::NORMAL)
                                                     .child(item.title),
                                             )
                                             .when(!item.hint.is_empty(), |d| {
-                                                d.child(
-                                                    div()
-                                                        .text_size(px(11.))
-                                                        .text_color(rgb(p.muted))
-                                                        .child(item.hint),
-                                                )
+                                                if item.is_shortcut {
+                                                    d.child(UiKbd::new(item.hint, p).active(is_hl))
+                                                } else {
+                                                    d.child(
+                                                        div()
+                                                            .flex_shrink_0()
+                                                            .text_size(px(11.))
+                                                            .text_color(rgb(p.muted))
+                                                            .child(item.hint),
+                                                    )
+                                                }
                                             }),
                                     )
                                     .on_click(cx.listener(move |s, _, w, c| {
                                         s.run_command(action.clone(), w, c)
                                     })),
-                            );
-                        }
-                        list
-                    });
-            }
-            Panel::ContextMenu => {
-                let readonly = self.writer().read(cx).read_only;
-                content = content
-                    .child(
-                        ctx_menu_row("ctx-bold", "bold", "加粗", platform::shortcut("B"), p)
-                            .disabled(readonly)
-                            .on_click(cx.listener(|s, _, w, c| {
-                                s.panel = None;
-                                s.writer().update(c, |writer, c| writer.format("**", w, c));
-                                c.notify();
-                            })),
-                    )
-                    .child(
-                        ctx_menu_row("ctx-italic", "italic", "斜体", platform::shortcut("I"), p)
-                            .disabled(readonly)
-                            .on_click(cx.listener(|s, _, w, c| {
-                                s.panel = None;
-                                s.writer().update(c, |writer, c| writer.format("*", w, c));
-                                c.notify();
-                            })),
-                    )
-                    .child(
-                        ctx_menu_row("ctx-code", "code", "行内代码", platform::shortcut("E"), p)
-                            .disabled(readonly)
-                            .on_click(cx.listener(|s, _, w, c| {
-                                s.panel = None;
-                                s.writer().update(c, |writer, c| writer.format("`", w, c));
-                                c.notify();
-                            })),
-                    )
-                    .child(
-                        ctx_menu_row("ctx-link", "link", "编辑链接…", platform::shortcut("K"), p)
-                            .disabled(readonly)
-                            .on_click(cx.listener(|s, _, w, c| s.open_link(w, c))),
-                    )
-                    .child(separator(p))
-                    .child(
-                        ctx_menu_row("ctx-table", "table", "插入表格", "", p)
-                            .disabled(readonly)
-                            .on_click(cx.listener(|s, _, w, c| {
-                                s.panel = None;
-                                s.writer().update(c, |writer, c| writer.block(10, w, c));
-                                c.notify();
-                            })),
-                    )
-                    .child(
-                        ctx_menu_row("ctx-codeblock", "code", "插入代码块", "", p)
-                            .disabled(readonly)
-                            .on_click(cx.listener(|s, _, w, c| {
-                                s.panel = None;
-                                s.writer().update(c, |writer, c| writer.block(7, w, c));
-                                c.notify();
-                            })),
-                    )
-                    .child(
-                        ctx_menu_row("ctx-divider", "divider", "插入分割线", "---", p)
-                            .disabled(readonly)
-                            .on_click(cx.listener(|s, _, w, c| {
-                                s.panel = None;
-                                s.writer().update(c, |writer, c| writer.block(9, w, c));
-                                c.notify();
-                            })),
-                    )
-                    .child(separator(p))
-                    .child(
-                        ctx_menu_row(
-                            "ctx-focus",
-                            if self.paragraph_focus {
-                                "check"
-                            } else {
-                                "focus"
-                            },
-                            "段落聚焦模式",
-                            "F8",
-                            p,
-                        )
-                        .on_click(cx.listener(|s, _, w, c| {
-                            s.toggle_paragraph_focus(c);
-                            s.dismiss(w, c);
-                        })),
-                    )
-                    .child(
-                        ctx_menu_row(
-                            "ctx-typewriter",
-                            if self.typewriter { "check" } else { "edit" },
-                            "打字机模式",
-                            "F9",
-                            p,
-                        )
-                        .on_click(cx.listener(|s, _, w, c| {
-                            s.toggle_typewriter(w, c);
-                            s.dismiss(w, c);
-                        })),
-                    )
-                    .child(
-                        ctx_menu_row("ctx-export", "read", "导出主题化 HTML…", "", p)
-                            .on_click(cx.listener(|s, _, w, c| s.export_html(w, c))),
-                    );
-            }
-            Panel::NewFile => {
-                content = content
-                    .child(div().text_size(px(12.5)).text_color(rgb(p.muted)).child(
-                        "将在当前打开的工作文件夹中创建新的 Markdown 文件（自动补全 .md 后缀）。",
-                    ))
-                    .child(
-                        InputGroup::new("new-file-field")
-                            .h(px(36.))
-                            .invalid(self.entry_error.is_some())
-                            .input(Input::new(&self.new_file_name).aria_label("新笔记文件名")),
-                    )
-                    .when_some(self.entry_error.clone(), |d, error| {
-                        d.child(
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(rgb(p.accent))
-                                .child(error),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap(px(8.))
-                            .child(
-                                UiButton::new("cancel-new-file", "取消", p)
-                                    .tone(ButtonTone::Secondary)
-                                    .scale(ButtonScale::Lg)
-                                    .on_click(cx.listener(|s, _, w, c| s.dismiss(w, c))),
-                            )
-                            .child(
-                                UiButton::new("confirm-new-file", "创建", p)
-                                    .tone(ButtonTone::Primary)
-                                    .scale(ButtonScale::Lg)
-                                    .on_click(cx.listener(|s, _, w, c| s.create_folder_file(w, c))),
                             ),
                     );
+                }
+
+                let list_wrap = div()
+                    .relative()
+                    .w_full()
+                    .child(list)
+                    .vertical_scrollbar(&self.command_scroll);
+
+                UiDialog::new(
+                    "命令面板",
+                    p,
+                    self.panel_focus.clone(),
+                    progress,
+                    interactive,
+                    make_dismiss(),
+                )
+                .width(540.0)
+                .dismiss_on_backdrop(true)
+                .compact_body()
+                .on_key_down(make_menu_keys(false))
+                .body_child(
+                    UiTextField::new("command-query-field", &self.command_query, p)
+                        .icon("search")
+                        .height(34.)
+                        .clearable()
+                        .recessed()
+                        .aria_label("搜索命令、文档、大纲或主题"),
+                )
+                .body_child(list_wrap)
+                .footer_left(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(px(11.5))
+                        .text_color(rgb(p.muted))
+                        .child(UiKbd::new("↑↓", p).compact())
+                        .child("选择")
+                        .child(UiKbd::new("↵", p).compact())
+                        .child("执行"),
+                )
+                .into_any_element()
             }
-            Panel::Code { .. } => {
-                content = content
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .text_color(rgb(p.muted))
-                            .child("例如 rust、python 或 javascript；留空表示纯文本。"),
+
+            Panel::Reload { tab, revision } => UiDialog::new(
+                "重新载入文件",
+                p,
+                self.panel_focus.clone(),
+                progress,
+                interactive,
+                make_dismiss(),
+            )
+            .tone(DialogTone::Warning)
+            .width(440.0)
+            .body_child(
+                div()
+                    .text_size(px(13.5))
+                    .line_height(px(21.))
+                    .text_color(rgb(p.ink))
+                    .child("当前修改会替换为磁盘上的内容。重新载入后仍可撤销，恢复修改。"),
+            )
+            .footer_right(
+                UiButton::new("cancel-reload", "继续编辑", p)
+                    .tone(ButtonTone::Secondary)
+                    .scale(ButtonScale::Lg)
+                    .on_click(cx.listener(|s, _, w, c| s.dismiss(w, c))),
+            )
+            .footer_right(
+                UiButton::new("confirm-reload", "重新载入", p)
+                    .tone(ButtonTone::Primary)
+                    .scale(ButtonScale::Lg)
+                    .on_click(
+                        cx.listener(move |s, _, w, c| s.reload_document(tab, revision, w, c)),
+                    ),
+            )
+            .into_any_element(),
+
+            Panel::Close { index, window: all } => UiDialog::new(
+                "保留这次修改？",
+                p,
+                self.panel_focus.clone(),
+                progress,
+                interactive,
+                make_dismiss(),
+            )
+            .tone(DialogTone::Warning)
+            .width(452.0)
+            .body_child(
+                div()
+                    .text_size(px(13.5))
+                    .line_height(px(21.))
+                    .text_color(rgb(p.ink))
+                    .child(format!(
+                        "“{}”有尚未保存的修改。关闭后，这些修改将丢失。",
+                        self.tabs.get(index).map_or("文档", |t| t.name.as_str())
+                    )),
+            )
+            .footer_left(
+                UiButton::new("discard", "不保存", p)
+                    .tone(ButtonTone::Danger)
+                    .scale(ButtonScale::Lg)
+                    .on_click(cx.listener(move |s, _, w, c| s.discard_close(index, all, w, c))),
+            )
+            .footer_right(
+                UiButton::new("cancel-close", "继续编辑", p)
+                    .tone(ButtonTone::Secondary)
+                    .scale(ButtonScale::Lg)
+                    .on_click(cx.listener(|s, _, w, c| s.dismiss(w, c))),
+            )
+            .footer_right(
+                UiButton::new("save-close", "保存", p)
+                    .tone(ButtonTone::Primary)
+                    .scale(ButtonScale::Lg)
+                    .on_click(
+                        cx.listener(move |s, _, w, c| s.save(false, Some((index, all)), w, c)),
+                    ),
+            )
+            .into_any_element(),
+
+            Panel::Error(message) => {
+                let can_retry = self.session_error.is_some() && self.journal.is_some();
+                UiDialog::new(
+                    "操作未完成",
+                    p,
+                    self.panel_focus.clone(),
+                    progress,
+                    interactive,
+                    make_dismiss(),
+                )
+                .tone(DialogTone::Danger)
+                .width(452.0)
+                .body_child(
+                    div()
+                        .text_size(px(13.5))
+                        .line_height(px(21.))
+                        .text_color(rgb(p.ink))
+                        .child(message),
+                )
+                .footer_when(can_retry, |d| {
+                    d.footer_left(
+                        UiButton::new("retry-backup", "重试草稿备份", p)
+                            .tone(ButtonTone::Secondary)
+                            .scale(ButtonScale::Lg)
+                            .on_click(cx.listener(|s, _, w, c| s.retry_checkpoint(w, c))),
                     )
-                    .child(
-                        InputGroup::new("code-language-field")
-                            .h(px(36.))
-                            .invalid(self.entry_error.is_some())
-                            .input(Input::new(&self.entry_value).aria_label("代码语言")),
-                    )
-                    .when_some(self.entry_error.clone(), |d, error| {
-                        d.child(
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(rgb(p.accent))
-                                .child(error),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap(px(8.))
-                            .child(
-                                UiButton::new("cancel-entry", "取消", p)
-                                    .tone(ButtonTone::Secondary)
-                                    .scale(ButtonScale::Lg)
-                                    .on_click(cx.listener(|s, _, w, c| s.dismiss(w, c))),
-                            )
-                            .child(
-                                UiButton::new("apply-entry", "应用", p)
-                                    .tone(ButtonTone::Primary)
-                                    .scale(ButtonScale::Lg)
-                                    .on_click(cx.listener(|s, _, w, c| s.apply_entry(false, w, c))),
-                            ),
-                    );
-            }
-        }
-        let overlay = div()
-            .id("modal")
-            .role(if utility { Role::Menu } else { Role::Dialog })
-            .aria_label(title)
-            .track_focus(&self.panel_focus)
-            .when(interactive, |d| {
-                d.occlude().on_scroll(|_, _, c| c.stop_propagation())
-            })
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .when(!utility, |d| {
-                d.bg(Hsla {
-                    a: 0.16 * progress,
-                    ..black()
                 })
-            })
-            .when(interactive, |d| {
-                d.on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |s, _, w, c| {
-                        c.stop_propagation();
-                        if utility {
-                            s.dismiss(w, c);
-                        }
+                .footer_right(
+                    UiButton::new("error-return", "返回编辑", p)
+                        .tone(ButtonTone::Primary)
+                        .scale(ButtonScale::Lg)
+                        .on_click(cx.listener(|s, _, w, c| s.dismiss(w, c))),
+                )
+                .into_any_element()
+            }
+
+            Panel::Exit => UiDialog::new(
+                "退出前，保留未完成的文字",
+                p,
+                self.panel_focus.clone(),
+                progress,
+                interactive,
+                make_dismiss(),
+            )
+            .tone(DialogTone::Warning)
+            .width(488.0)
+            .body_child(
+                div()
+                    .text_size(px(13.5))
+                    .line_height(px(21.))
+                    .text_color(rgb(p.ink))
+                    .child(if self.ephemeral {
+                        "预览中的示例仅保存在内存。关闭后将丢弃本次修改。"
+                    } else {
+                        "保留草稿会保存本次写作进度，下次打开时恢复；不会改动原始 Markdown 文件。"
                     }),
+            )
+            .footer_left(
+                UiButton::new("discard-exit", "不保留", p)
+                    .tone(ButtonTone::Danger)
+                    .scale(ButtonScale::Lg)
+                    .on_click(cx.listener(|s, _, w, c| s.discard_and_quit(w, c))),
+            )
+            .footer_right(
+                UiButton::new("cancel-exit", "取消", p)
+                    .tone(ButtonTone::Ghost)
+                    .scale(ButtonScale::Lg)
+                    .on_click(cx.listener(|s, _, w, c| s.dismiss(w, c))),
+            )
+            .footer_when(!self.ephemeral, |d| {
+                d.footer_right(
+                    UiButton::new("save-exit", "保存全部", p)
+                        .tone(ButtonTone::Secondary)
+                        .scale(ButtonScale::Lg)
+                        .on_click(cx.listener(|s, _, w, c| s.save_next_and_quit(w, c))),
+                )
+                .footer_right(
+                    UiButton::new("keep-exit", "保留草稿", p)
+                        .tone(ButtonTone::Primary)
+                        .scale(ButtonScale::Lg)
+                        .on_click(cx.listener(|s, _, w, c| s.keep_and_quit(w, c))),
                 )
             })
-            .child(
-                content
-                    .when(!interactive, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .occlude()
-                                .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation()),
-                        )
-                    })
-                    .when(utility, |d| {
-                        d.absolute().left(anchor.x).top(
-                            anchor.y + px((1. - progress) * if interactive { -4. } else { -2. }),
-                        )
-                    }),
-            );
-        if interactive {
-            overlay
-                .focus_trap("workbench-dialog", &self.panel_focus)
-                .into_any_element()
-        } else {
-            overlay.into_any_element()
+            .into_any_element(),
+
+            Panel::Link { existing, .. } => UiDialog::new(
+                "编辑链接",
+                p,
+                self.panel_focus.clone(),
+                progress,
+                interactive,
+                make_dismiss(),
+            )
+            .width(440.0)
+            .body_child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(p.muted))
+                            .child("显示文字"),
+                    )
+                    .child(
+                        UiTextField::new("link-label-field", &self.entry_label, p)
+                            .height(34.)
+                            .clearable()
+                            .recessed()
+                            .invalid(self.entry_error.is_some() && self.entry_label_invalid)
+                            .aria_label("显示文字"),
+                    ),
+            )
+            .body_child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(p.muted))
+                            .child("链接地址"),
+                    )
+                    .child(
+                        UiTextField::new("link-address-field", &self.entry_value, p)
+                            .icon("link")
+                            .height(34.)
+                            .clearable()
+                            .recessed()
+                            .invalid(self.entry_error.is_some() && !self.entry_label_invalid)
+                            .aria_label("链接地址"),
+                    ),
+            )
+            .body_when_some(self.entry_error.clone(), |d, error| {
+                d.body_child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(rgb(p.danger()))
+                        .child(error),
+                )
+            })
+            .footer_when(existing, |d| {
+                d.footer_left(
+                    UiButton::new("remove-link", "移除链接", p)
+                        .tone(ButtonTone::Danger)
+                        .scale(ButtonScale::Lg)
+                        .on_click(cx.listener(|s, _, w, c| s.apply_entry(true, w, c))),
+                )
+            })
+            .footer_right(
+                UiButton::new("cancel-entry", "取消", p)
+                    .tone(ButtonTone::Secondary)
+                    .scale(ButtonScale::Lg)
+                    .on_click(cx.listener(|s, _, w, c| s.dismiss(w, c))),
+            )
+            .footer_right(
+                UiButton::new("apply-entry", "应用", p)
+                    .tone(ButtonTone::Primary)
+                    .scale(ButtonScale::Lg)
+                    .on_click(cx.listener(|s, _, w, c| s.apply_entry(false, w, c))),
+            )
+            .into_any_element(),
+
+            Panel::NewFile => UiDialog::new(
+                "新建 Markdown 笔记",
+                p,
+                self.panel_focus.clone(),
+                progress,
+                interactive,
+                make_dismiss(),
+            )
+            .subtitle("将在当前打开的工作文件夹中创建新的 Markdown 文件（自动补全 .md 后缀）")
+            .width(440.0)
+            .body_child(
+                UiTextField::new("new-file-field", &self.new_file_name, p)
+                    .icon("file")
+                    .height(34.)
+                    .clearable()
+                    .recessed()
+                    .invalid(self.entry_error.is_some())
+                    .aria_label("新笔记文件名"),
+            )
+            .body_when_some(self.entry_error.clone(), |d, error| {
+                d.body_child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(rgb(p.danger()))
+                        .child(error),
+                )
+            })
+            .footer_right(
+                UiButton::new("cancel-new-file", "取消", p)
+                    .tone(ButtonTone::Secondary)
+                    .scale(ButtonScale::Lg)
+                    .on_click(cx.listener(|s, _, w, c| s.dismiss(w, c))),
+            )
+            .footer_right(
+                UiButton::new("confirm-new-file", "创建", p)
+                    .tone(ButtonTone::Primary)
+                    .scale(ButtonScale::Lg)
+                    .on_click(cx.listener(|s, _, w, c| s.create_folder_file(w, c))),
+            )
+            .into_any_element(),
+
+            Panel::Code { .. } => UiDialog::new(
+                "代码语言",
+                p,
+                self.panel_focus.clone(),
+                progress,
+                interactive,
+                make_dismiss(),
+            )
+            .subtitle("例如 rust、python 或 javascript；留空表示纯文本")
+            .width(440.0)
+            .body_child(
+                UiTextField::new("code-language-field", &self.entry_value, p)
+                    .icon("code")
+                    .height(34.)
+                    .clearable()
+                    .recessed()
+                    .invalid(self.entry_error.is_some())
+                    .aria_label("代码语言"),
+            )
+            .body_when_some(self.entry_error.clone(), |d, error| {
+                d.body_child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(rgb(p.danger()))
+                        .child(error),
+                )
+            })
+            .footer_right(
+                UiButton::new("cancel-entry", "取消", p)
+                    .tone(ButtonTone::Secondary)
+                    .scale(ButtonScale::Lg)
+                    .on_click(cx.listener(|s, _, w, c| s.dismiss(w, c))),
+            )
+            .footer_right(
+                UiButton::new("apply-entry", "应用", p)
+                    .tone(ButtonTone::Primary)
+                    .scale(ButtonScale::Lg)
+                    .on_click(cx.listener(|s, _, w, c| s.apply_entry(false, w, c))),
+            )
+            .into_any_element(),
         }
     }
 }

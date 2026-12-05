@@ -5,15 +5,15 @@ use super::theme::{
     resolve_prose_font, resolve_ui_font,
 };
 use super::ui::{
-    ButtonScale, ButtonTone, SelectEntry, UiButton, UiSegmented, UiSelectPopover, UiSelectTrigger,
-    UiStepper, UiSwitch,
+    ButtonScale, ButtonTone, SelectEntry, UiButton, UiKbd, UiSegmented, UiSelectPopover,
+    UiSelectTrigger, UiStepper, UiSwitch,
 };
 use super::views::button;
 use super::workbench::{FontPickerTarget, Workbench};
 use crate::preferences::{AppearanceMode, LineEndingPref, ProseFont, UiLanguage};
 use gpui_kit::{
     component::{
-        ActiveTheme, Sizable,
+        Sizable,
         button::{Button, ButtonCustomVariant, ButtonVariants},
         scroll::ScrollableElement,
     },
@@ -1168,19 +1168,7 @@ impl Workbench {
                             .items_center()
                             .justify_between()
                             .child(div().text_size(px(12.)).text_color(rgb(fp.ink)).child(name))
-                            .child(
-                                div()
-                                    .px(px(6.))
-                                    .py(px(2.))
-                                    .rounded(px(4.5))
-                                    .bg(rgb(fp.paper))
-                                    .border_1()
-                                    .border_color(rgb(fp.edge))
-                                    .font_family(cx.theme().mono_font_family.clone())
-                                    .text_size(px(10.5))
-                                    .text_color(rgb(fp.muted))
-                                    .child(key),
-                            ),
+                            .child(UiKbd::new(key, fp).keycap()),
                     );
                 }
 
@@ -1272,13 +1260,21 @@ impl Workbench {
                             ),
                     )
                     .child(
-                        button("close-panel", "close", "关闭设置 (Esc)", fp, cx)
-                            .compact()
-                            .quiet()
-                            .on_click(cx.listener(|s, _, w, c| {
-                                s.font_picker = None;
-                                s.dismiss(w, c);
-                            })),
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(UiKbd::new("Esc", fp).compact())
+                            .child(
+                                button("close-panel", "close", "关闭设置 (Esc)", fp, cx)
+                                    .compact()
+                                    .quiet()
+                                    .on_click(cx.listener(|s, _, w, c| {
+                                        s.font_picker = None;
+                                        s.dismiss(w, c);
+                                    })),
+                            ),
                     ),
             )
             .child(

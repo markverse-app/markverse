@@ -119,6 +119,8 @@ pub struct Workbench {
     pub(super) panel: Option<Panel>,
     pub(super) presented_panel: Option<Panel>,
     pub(super) panel_anchor: Point<Pixels>,
+    pub(super) panel_highlight: Option<usize>,
+    pub(super) command_scroll: ScrollHandle,
     pub(super) panel_focus: FocusHandle,
     pub(super) panel_focus_pending: bool,
     pub(super) root_focus: FocusHandle,
@@ -272,7 +274,16 @@ impl Workbench {
                 }
             }),
             cx.subscribe(&folder_filter, |_, _, _: &InputEvent, c| c.notify()),
-            cx.subscribe(&recent_filter, |_, _, _: &InputEvent, c| c.notify()),
+            cx.subscribe_in(&recent_filter, window, |s, _, event, w, c| match event {
+                InputEvent::Change => {
+                    s.panel_highlight = None;
+                    c.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    s.activate_panel_menu(w, c);
+                }
+                _ => {}
+            }),
             cx.subscribe_in(&font_search, window, |s, _, event, w, c| match event {
                 InputEvent::Change => {
                     s.font_picker_highlight = 0;
@@ -285,8 +296,12 @@ impl Workbench {
                 _ => {}
             }),
             cx.subscribe_in(&command_query, window, |s, _, event, w, c| match event {
-                InputEvent::Change => c.notify(),
-                InputEvent::PressEnter { .. } => s.run_first_command(w, c),
+                InputEvent::Change => {
+                    s.panel_highlight = Some(0);
+                    s.command_scroll.set_offset(point(px(0.), px(0.)));
+                    c.notify();
+                }
+                InputEvent::PressEnter { .. } => s.run_highlighted_command(w, c),
                 _ => {}
             }),
             cx.subscribe_in(&new_file_name, window, |s, _, event, w, c| {
@@ -349,6 +364,8 @@ impl Workbench {
             panel: None,
             presented_panel: None,
             panel_anchor: point(px(0.), px(56.)),
+            panel_highlight: None,
+            command_scroll: ScrollHandle::new(),
             hovered_tab: None,
             panel_focus: cx.focus_handle(),
             panel_focus_pending: false,
@@ -624,6 +641,7 @@ impl Workbench {
         self.writer()
             .update(c, |writer, c| writer.cancel_composition(w, c));
         self.panel = None;
+        self.panel_highlight = None;
         self.font_picker = None;
         self.search_open = false;
         self.matches.clear();
@@ -644,6 +662,7 @@ impl Workbench {
     pub(super) fn show_panel(&mut self, panel: Panel, w: &mut Window, c: &mut Context<Self>) {
         self.cancel_input(w, c);
         self.panel_anchor = w.mouse_position();
+        self.panel_highlight = None;
         self.panel = Some(panel);
         w.focus(&self.panel_focus, c);
         c.notify();
@@ -662,6 +681,7 @@ impl Workbench {
         self.exit_after_checkpoint = false;
         self.discard_on_exit = false;
         self.panel = None;
+        self.panel_highlight = None;
         self.font_picker = None;
         self.search_open = false;
         self.matches.clear();
@@ -1680,6 +1700,8 @@ impl Workbench {
         self.cancel_input(w, c);
         self.command_query
             .update(c, |input, c| input.set_value("", w, c));
+        self.panel_highlight = Some(0);
+        self.command_scroll.set_offset(point(px(0.), px(0.)));
         self.panel = Some(Panel::CommandPalette);
         w.focus(&self.command_query.focus_handle(c), c);
         c.notify();
@@ -1826,6 +1848,7 @@ impl Workbench {
                     "切换"
                 }
                 .into(),
+                is_shortcut: false,
                 action: CommandAction::ActivateTab(idx),
             });
         }
@@ -1847,6 +1870,7 @@ impl Workbench {
                         category: "大纲",
                         title: text,
                         hint: format!("H{level}"),
+                        is_shortcut: false,
                         action: CommandAction::JumpHeading(pos),
                     });
                 }
@@ -1871,6 +1895,7 @@ impl Workbench {
                         category: "大纲",
                         title: text,
                         hint: format!("H{}", line.heading),
+                        is_shortcut: false,
                         action: CommandAction::JumpHeading(line.content.start),
                     });
                 }
@@ -1980,6 +2005,7 @@ impl Workbench {
                 category: "命令",
                 title: title.into(),
                 hint: hint.into(),
+                is_shortcut: !hint.is_empty(),
                 action,
             });
         }
@@ -2000,6 +2026,7 @@ impl Workbench {
                     mode.as_str()
                 }
                 .into(),
+                is_shortcut: false,
                 action: CommandAction::SetAppearance(mode),
             });
         }
@@ -2014,6 +2041,7 @@ impl Workbench {
                     family.id
                 }
                 .into(),
+                is_shortcut: false,
                 action: CommandAction::SetPalette(idx),
             });
         }
@@ -2031,9 +2059,14 @@ impl Workbench {
                 .collect()
         }
     }
-    pub(super) fn run_first_command(&mut self, w: &mut Window, c: &mut Context<Self>) {
-        if let Some(first) = self.command_items(c).into_iter().next() {
-            self.run_command(first.action, w, c);
+    pub(super) fn run_highlighted_command(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        let items = self.command_items(c);
+        let idx = self
+            .panel_highlight
+            .unwrap_or(0)
+            .min(items.len().saturating_sub(1));
+        if let Some(item) = items.into_iter().nth(idx) {
+            self.run_command(item.action, w, c);
         }
     }
     pub(super) fn run_command(
@@ -2102,6 +2135,7 @@ pub(super) struct CommandItem {
     pub category: &'static str,
     pub title: String,
     pub hint: String,
+    pub is_shortcut: bool,
     pub action: CommandAction,
 }
 

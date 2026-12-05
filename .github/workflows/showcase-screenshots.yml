@@ -1,0 +1,34 @@
+name: Showcase Screenshots (macOS Metal GPU)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feat/ui-kit-phase2
+
+permissions:
+  contents: read
+
+jobs:
+  capture-macos:
+    name: Capture macOS Retina Screenshots (Metal GPU)
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup show active-toolchain
+      - name: Render Retina showcase screenshots via Metal GPU
+        run: cargo run --locked --features render-check --example render_check -- build/showcase --showcase
+      - name: Inspect captured PNG dimensions
+        run: |
+          ls -lh build/showcase/
+          for f in build/showcase/*.png; do
+            echo "=== $f ==="
+            sips -g pixelWidth -g pixelHeight "$f"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: markverse-showcase-screenshots
+          path: build/showcase/*.png
+          retention-days: 7
+          if-no-files-found: error
