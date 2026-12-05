@@ -41,7 +41,7 @@ syntect = { version = "=5.3.0", optional = true, default-features = false, featu
 anyhow = { version = "=1.0.104", optional = true }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
-regex = "=1.13.1"
+regex = "=1.13.2"
 url = { version = "=2.5.8", optional = true }
 markverse-win-jumplist = { path = "crates/win-jumplist", optional = true }
 
