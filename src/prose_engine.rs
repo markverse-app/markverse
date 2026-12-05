@@ -9,7 +9,7 @@ use crate::rich_editor::{
     commands::BoxCommand,
     extensions::{ExtensionManager, kit, redo, undo},
     formats::{
-        BlockSpan, DocFormat, DomParser, MarkdownFormat, MarkdownNames, ParseOptions, doc_to_html,
+        BlockSpan, DocFormat, DomParser, MarkdownFormat, MarkdownNames, ParseOptions,
         fragment_to_html,
     },
     model::{Attrs, Fragment, Node, Schema, Slice, utf16_len},
@@ -898,20 +898,60 @@ impl ProseEngine {
 
     /// Clean semantic HTML for the current selection, or the full document when
     /// no selection is active (for "Copy as HTML").
+    ///
+    /// Raw HTML passthrough blocks (`raw == "html"`) are emitted directly as HTML
+    /// rather than escaped `<pre><code class="language-html">` blocks, and YAML
+    /// frontmatter / link definitions are omitted from HTML output.
     pub fn selected_html(&self) -> String {
         let sel = self.state.selection();
         let doc = self.state.doc();
         let doc_size = doc.content().size();
-        if sel.empty() || (sel.from() <= 1 && sel.to() >= doc_size.saturating_sub(1)) {
-            return doc_to_html(doc);
-        }
-        let Ok(slice) = doc.slice(sel.from(), sel.to(), false) else {
-            return doc_to_html(doc);
+        let fragment = if sel.empty() || (sel.from() <= 1 && sel.to() >= doc_size.saturating_sub(1))
+        {
+            doc.content().clone()
+        } else {
+            match doc.slice(sel.from(), sel.to(), false) {
+                Ok(slice) => slice.content,
+                Err(_) => doc.content().clone(),
+            }
         };
-        if slice.content.child_count() == 0 {
+        if fragment.child_count() == 0 {
             return String::new();
         }
-        fragment_to_html(&slice.content, self.state.schema())
+        let schema = self.state.schema();
+        let mut out = String::new();
+        let mut batch: Vec<Node> = Vec::new();
+        let flush = |batch: &mut Vec<Node>, out: &mut String| {
+            if !batch.is_empty() {
+                let frag = Fragment::from(std::mem::take(batch));
+                out.push_str(&fragment_to_html(&frag, schema));
+            }
+        };
+        for i in 0..fragment.child_count() {
+            let child = fragment.child(i);
+            if child.ty().name() == "codeBlock"
+                && let Some(raw_kind) = child.attrs().get("raw").and_then(Value::as_str)
+            {
+                flush(&mut batch, &mut out);
+                match raw_kind {
+                    "html" => {
+                        if !out.is_empty() && !out.ends_with('\n') {
+                            out.push('\n');
+                        }
+                        out.push_str(&child.text_content());
+                        if !out.ends_with('\n') {
+                            out.push('\n');
+                        }
+                    }
+                    "frontmatter" | "definition" => {}
+                    _ => batch.push(child.clone()),
+                }
+                continue;
+            }
+            batch.push(child.clone());
+        }
+        flush(&mut batch, &mut out);
+        out
     }
 
     /// Delete the current selection (for cut).

@@ -289,4 +289,16 @@ fn copy_as_html_and_smart_html_paste() {
     assert!(md.contains("## 粘贴标题"), "got: {md}");
     assert!(md.contains("**粗体**"), "got: {md}");
     assert!(md.contains("*斜体*"), "got: {md}");
+
+    // Raw HTML passthrough blocks must emit real HTML, never escaped `<pre><code>` blocks.
+    let with_raw_html = ProseEngine::from_markdown(
+        "---\ntitle: demo\n---\n\n<div align=\"center\">\n\n# MarkVerse\n\n</div>\n",
+    );
+    let raw_html = with_raw_html.selected_html();
+    assert!(
+        raw_html.contains("<div align=\"center\">"),
+        "got: {raw_html}"
+    );
+    assert!(!raw_html.contains("language-html"), "got: {raw_html}");
+    assert!(!raw_html.contains("title: demo"), "got: {raw_html}");
 }
