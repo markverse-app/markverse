@@ -308,16 +308,24 @@ impl Workbench {
                                         .pl(px(brand_left_pad))
                                         .pr(px(8.))
                                         .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .flex()
-                                                .items_center()
-                                                .text_size(px(ui))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(rgb(p.ink))
-                                                .text_ellipsis()
-                                                .child("MarkVerse"),
+                                            button(
+                                                "view-menu",
+                                                "menu",
+                                                format!(
+                                                    "主菜单与视图 ({} 命令面板)",
+                                                    platform::shortcut("P")
+                                                ),
+                                                p,
+                                                cx,
+                                            )
+                                            .compact()
+                                            .quiet()
+                                            .active(matches!(self.panel, Some(Panel::View)))
+                                            .on_click(
+                                                cx.listener(|s, _, w, c| {
+                                                    s.show_panel(Panel::View, w, c)
+                                                }),
+                                            ),
                                         )
                                         .child(
                                             button(
@@ -353,6 +361,24 @@ impl Workbench {
                                 .flex()
                                 .items_center()
                                 .gap(px(2.))
+                                .child(
+                                    button(
+                                        "view-menu",
+                                        "menu",
+                                        format!(
+                                            "主菜单与视图 ({} 命令面板)",
+                                            platform::shortcut("P")
+                                        ),
+                                        p,
+                                        cx,
+                                    )
+                                    .compact()
+                                    .quiet()
+                                    .active(matches!(self.panel, Some(Panel::View)))
+                                    .on_click(
+                                        cx.listener(|s, _, w, c| s.show_panel(Panel::View, w, c)),
+                                    ),
+                                )
                                 .child(
                                     button(
                                         "sidebar",
@@ -496,21 +522,6 @@ impl Workbench {
                                     .on_click(cx.listener(|_, _, _, c| {
                                         c.open_url("https://github.com/markverse-app/markverse");
                                     })),
-                            )
-                            .child(
-                                button(
-                                    "view-menu",
-                                    "more",
-                                    format!("更多选项 ({} 命令面板)", platform::shortcut("P")),
-                                    p,
-                                    cx,
-                                )
-                                .compact()
-                                .quiet()
-                                .active(matches!(self.panel, Some(Panel::View)))
-                                .on_click(
-                                    cx.listener(|s, _, w, c| s.show_panel(Panel::View, w, c)),
-                                ),
                             )
                             .when(has_right_controls, |d| {
                                 d.child(div().w(px(1.)).h(px(14.)).ml(px(5.)).mr(px(2.)).bg(Hsla {

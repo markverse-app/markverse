@@ -33,6 +33,7 @@ impl AssetSource for Assets {
             "search",
             "save",
             "more",
+            "menu",
             "focus",
             "exit-focus",
             "appearance",

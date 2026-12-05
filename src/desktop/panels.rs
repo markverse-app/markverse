@@ -495,7 +495,13 @@ impl Workbench {
             // ── Anchored floating menus (UiMenu + UiMenuRow + UiKbd) ─────────
             Panel::View => {
                 let width = 304.0;
-                let anchor = point(viewport.width - px(width + 16.), px(48.));
+                let left_x = platform::titlebar_left_inset(
+                    cfg!(target_os = "macos"),
+                    window.is_fullscreen(),
+                    self.sidebar,
+                    false,
+                );
+                let anchor = point(px(left_x), px(44.));
                 let writer = self.writer();
                 let writer = writer.read(cx);
                 let source = writer.editor.source_mode();
