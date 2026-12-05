@@ -2,9 +2,6 @@ name: Showcase Screenshots (macOS Metal GPU)
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - feat/ui-kit-phase2
 
 permissions:
   contents: read
