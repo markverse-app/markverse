@@ -591,17 +591,77 @@ fn render_styled_runs(
         });
     }
 
-    let mut el = div()
+    if align == HtmlAlign::Left {
+        return div()
+            .w_full()
+            .text_size(font_size)
+            .line_height(font_size * 1.62)
+            .child(StyledText::new(final_text).with_runs(runs))
+            .into_any_element();
+    }
+
+    // In GPUI, a full-width `StyledText` does not center-align individual lines
+    // unless each `<br>`-separated line is placed inside a flex-aligned row.
+    let mut line_els: Vec<AnyElement> = Vec::new();
+    let mut cursor = 0usize;
+    let mut run_idx = 0usize;
+    let mut run_offset = 0usize;
+    for raw_line in final_text.split('\n') {
+        let line_len = raw_line.len();
+        let mut line_runs = Vec::new();
+        let mut rem = line_len;
+        while rem > 0 && run_idx < runs.len() {
+            let avail = runs[run_idx].len.saturating_sub(run_offset);
+            let take = rem.min(avail);
+            if take > 0 {
+                let mut r = runs[run_idx].clone();
+                r.len = take;
+                line_runs.push(r);
+                rem -= take;
+                run_offset += take;
+            }
+            if run_offset >= runs[run_idx].len {
+                run_idx += 1;
+                run_offset = 0;
+            }
+        }
+        // Advance past the `\n` separator (1 byte) if not at the end.
+        cursor += line_len;
+        if cursor < final_text.len() {
+            cursor += 1;
+            let mut nl_rem = 1usize;
+            while nl_rem > 0 && run_idx < runs.len() {
+                let avail = runs[run_idx].len.saturating_sub(run_offset);
+                let take = nl_rem.min(avail);
+                nl_rem -= take;
+                run_offset += take;
+                if run_offset >= runs[run_idx].len {
+                    run_idx += 1;
+                    run_offset = 0;
+                }
+            }
+        }
+        let line_text = raw_line.to_owned();
+        line_els.push(
+            div()
+                .max_w_full()
+                .text_size(font_size)
+                .line_height(font_size * 1.62)
+                .when(align == HtmlAlign::Center, |d| d.text_center())
+                .when(align == HtmlAlign::Right, |d| d.text_right())
+                .child(StyledText::new(line_text).with_runs(line_runs))
+                .into_any_element(),
+        );
+    }
+
+    div()
         .w_full()
-        .text_size(font_size)
-        .line_height(font_size * 1.62)
-        .child(StyledText::new(final_text).with_runs(runs));
-    el = match align {
-        HtmlAlign::Center => el.text_center(),
-        HtmlAlign::Right => el.text_right(),
-        HtmlAlign::Left => el,
-    };
-    el.into_any_element()
+        .flex()
+        .flex_col()
+        .when(align == HtmlAlign::Center, |d| d.items_center())
+        .when(align == HtmlAlign::Right, |d| d.items_end())
+        .children(line_els)
+        .into_any_element()
 }
 
 fn make_image_node(
@@ -666,17 +726,19 @@ pub(super) fn render_html_block_preview(
         .id(("html-preview", node_pos))
         .group(group_id.clone())
         .relative()
-        .w_full()
-        .rounded(px(8.))
+        .mx(px(-10.))
+        .px(px(10.))
+        .py(px(6.))
+        .rounded(px(9.))
         .border_1()
         .border_color(gpui::transparent_black())
         .hover(move |s| {
             s.border_color(Hsla {
-                a: 0.45,
+                a: 0.42,
                 ..rgb(p.edge).into()
             })
             .bg(Hsla {
-                a: 0.25,
+                a: 0.14,
                 ..rgb(p.rail).into()
             })
         })
@@ -693,18 +755,20 @@ pub(super) fn render_html_block_preview(
         .child(
             div()
                 .absolute()
-                .top(px(4.))
-                .right(px(6.))
-                .px(px(6.))
-                .py(px(2.))
-                .rounded(px(4.))
-                .bg(rgb(p.rail))
+                .top(px(-10.))
+                .right(px(10.))
+                .px(px(7.))
+                .py(px(1.5))
+                .rounded(px(5.))
+                .bg(rgb(p.paper))
                 .border_1()
                 .border_color(Hsla {
-                    a: 0.65,
+                    a: 0.72,
                     ..rgb(p.edge).into()
                 })
+                .shadow_xs()
                 .text_size(px(10.5))
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(p.muted))
                 .opacity(0.)
                 .group_hover(group_id, |s| s.opacity(1.))
