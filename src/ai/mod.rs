@@ -8,11 +8,13 @@
 //! - Bounded, transparent context assembly in [`context`].
 
 pub mod context;
+pub mod inline;
 pub mod provider;
 pub mod registry;
 pub mod sse;
 
 pub use context::{ContextBudget, ContextItem, ContextKind, assemble_context_block};
+pub use inline::{GhostInkSession, InlineAiAction, InlineAiPhase, InlineAiSession};
 pub use provider::{AiProvider, HttpAiProvider};
 pub use registry::{AI_PRESETS, AiProtocol, AiProviderPreset, ai_preset};
 

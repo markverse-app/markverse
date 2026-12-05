@@ -787,10 +787,11 @@ impl Workbench {
                 .and_then(|f| f.path.parent().map(PathBuf::from));
             writer.image_cache = self.image_cache.clone();
             writer.load_remote_images = self.prefs.media.load_remote_images;
+            writer.ai_enabled = self.prefs.ai.enabled;
         });
         let id = self.next_id;
         self.next_id += 1;
-        let sub = c.subscribe_in(&entity, w, |s, _, event, w, c| {
+        let sub = c.subscribe_in(&entity, w, |s, writer_entity, event, w, c| {
             match event {
                 super::writer::Changed::Code(index) => {
                     s.open_code(*index, w, c);
@@ -830,6 +831,44 @@ impl Workbench {
                             url: url.clone(),
                         },
                         w,
+                        c,
+                    );
+                    return;
+                }
+                super::writer::Changed::InlineAiRun {
+                    generation,
+                    extra_system,
+                    messages,
+                    abort,
+                } => {
+                    s.dispatch_writer_ai_stream(
+                        super::ai_actions::WriterAiJob {
+                            writer: writer_entity.clone(),
+                            generation: *generation,
+                            extra_system: extra_system.clone(),
+                            messages: messages.clone(),
+                            abort: abort.clone(),
+                            ghost_mode: false,
+                        },
+                        c,
+                    );
+                    return;
+                }
+                super::writer::Changed::GhostContinueRun {
+                    generation,
+                    extra_system,
+                    messages,
+                    abort,
+                } => {
+                    s.dispatch_writer_ai_stream(
+                        super::ai_actions::WriterAiJob {
+                            writer: writer_entity.clone(),
+                            generation: *generation,
+                            extra_system: extra_system.clone(),
+                            messages: messages.clone(),
+                            abort: abort.clone(),
+                            ghost_mode: true,
+                        },
                         c,
                     );
                     return;
@@ -1664,12 +1703,14 @@ impl Workbench {
         let auto_pairs = self.prefs.auto_pairs;
         let tab_size = self.prefs.tab_size;
         let load_remote_images = self.prefs.media.load_remote_images;
+        let ai_enabled = self.prefs.ai.enabled;
         for tab in &self.tabs {
             tab.writer.update(c, |writer, c| {
                 writer.palette = p;
                 writer.prose_size = self.prose;
                 writer.line_height_ratio = lh;
                 writer.code_size = code_size;
+                writer.ai_enabled = ai_enabled;
                 writer.column = self.column;
                 writer.serif = self.serif;
                 writer.prose_font = prose_font;

@@ -1,14 +1,24 @@
 //! AI assistant settings actions for [`Workbench`]: per-preset OS Keyring API key sync,
 //! preset switching, temperature & model controls, and cancellable live connectivity probing.
 
-use super::workbench::Workbench;
+use super::{workbench::Workbench, writer::Writer};
 use crate::{
-    ai::{AbortHandle, AiError, AiManager, ai_preset},
+    ai::{AbortHandle, AiError, AiManager, ChatMessage, StreamEvent, ai_preset},
     preferences::AiProviderPresetId,
     secrets::{MemorySecretStore, SecretStore, ai_api_key_secret_name},
 };
 use gpui_kit::*;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
+
+/// Payload for dispatching an in-editor Inline AI rewrite or Ghost Ink stream.
+pub(super) struct WriterAiJob {
+    pub writer: Entity<Writer>,
+    pub generation: u64,
+    pub extra_system: String,
+    pub messages: Vec<ChatMessage>,
+    pub abort: AbortHandle,
+    pub ghost_mode: bool,
+}
 
 impl Workbench {
     /// Load the active AI provider preset's API key from the OS Keyring on a background worker.
@@ -126,6 +136,7 @@ impl Workbench {
         if !self.prefs.ai.enabled {
             self.cancel_ai_probe(c);
         }
+        self.sync_writers_preferences(c);
         c.notify();
         self.persist_preferences(c);
     }
@@ -296,6 +307,119 @@ impl Workbench {
                 });
                 c.notify();
             });
+        })
+        .detach();
+    }
+
+    /// Stream an in-editor Inline AI rewrite or Ghost Ink continuation on a background
+    /// thread and coalesce token deltas back to the target `Writer` at ~40fps.
+    pub(super) fn dispatch_writer_ai_stream(&mut self, job: WriterAiJob, c: &mut Context<Self>) {
+        let WriterAiJob {
+            writer,
+            generation,
+            extra_system,
+            messages,
+            abort,
+            ghost_mode,
+        } = job;
+        enum Chunk {
+            Delta(String),
+            Reasoning(String),
+            Done(Option<String>),
+        }
+        let (tx, rx) = mpsc::channel::<Chunk>();
+        let ai_prefs = self.prefs.ai.clone();
+        let secrets = self.effective_ai_secret_store(c);
+        let worker_abort = abort.clone();
+        let max_tokens = if ghost_mode { Some(180) } else { None };
+
+        let _worker = c.background_executor().spawn(async move {
+            let mgr = AiManager::new(ai_prefs, secrets);
+            let res = mgr.stream(
+                messages,
+                Some(&extra_system),
+                ghost_mode,
+                max_tokens,
+                &worker_abort,
+                &mut |ev| match ev {
+                    StreamEvent::Delta(s) => {
+                        let _ = tx.send(Chunk::Delta(s));
+                    }
+                    StreamEvent::ReasoningDelta(s) => {
+                        let _ = tx.send(Chunk::Reasoning(s));
+                    }
+                    StreamEvent::Done(_) => {}
+                },
+            );
+            let err_msg = match res {
+                Ok(_) => None,
+                Err(AiError::Cancelled) => Some(String::new()),
+                Err(e) => Some(e.to_string()),
+            };
+            let _ = tx.send(Chunk::Done(err_msg));
+        });
+
+        let weak_writer = writer.downgrade();
+        c.spawn(async move |this, cx| {
+            let mut finished = false;
+            while !finished {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(24))
+                    .await;
+                let mut delta_buf = String::new();
+                let mut reason_buf = String::new();
+                let mut done_err: Option<Option<String>> = None;
+                loop {
+                    match rx.try_recv() {
+                        Ok(Chunk::Delta(s)) => delta_buf.push_str(&s),
+                        Ok(Chunk::Reasoning(s)) => reason_buf.push_str(&s),
+                        Ok(Chunk::Done(err)) => {
+                            done_err = Some(err);
+                            finished = true;
+                            break;
+                        }
+                        Err(mpsc::TryRecvError::Empty) => break,
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            done_err = Some(None);
+                            finished = true;
+                            break;
+                        }
+                    }
+                }
+                if !delta_buf.is_empty() || !reason_buf.is_empty() {
+                    let _ = weak_writer.update(cx, |w, cx| {
+                        if ghost_mode {
+                            if !delta_buf.is_empty() {
+                                w.on_ghost_ink_delta(generation, &delta_buf, cx);
+                            }
+                        } else {
+                            if !reason_buf.is_empty() {
+                                w.on_inline_ai_delta(generation, &reason_buf, true, cx);
+                            }
+                            if !delta_buf.is_empty() {
+                                w.on_inline_ai_delta(generation, &delta_buf, false, cx);
+                            }
+                        }
+                    });
+                }
+                if let Some(err) = done_err {
+                    // Empty string sentinel means user cancelled cleanly; don't show error banner.
+                    let clean_err = err.filter(|m| !m.is_empty());
+                    let _ = weak_writer.update(cx, |w, cx| {
+                        if ghost_mode {
+                            w.on_ghost_ink_finish(generation, clean_err.clone(), cx);
+                        } else {
+                            w.on_inline_ai_finish(generation, clean_err.clone(), cx);
+                        }
+                    });
+                    if ghost_mode && let Some(msg) = clean_err {
+                        let _ = this.update(cx, |s, cx| {
+                            s.notice = Some(msg);
+                            cx.notify();
+                        });
+                    }
+                }
+            }
         })
         .detach();
     }

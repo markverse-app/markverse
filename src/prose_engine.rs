@@ -1648,6 +1648,172 @@ impl ProseEngine {
         preview_label_for_node(doc.child(child_index), None)
     }
 
+    /// Top-level child index (`0..doc.child_count()`) enclosing document position `pos`.
+    pub fn top_block_index_at(&self, pos: usize) -> Option<usize> {
+        let doc = self.state.doc();
+        let clamped = pos.min(doc.content().size());
+        let mut cursor = 0usize;
+        for idx in 0..doc.child_count() {
+            let size = doc.child(idx).node_size();
+            if clamped <= cursor + size {
+                return Some(idx);
+            }
+            cursor += size;
+        }
+        doc.child_count().checked_sub(1)
+    }
+
+    /// Start/end document positions of top-level block `block_index`.
+    pub fn top_block_bounds(&self, block_index: usize) -> Option<(usize, usize)> {
+        let doc = self.state.doc();
+        if block_index >= doc.child_count() {
+            return None;
+        }
+        let mut pos = 0usize;
+        for i in 0..block_index {
+            pos += doc.child(i).node_size();
+        }
+        let size = doc.child(block_index).node_size();
+        Some((pos, pos + size))
+    }
+
+    /// Serialize a single top-level block cleanly to Markdown (for AI context/rewriting).
+    pub fn top_block_markdown(&self, block_index: usize) -> Option<String> {
+        let doc = self.state.doc();
+        if block_index >= doc.child_count() {
+            return None;
+        }
+        let schema = self.state.schema();
+        let wrapper = schema
+            .top_node_type()
+            .create(None, Fragment::from(doc.child(block_index).clone()), vec![])
+            .ok()?;
+        let serialized = self.markdown.serialize(&wrapper).ok()?;
+        Some(serialized.trim().to_owned())
+    }
+
+    /// Gather up to 2 neighbor blocks before and after `block_index` as local AI context.
+    pub fn surrounding_context(&self, block_index: usize) -> (String, String) {
+        let count = self.state.doc().child_count();
+        let before_start = block_index.saturating_sub(2);
+        let mut before = Vec::new();
+        for i in before_start..block_index {
+            if let Some(md) = self.top_block_markdown(i)
+                && !md.is_empty()
+            {
+                before.push(md);
+            }
+        }
+        let after_end = (block_index + 3).min(count);
+        let mut after = Vec::new();
+        for i in (block_index + 1)..after_end {
+            if let Some(md) = self.top_block_markdown(i)
+                && !md.is_empty()
+            {
+                after.push(md);
+            }
+        }
+        (before.join("\n\n"), after.join("\n\n"))
+    }
+
+    /// Parse streaming AI Markdown into a detached AST `Node` for live rich-block preview
+    /// without ever touching `self.state.doc()`.
+    pub fn parse_markdown_preview(&self, md: &str) -> Option<Node> {
+        let normalized = if md.contains('\r') {
+            md.replace("\r\n", "\n").replace('\r', "\n")
+        } else {
+            md.to_owned()
+        };
+        let parsed = self.markdown.parse(self.state.schema(), &normalized).ok()?;
+        (parsed.child_count() > 0).then_some(parsed)
+    }
+
+    /// Atomically replace top-level block `block_index` with parsed Markdown in ONE
+    /// isolated undoable transaction (`Ctrl+Z` restores the exact original block).
+    pub fn replace_top_block_with_markdown(
+        &mut self,
+        block_index: usize,
+        md: &str,
+    ) -> Option<usize> {
+        let (from, to) = self.top_block_bounds(block_index)?;
+        let parsed = self.parse_markdown_preview(md)?;
+        self.preedit = None;
+        self.close_history();
+        let mut tr = self.state.tr();
+        tr.set_origin(TransactionOrigin::Paste);
+        tr.replace_with(from, to, parsed.content().clone()).ok()?;
+        let target = (from + parsed.content().size())
+            .saturating_sub(1)
+            .min(tr.doc().content().size());
+        if let Ok(r) = tr.doc().resolve(target) {
+            tr.set_selection(Selection::near(&r, -1));
+        }
+        if !self.apply(tr) {
+            return None;
+        }
+        self.close_history();
+        Some(block_index)
+    }
+
+    /// Atomically insert parsed Markdown immediately after top-level block `block_index`
+    /// in ONE isolated undoable transaction.
+    pub fn insert_markdown_after_block(&mut self, block_index: usize, md: &str) -> Option<usize> {
+        let (_, after) = self.top_block_bounds(block_index)?;
+        let parsed = self.parse_markdown_preview(md)?;
+        self.preedit = None;
+        self.close_history();
+        let mut tr = self.state.tr();
+        tr.set_origin(TransactionOrigin::Paste);
+        tr.insert(after, parsed.content().clone()).ok()?;
+        let target = (after + parsed.content().size())
+            .saturating_sub(1)
+            .min(tr.doc().content().size());
+        if let Ok(r) = tr.doc().resolve(target) {
+            tr.set_selection(Selection::near(&r, -1));
+        }
+        if !self.apply(tr) {
+            return None;
+        }
+        self.close_history();
+        Some(block_index + 1)
+    }
+
+    /// Atomically replace an inline UTF-16 range `[from..to]` with parsed Markdown
+    /// in ONE isolated undoable transaction.
+    pub fn replace_range_with_markdown(&mut self, from: usize, to: usize, md: &str) -> bool {
+        let doc_size = self.state.doc().content().size();
+        let (lo, hi) = (from.min(to).min(doc_size), from.max(to).min(doc_size));
+        self.preedit = None;
+        self.close_history();
+        let _ = self.set_text_selection(lo, hi);
+        let ok = self.paste_text(md);
+        if ok {
+            self.close_history();
+        }
+        ok
+    }
+
+    /// Atomically insert plain continuation text at `caret_pos` (Ghost Ink acceptance)
+    /// in ONE isolated undoable transaction.
+    pub fn insert_ghost_ink_at(&mut self, caret_pos: usize, text: &str) -> bool {
+        if text.is_empty() {
+            return false;
+        }
+        let doc_size = self.state.doc().content().size();
+        let pos = caret_pos.min(doc_size);
+        self.preedit = None;
+        self.close_history();
+        let _ = self.set_text_selection(pos, pos);
+        let mut tr = self.state.tr();
+        tr.set_origin(TransactionOrigin::Paste);
+        let _ = tr.insert_text(text, Some(pos), Some(pos));
+        let ok = self.apply(tr);
+        if ok {
+            self.close_history();
+        }
+        ok
+    }
+
     /// Insert a standalone Markdown image block at the current selection (in one
     /// undoable transaction) and place the caret ready to continue writing below it.
     pub fn insert_image(&mut self, src: &str, alt: &str) -> bool {
@@ -2387,5 +2553,41 @@ mod tests {
             "default align/width should stay pure markdown: {:?}",
             aligned.to_markdown()
         );
+    }
+
+    #[test]
+    fn inline_ai_commit_and_ghost_ink_are_isolated_single_undo() {
+        let original = "第一段原始文字。\n\n第二段保留内容。\n";
+        let mut eng = ProseEngine::from_markdown(original);
+        assert_eq!(eng.top_block_index_at(2), Some(0));
+
+        // Detached preview parsing never mutates the live document
+        let preview = eng.parse_markdown_preview("- 要点一\n- 要点二").unwrap();
+        assert_eq!(preview.child_count(), 1);
+        assert_eq!(eng.to_markdown().trim(), original.trim());
+
+        // Atomic block replacement commits cleanly and rolls back in ONE undo
+        assert_eq!(
+            eng.replace_top_block_with_markdown(0, "**优化后的第一段。**"),
+            Some(0)
+        );
+        assert!(eng.to_markdown().contains("**优化后的第一段。**"));
+        assert!(eng.undo());
+        assert_eq!(eng.to_markdown().trim(), original.trim());
+
+        // Atomic insert after block + Ghost Ink single-undo
+        assert_eq!(eng.insert_markdown_after_block(0, "> 补充引用"), Some(1));
+        assert!(eng.to_markdown().contains("> 补充引用"));
+        assert!(eng.undo());
+        assert_eq!(eng.to_markdown().trim(), original.trim());
+
+        let end0 = eng.textblock_end(1);
+        assert!(eng.insert_ghost_ink_at(end0, "这是续写的句子。"));
+        assert!(
+            eng.to_markdown()
+                .contains("第一段原始文字。这是续写的句子。")
+        );
+        assert!(eng.undo());
+        assert_eq!(eng.to_markdown().trim(), original.trim());
     }
 }

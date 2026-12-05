@@ -10,15 +10,18 @@
 use super::assets::icon;
 use super::controls::IconButton;
 use super::theme::Palette;
-use super::ui::{ButtonScale, ButtonTone, UiButton};
+use super::ui::{
+    ButtonScale, ButtonTone, FeedbackTone, UiButton, UiInlineNotice, UiKbd, UiTextField,
+};
 use super::writer::{Changed, Writer};
+use crate::ai::{GhostInkSession, InlineAiAction, InlineAiPhase, InlineAiSession};
 use crate::media::RemoteImageState;
 use crate::rich_editor::model::{Node, utf16_len};
 use gpui_kit::{
     base::motion::{Presence, Transition},
     component::{
         ActiveTheme, Sizable,
-        button::{Button, ButtonVariants},
+        button::{Button, ButtonCustomVariant, ButtonVariants},
     },
     prelude::*,
     *,
@@ -1237,6 +1240,35 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
             Some((fpos, peak * factor))
         }
     });
+    let ai_settle_flash = writer.ai_settle_flash.and_then(|(b_idx, started)| {
+        let elapsed = cx
+            .background_executor()
+            .now()
+            .saturating_duration_since(started)
+            .as_secs_f32();
+        if elapsed >= 0.48 {
+            None
+        } else {
+            let t = 1.0 - (elapsed / 0.48);
+            Some((b_idx, t * t * if p.dark { 0.16 } else { 0.095 }))
+        }
+    });
+    let ai_target_state = writer.inline_ai.as_ref().map(|s| {
+        let now = cx.background_executor().now();
+        let thinking_t = match s.phase {
+            InlineAiPhase::Thinking { started_at } => {
+                Some(now.saturating_duration_since(started_at).as_secs_f32())
+            }
+            _ => None,
+        };
+        let dim_original = !s.is_draft()
+            && matches!(
+                s.phase,
+                InlineAiPhase::Streaming { .. } | InlineAiPhase::Reviewing
+            );
+        (s.block_index, thinking_t, dim_original)
+    });
+    let reduced_motion = cx.reduce_motion();
 
     // Use `gap(0)` + per-unit padding so adjacent draggable-unit bounds touch edge-to-edge
     // with zero dead zones when moving the mouse vertically across blocks and list items.
@@ -1252,6 +1284,7 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
 
     #[allow(clippy::too_many_arguments)]
     let wrap_unit = |unit_idx: usize,
+                     block_index: usize,
                      unit_pos: usize,
                      outer_mt: Pixels,
                      outer_mb: Pixels,
@@ -1328,21 +1361,57 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
                     .w(px(74.))
                     .h(handle_h)
                     .mt(handle_top)
-                    .pr(px(16.))
+                    .pr(px(10.))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_end()
-                    .gap(px(2.))
+                    .gap(px(1.))
                     .when(show_handle, |d| {
                         d.on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                            .when(writer.ai_enabled && writer.inline_ai.is_none(), |d| {
+                                d.child(
+                                    div()
+                                        .id(("blk-ai", unit_idx))
+                                        .role(Role::Button)
+                                        .aria_label("AI 处理此块")
+                                        .size(px(21.))
+                                        .rounded(px(5.))
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_color(Hsla {
+                                            a: 0.78,
+                                            ..rgb(p.accent).into()
+                                        })
+                                        .hover(|s| {
+                                            s.bg(p.accent_soft(if p.dark { 0.22 } else { 0.12 }))
+                                                .text_color(rgb(p.accent))
+                                        })
+                                        .tooltip(move |w, c| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                "AI 处理此块",
+                                            )
+                                            .build(w, c)
+                                        })
+                                        .child(icon("sparkles").with_size(px(13.)))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |s, _, w, c| {
+                                                c.stop_propagation();
+                                                s.open_inline_ai(Some(block_index), w, c);
+                                            }),
+                                        ),
+                                )
+                            })
                             .child(
                                 div()
                                     .id(("blk-add", unit_idx))
                                     .role(Role::Button)
                                     .aria_label("在下方插入块")
-                                    .size(px(28.))
-                                    .rounded(px(6.))
+                                    .size(px(21.))
+                                    .rounded(px(5.))
                                     .cursor_pointer()
                                     .flex()
                                     .items_center()
@@ -1356,7 +1425,7 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
                                         gpui_kit::component::tooltip::Tooltip::new("插入块 (/)")
                                             .build(w, c)
                                     })
-                                    .child(icon("plus").with_size(px(17.)))
+                                    .child(icon("plus").with_size(px(15.)))
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(move |s, _, w, c| {
@@ -1376,8 +1445,8 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
                                     .id(("blk-grip", unit_idx))
                                     .role(Role::Button)
                                     .aria_label("拖动排序")
-                                    .size(px(28.))
-                                    .rounded(px(6.))
+                                    .size(px(21.))
+                                    .rounded(px(5.))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -1407,7 +1476,7 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
                                         gpui_kit::component::tooltip::Tooltip::new("拖动排序")
                                             .build(w, c)
                                     })
-                                    .child(icon("grip").with_size(px(17.)))
+                                    .child(icon("grip").with_size(px(15.)))
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(move |s, event: &MouseDownEvent, _, c| {
@@ -1450,6 +1519,49 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
                             )
                         },
                     )
+                    .when_some(
+                        ai_settle_flash.and_then(|(b_idx, alpha)| {
+                            (b_idx == block_index && alpha > 0.002).then_some(alpha)
+                        }),
+                        |d, alpha| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .top(px(-3.))
+                                    .bottom(px(-3.))
+                                    .left(px(-8.))
+                                    .right(px(-8.))
+                                    .rounded(px(8.))
+                                    .bg(p.accent_soft(alpha)),
+                            )
+                        },
+                    )
+                    .when_some(
+                        ai_target_state
+                            .and_then(|(b_idx, thinking_t, _)| {
+                                (b_idx == block_index).then_some(thinking_t)
+                            })
+                            .flatten(),
+                        |d, elapsed| d.child(render_soft_paper_shimmer(p, elapsed, reduced_motion)),
+                    )
+                    .when(
+                        ai_target_state.is_some_and(|(b_idx, _, dim)| b_idx == block_index && dim),
+                        |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .top(px(-2.))
+                                    .bottom(px(-2.))
+                                    .left(px(-6.))
+                                    .right(px(-6.))
+                                    .rounded(px(6.))
+                                    .bg(Hsla {
+                                        a: if p.dark { 0.11 } else { 0.055 },
+                                        ..rgb(p.danger()).into()
+                                    }),
+                            )
+                        },
+                    )
                     .when(is_grabbed, |d| {
                         d.child(
                             div()
@@ -1473,7 +1585,16 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
                     })
                     .when(show_drop_before, |d| d.child(drop_line(false)))
                     .when(show_drop_after_last, |d| d.child(drop_line(true)))
-                    .child(content_el),
+                    .child(
+                        div()
+                            .w_full()
+                            .when(
+                                ai_target_state
+                                    .is_some_and(|(b_idx, _, dim)| b_idx == block_index && dim),
+                                |d| d.opacity(0.42),
+                            )
+                            .child(content_el),
+                    ),
             )
             .into_any_element()
     };
@@ -1572,6 +1693,7 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
                 let mb = if i + 1 == item_count { px(3.) } else { px(0.) };
                 let row = wrap_unit(
                     unit_idx,
+                    child_index,
                     item_pos,
                     mt,
                     mb,
@@ -1584,6 +1706,20 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
                 column = column.child(row);
                 unit_idx += 1;
                 item_pos += item_sz;
+            }
+            if let Some(session) = writer
+                .inline_ai
+                .as_ref()
+                .filter(|s| s.block_index == child_index)
+            {
+                column = column.child(render_inline_ai_panel(writer, session, p, cx));
+            }
+            if let Some(ghost) = writer
+                .ghost_ink
+                .as_ref()
+                .filter(|g| g.block_index == child_index)
+            {
+                column = column.child(render_ghost_ink_overlay(writer, ghost, p, cx));
             }
             pos += node_size;
             continue;
@@ -1689,6 +1825,7 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
                 let mb = if i + 1 == item_count { px(3.) } else { px(0.) };
                 let row = wrap_unit(
                     unit_idx,
+                    child_index,
                     item_pos,
                     mt,
                     mb,
@@ -1701,6 +1838,20 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
                 column = column.child(row);
                 unit_idx += 1;
                 item_pos += item_sz;
+            }
+            if let Some(session) = writer
+                .inline_ai
+                .as_ref()
+                .filter(|s| s.block_index == child_index)
+            {
+                column = column.child(render_inline_ai_panel(writer, session, p, cx));
+            }
+            if let Some(ghost) = writer
+                .ghost_ink
+                .as_ref()
+                .filter(|g| g.block_index == child_index)
+            {
+                column = column.child(render_ghost_ink_overlay(writer, ghost, p, cx));
             }
             pos += node_size;
             continue;
@@ -1773,6 +1924,7 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
 
         let row = wrap_unit(
             unit_idx,
+            child_index,
             node_pos,
             outer_mt,
             px(0.),
@@ -1783,6 +1935,20 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
             cx,
         );
         column = column.child(row);
+        if let Some(session) = writer
+            .inline_ai
+            .as_ref()
+            .filter(|s| s.block_index == child_index)
+        {
+            column = column.child(render_inline_ai_panel(writer, session, p, cx));
+        }
+        if let Some(ghost) = writer
+            .ghost_ink
+            .as_ref()
+            .filter(|g| g.block_index == child_index)
+        {
+            column = column.child(render_ghost_ink_overlay(writer, ghost, p, cx));
+        }
         unit_idx += 1;
         pos += node_size;
     }
@@ -3191,6 +3357,7 @@ pub(super) fn render_prose_bubble_menu(
     let active = !writer.read_only
         && !sel.empty()
         && writer.selected_image.is_none()
+        && writer.inline_ai.is_none()
         && !writer.dragging
         && writer.slash.is_none()
         && writer.prose.preedit().is_none();
@@ -3369,6 +3536,36 @@ pub(super) fn render_prose_bubble_menu(
                 .active(link_on)
                 .on_click(cx.listener(|_, _, _, c| c.emit(Changed::Link))),
             )
+            .when(writer.ai_enabled, |d| {
+                d.child(div().w(px(1.)).h(px(16.)).mx(px(3.)).bg(rgb(bp.edge)))
+                    .child(
+                        Button::new("bubble-ai")
+                            .h(px(26.))
+                            .px(px(8.))
+                            .rounded(px(6.))
+                            .accessibility_label("AI 改写")
+                            .tooltip(super::platform::labeled_shortcut("AI 改写", "Shift+K"))
+                            .custom(
+                                ButtonCustomVariant::new(cx)
+                                    .color(bp.accent_soft(if bp.dark { 0.22 } else { 0.11 }))
+                                    .foreground(rgb(bp.accent).into())
+                                    .hover(bp.accent_soft(if bp.dark { 0.32 } else { 0.18 }))
+                                    .active(bp.accent_soft(if bp.dark { 0.42 } else { 0.24 })),
+                            )
+                            .bg(bp.accent_soft(if bp.dark { 0.22 } else { 0.11 }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(icon("sparkles").with_size(px(13.)))
+                                    .child("AI"),
+                            )
+                            .on_click(cx.listener(|s, _, w, c| s.open_inline_ai(None, w, c))),
+                    )
+            })
             .into_any_element(),
     )
 }
@@ -3795,4 +3992,711 @@ pub(super) fn render_slash_preview_card(
                 ),
         )
         .into_any_element()
+}
+
+/// Stage 1 · Soft Paper Shimmer: restrained GPU-painted soft accent ribbon sweeping
+/// calmly across the target block while waiting for the first AI token.
+fn render_soft_paper_shimmer(p: Palette, elapsed_secs: f32, reduced_motion: bool) -> AnyElement {
+    if reduced_motion {
+        return div()
+            .absolute()
+            .top(px(-2.))
+            .bottom(px(-2.))
+            .left(px(-6.))
+            .right(px(-6.))
+            .rounded(px(6.))
+            .bg(p.accent_soft(if p.dark { 0.10 } else { 0.05 }))
+            .border_1()
+            .border_color(p.accent_soft(0.24))
+            .into_any_element();
+    }
+    let phase = (elapsed_secs % 1.8) / 1.8;
+    let accent = p.accent;
+    let peak = if p.dark { 0.11 } else { 0.075 };
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let w = f32::from(bounds.size.width).max(1.0);
+            let band_w = 132.0_f32.min(w * 0.65);
+            let center = -band_w * 0.5 + (w + band_w) * phase;
+            let slices = 9usize;
+            let slice_w = band_w / (slices as f32);
+            for i in 0..slices {
+                let u = ((i as f32 + 0.5) / (slices as f32)) * std::f32::consts::PI;
+                let a = peak * u.sin() * u.sin();
+                let x0 = (center - band_w * 0.5 + (i as f32) * slice_w).max(0.0);
+                let x1 = (x0 + slice_w + 0.5).min(w);
+                if x1 > x0 {
+                    let rect = Bounds::new(
+                        point(bounds.origin.x + px(x0), bounds.origin.y),
+                        size(px(x1 - x0), bounds.size.height),
+                    );
+                    window.paint_quad(fill(
+                        rect,
+                        Hsla {
+                            a,
+                            ..rgb(accent).into()
+                        },
+                    ));
+                }
+            }
+        },
+    )
+    .absolute()
+    .top(px(-2.))
+    .bottom(px(-2.))
+    .left(px(-6.))
+    .right(px(-6.))
+    .rounded(px(6.))
+    .into_any_element()
+}
+
+/// Anchored Inline AI Panel (Stages 1–3): Prompting / Thinking / Live Rich-Block Diff
+/// Preview / Reviewing / L1 Error capsule, aligned cleanly with the prose column.
+fn render_inline_ai_panel(
+    writer: &Writer,
+    session: &InlineAiSession,
+    p: Palette,
+    cx: &mut Context<Writer>,
+) -> AnyElement {
+    let fp = p.floating();
+    let now = cx.background_executor().now();
+    let reduced = cx.reduce_motion();
+    let breath = |started: std::time::Instant| -> f32 {
+        if reduced {
+            return 0.85;
+        }
+        let secs = now.saturating_duration_since(started).as_secs_f32();
+        0.48 + 0.52 * (0.5 + 0.5 * (secs * std::f32::consts::TAU / 1.2).sin())
+    };
+
+    let mut wrapper = div()
+        .id("inline-ai-panel")
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+        .w_full()
+        .pl(px(74.))
+        .pt(px(6.))
+        .pb(px(10.))
+        .flex()
+        .flex_col()
+        .gap(px(8.));
+
+    // Stage 2 & 3 · Detached Live Rich-Block Proposal Card (never touches `Document`)
+    if matches!(
+        session.phase,
+        InlineAiPhase::Streaming { .. } | InlineAiPhase::Reviewing
+    ) && !session.proposal.trim().is_empty()
+    {
+        let filament_alpha = match session.phase {
+            InlineAiPhase::Streaming { started_at } => breath(started_at),
+            _ => 0.88,
+        };
+        let preview_content = match writer.prose.parse_markdown_preview(&session.proposal) {
+            Some(node) => render_markdown_preview_blocks(
+                &node,
+                p,
+                writer.prose_size,
+                writer.line_height_ratio,
+                cx,
+            ),
+            None => div()
+                .text_size(px(writer.prose_size))
+                .line_height(relative(writer.line_height_ratio))
+                .text_color(rgb(p.ink))
+                .child(session.proposal.clone())
+                .into_any_element(),
+        };
+        wrapper = wrapper.child(
+            div()
+                .w_full()
+                .flex()
+                .items_stretch()
+                .gap(px(12.))
+                .py(px(6.))
+                .pr(px(10.))
+                .rounded(px(8.))
+                .bg(p.accent_soft(if p.dark { 0.08 } else { 0.04 }))
+                .child(div().w(px(2.5)).flex_shrink_0().rounded_full().bg(Hsla {
+                    a: filament_alpha,
+                    ..rgb(p.accent).into()
+                }))
+                .child(div().flex_1().min_w_0().child(preview_content)),
+        );
+    }
+
+    // Bottom Anchored Action / Prompt Capsule
+    let capsule: AnyElement = match &session.phase {
+        InlineAiPhase::Prompting => {
+            let mut preset_row = div().flex().flex_wrap().items_center().gap(px(6.));
+            if session.is_draft() {
+                for (idx, (label, prompt)) in [
+                    ("起草段落", "根据上下文起草一段清晰自然的 Markdown 正文"),
+                    ("生成大纲", "根据当前主题生成结构清晰的二级/三级标题大纲"),
+                    ("生成对比表格", "根据上下文整理一张简洁的 Markdown 对比表格"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let cmd = prompt.to_owned();
+                    preset_row = preset_row.child(
+                        UiButton::new(("ai-draft-preset", idx), label, fp)
+                            .scale(ButtonScale::Sm)
+                            .tone(ButtonTone::Secondary)
+                            .on_click(cx.listener(move |s, _, w, c| {
+                                s.submit_inline_ai(cmd.clone(), w, c);
+                            })),
+                    );
+                }
+            } else {
+                for (idx, act) in InlineAiAction::presets_for_selection().iter().enumerate() {
+                    let directive = act.directive();
+                    preset_row = preset_row.child(
+                        UiButton::new(("ai-sel-preset", idx), act.label_zh().to_owned(), fp)
+                            .scale(ButtonScale::Sm)
+                            .tone(ButtonTone::Secondary)
+                            .on_click(cx.listener(move |s, _, w, c| {
+                                s.submit_inline_ai(directive.clone(), w, c);
+                            })),
+                    );
+                }
+            }
+
+            div()
+                .w_full()
+                .p(px(10.))
+                .rounded(px(11.))
+                .bg(rgb(fp.paper))
+                .border_1()
+                .border_color(rgb(fp.edge))
+                .shadow_md()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(rgb(fp.accent))
+                                .child(icon("sparkles").with_size(px(15.))),
+                        )
+                        .when_some(writer.inline_ai_prompt.as_ref(), |d, input| {
+                            d.child(
+                                div().flex_1().min_w_0().child(
+                                    UiTextField::new("inline-ai-prompt-field", input, fp)
+                                        .height(32.)
+                                        .recessed()
+                                        .aria_label("AI 指令"),
+                                ),
+                            )
+                        })
+                        .child(
+                            UiButton::new("inline-ai-send", "生成", fp)
+                                .scale(ButtonScale::Sm)
+                                .tone(ButtonTone::Primary)
+                                .on_click(cx.listener(|s, _, w, c| s.submit_inline_ai_input(w, c))),
+                        )
+                        .child(
+                            UiButton::new("inline-ai-cancel", "关闭", fp)
+                                .scale(ButtonScale::Sm)
+                                .tone(ButtonTone::Ghost)
+                                .on_click(cx.listener(|s, _, w, c| s.dismiss_inline_ai(w, c))),
+                        ),
+                )
+                .child(preset_row)
+                .into_any_element()
+        }
+        InlineAiPhase::Thinking { started_at } | InlineAiPhase::Streaming { started_at } => {
+            let dot_alpha = breath(*started_at);
+            let is_thinking = matches!(session.phase, InlineAiPhase::Thinking { .. });
+            let short_inst: String = session.instruction.chars().take(26).collect();
+            let status_text = if is_thinking {
+                format!("正在思索「{short_inst}」…")
+            } else {
+                "正在流式落笔…".into()
+            };
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .px(px(12.))
+                .py(px(7.))
+                .rounded(px(9.))
+                .bg(rgb(fp.paper))
+                .border_1()
+                .border_color(rgb(fp.edge))
+                .shadow_sm()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(div().size(px(6.)).rounded_full().bg(Hsla {
+                            a: dot_alpha,
+                            ..rgb(fp.accent).into()
+                        }))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(fp.muted))
+                                .child(status_text),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(UiKbd::new("Esc", fp).compact())
+                        .child(
+                            UiButton::new("inline-ai-stop", "停止", fp)
+                                .scale(ButtonScale::Sm)
+                                .tone(ButtonTone::Ghost)
+                                .on_click(cx.listener(|s, _, w, c| s.dismiss_inline_ai(w, c))),
+                        ),
+                )
+                .into_any_element()
+        }
+        InlineAiPhase::Reviewing => div()
+            .w_full()
+            .p(px(9.))
+            .rounded(px(10.))
+            .bg(rgb(fp.paper))
+            .border_1()
+            .border_color(rgb(fp.edge))
+            .shadow_md()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                UiButton::new("inline-ai-accept", "采纳 (Tab)", fp)
+                                    .scale(ButtonScale::Sm)
+                                    .tone(ButtonTone::Primary)
+                                    .icon("check")
+                                    .on_click(
+                                        cx.listener(|s, _, w, c| s.accept_inline_ai(false, w, c)),
+                                    ),
+                            )
+                            .when(!session.is_draft(), |d| {
+                                d.child(
+                                    UiButton::new("inline-ai-append", "保留原文并追加", fp)
+                                        .scale(ButtonScale::Sm)
+                                        .tone(ButtonTone::Secondary)
+                                        .on_click(
+                                            cx.listener(|s, _, w, c| {
+                                                s.accept_inline_ai(true, w, c)
+                                            }),
+                                        ),
+                                )
+                            })
+                            .child(
+                                UiButton::new("inline-ai-retry", "再生成", fp)
+                                    .scale(ButtonScale::Sm)
+                                    .tone(ButtonTone::Ghost)
+                                    .icon("refresh")
+                                    .on_click(cx.listener(|s, _, w, c| s.retry_inline_ai(w, c))),
+                            )
+                            .child(
+                                UiButton::new("inline-ai-refine-btn", "继续微调", fp)
+                                    .scale(ButtonScale::Sm)
+                                    .tone(ButtonTone::Ghost)
+                                    .on_click(
+                                        cx.listener(|s, _, w, c| s.focus_inline_ai_refine(w, c)),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        UiButton::new("inline-ai-discard", "放弃 (Esc)", fp)
+                            .scale(ButtonScale::Sm)
+                            .tone(ButtonTone::Ghost)
+                            .on_click(cx.listener(|s, _, w, c| s.dismiss_inline_ai(w, c))),
+                    ),
+            )
+            .when_some(writer.inline_ai_prompt.as_ref(), |d, input| {
+                d.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                UiTextField::new("inline-ai-refine-field", input, fp)
+                                    .height(30.)
+                                    .recessed()
+                                    .aria_label("继续微调指令"),
+                            ),
+                        )
+                        .child(
+                            UiButton::new("inline-ai-refine-send", "微调", fp)
+                                .scale(ButtonScale::Sm)
+                                .tone(ButtonTone::Secondary)
+                                .on_click(cx.listener(|s, _, w, c| s.submit_inline_ai_input(w, c))),
+                        ),
+                )
+            })
+            .into_any_element(),
+        InlineAiPhase::Failed(msg) => div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div().flex_1().min_w_0().child(
+                    UiInlineNotice::new("inline-ai-err", FeedbackTone::Error, msg.clone(), fp)
+                        .on_dismiss(cx.listener(|s, _, w, c| s.dismiss_inline_ai(w, c))),
+                ),
+            )
+            .child(
+                UiButton::new("inline-ai-err-retry", "重试", fp)
+                    .scale(ButtonScale::Sm)
+                    .tone(ButtonTone::Secondary)
+                    .on_click(cx.listener(|s, _, w, c| s.retry_inline_ai(w, c))),
+            )
+            .into_any_element(),
+    };
+
+    wrapper.child(capsule).into_any_element()
+}
+
+/// Ghost Ink Continuation (`Alt+\`): 54%-opacity prose continuation with breathing ink
+/// dot and whisper-quiet `Tab` / `Ctrl+→` / `Esc` action pill.
+fn render_ghost_ink_overlay(
+    writer: &Writer,
+    ghost: &GhostInkSession,
+    p: Palette,
+    cx: &mut Context<Writer>,
+) -> AnyElement {
+    let fp = p.floating();
+    let now = cx.background_executor().now();
+    let dot_alpha = if cx.reduce_motion() {
+        0.8
+    } else {
+        let secs = now
+            .saturating_duration_since(ghost.started_at)
+            .as_secs_f32();
+        0.4 + 0.6 * (0.5 + 0.5 * (secs * std::f32::consts::TAU / 1.2).sin())
+    };
+    let next_hint = if cfg!(target_os = "macos") {
+        "⌘→ 下一句"
+    } else {
+        "Ctrl+→ 下一句"
+    };
+
+    div()
+        .id("ghost-ink-overlay")
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+        .w_full()
+        .pl(px(74.))
+        .pt(px(2.))
+        .pb(px(6.))
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .when(!ghost.text.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(writer.prose_size))
+                            .line_height(relative(writer.line_height_ratio))
+                            .text_color(Hsla {
+                                a: 0.54,
+                                ..rgb(p.ink).into()
+                            })
+                            .child(ghost.text.clone()),
+                    )
+                })
+                .when(ghost.thinking || ghost.streaming, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(div().size(px(5.)).rounded_full().bg(Hsla {
+                                a: dot_alpha,
+                                ..rgb(p.accent).into()
+                            }))
+                            .when(ghost.thinking && ghost.text.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(rgb(p.muted))
+                                        .child("正在续写…"),
+                                )
+                            }),
+                    )
+                }),
+        )
+        .when(!ghost.text.is_empty(), |d| {
+            d.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        UiButton::new("ghost-accept-all", "Tab 采纳全部", fp)
+                            .scale(ButtonScale::Sm)
+                            .tone(ButtonTone::Primary)
+                            .on_click(cx.listener(|s, _, w, c| s.accept_ghost_ink(true, w, c))),
+                    )
+                    .child(
+                        UiButton::new("ghost-accept-sent", next_hint, fp)
+                            .scale(ButtonScale::Sm)
+                            .tone(ButtonTone::Secondary)
+                            .on_click(cx.listener(|s, _, w, c| s.accept_ghost_ink(false, w, c))),
+                    )
+                    .child(
+                        UiButton::new("ghost-dismiss", "Esc 取消", fp)
+                            .scale(ButtonScale::Sm)
+                            .tone(ButtonTone::Ghost)
+                            .on_click(cx.listener(|s, _, _, c| s.dismiss_ghost_ink(c))),
+                    ),
+            )
+        })
+        .into_any_element()
+}
+
+/// Reusable detached native Markdown AST renderer for live Inline AI diff previews
+/// and M4 AI Companion Chat bubbles (completely isolated from `ProseLayout`).
+pub(super) fn render_markdown_preview_blocks(
+    doc: &Node,
+    p: Palette,
+    prose_size: f32,
+    lh_ratio: f32,
+    cx: &App,
+) -> AnyElement {
+    let mono = cx.theme().mono_font_family.clone();
+    let mut col = div().w_full().flex().flex_col().gap(px(6.));
+    for i in 0..doc.child_count() {
+        col = col.child(render_preview_node(
+            doc.child(i),
+            p,
+            prose_size,
+            lh_ratio,
+            &mono,
+        ));
+    }
+    col.into_any_element()
+}
+
+fn render_preview_node(
+    node: &Node,
+    p: Palette,
+    prose_size: f32,
+    lh_ratio: f32,
+    mono: &SharedString,
+) -> AnyElement {
+    match node.ty().name() {
+        "heading" => {
+            let level = node
+                .attrs()
+                .get("level")
+                .and_then(Value::as_u64)
+                .unwrap_or(2) as u8;
+            let scale = match level {
+                1 => 1.45,
+                2 => 1.24,
+                3 => 1.12,
+                _ => 1.0,
+            };
+            div()
+                .w_full()
+                .pt(px(2.))
+                .text_size(px(prose_size * scale))
+                .font_weight(FontWeight::SEMIBOLD)
+                .line_height(relative(1.32))
+                .text_color(rgb(p.ink))
+                .child(node.text_content())
+                .into_any_element()
+        }
+        "codeBlock" => {
+            let lang = node
+                .attrs()
+                .get("language")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            div()
+                .w_full()
+                .rounded(px(7.))
+                .bg(rgb(p.rail))
+                .border_1()
+                .border_color(Hsla {
+                    a: 0.72,
+                    ..rgb(p.edge).into()
+                })
+                .px(px(10.))
+                .py(px(8.))
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .when(!lang.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_size(px(10.5))
+                            .font_family(mono.clone())
+                            .text_color(rgb(p.muted))
+                            .child(lang.to_owned()),
+                    )
+                })
+                .child(
+                    div()
+                        .text_size(px((prose_size * 0.86).clamp(11.5, 14.5)))
+                        .font_family(mono.clone())
+                        .line_height(relative(1.52))
+                        .text_color(rgb(p.ink))
+                        .child(node.text_content()),
+                )
+                .into_any_element()
+        }
+        "blockquote" => {
+            let mut inner = div()
+                .w_full()
+                .pl(px(10.))
+                .py(px(2.))
+                .border_l_2()
+                .border_color(rgb(p.edge))
+                .flex()
+                .flex_col()
+                .gap(px(4.));
+            for i in 0..node.child_count() {
+                inner = inner.child(render_preview_node(
+                    node.child(i),
+                    p,
+                    prose_size,
+                    lh_ratio,
+                    mono,
+                ));
+            }
+            inner.into_any_element()
+        }
+        "bulletList" | "orderedList" | "taskList" => {
+            let ordered = node.ty().name() == "orderedList";
+            let is_task = node.ty().name() == "taskList";
+            let start = node
+                .attrs()
+                .get("start")
+                .and_then(Value::as_u64)
+                .unwrap_or(1);
+            let mut list = div().w_full().flex().flex_col().gap(px(3.));
+            for i in 0..node.child_count() {
+                let item = node.child(i);
+                let marker = if is_task {
+                    let checked = item
+                        .attrs()
+                        .get("checked")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    if checked { "☑" } else { "☐" }.to_owned()
+                } else if ordered {
+                    format!("{}.", start + i as u64)
+                } else {
+                    "•".to_owned()
+                };
+                let mut body = div().flex_1().min_w_0().flex().flex_col().gap(px(2.));
+                for j in 0..item.child_count() {
+                    body = body.child(render_preview_node(
+                        item.child(j),
+                        p,
+                        prose_size,
+                        lh_ratio,
+                        mono,
+                    ));
+                }
+                list = list.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_start()
+                        .gap(px(7.))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(prose_size))
+                                .line_height(relative(lh_ratio))
+                                .text_color(rgb(p.muted))
+                                .child(marker),
+                        )
+                        .child(body),
+                );
+            }
+            list.into_any_element()
+        }
+        "table" => {
+            let mut table = div()
+                .w_full()
+                .rounded(px(7.))
+                .border_1()
+                .border_color(rgb(p.edge))
+                .overflow_hidden()
+                .flex()
+                .flex_col();
+            for r in 0..node.child_count() {
+                let row = node.child(r);
+                let is_hdr = r == 0;
+                let mut row_el = div()
+                    .w_full()
+                    .flex()
+                    .when(is_hdr, |d| d.bg(rgb(p.rail)))
+                    .when(r > 0, |d| d.border_t_1().border_color(rgb(p.edge)));
+                for c_idx in 0..row.child_count() {
+                    let cell = row.child(c_idx);
+                    row_el = row_el.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .px(px(8.))
+                            .py(px(5.))
+                            .when(c_idx > 0, |d| d.border_l_1().border_color(rgb(p.edge)))
+                            .text_size(px((prose_size - 1.).max(12.)))
+                            .when(is_hdr, |d| d.font_weight(FontWeight::SEMIBOLD))
+                            .text_color(rgb(p.ink))
+                            .child(cell.text_content()),
+                    );
+                }
+                table = table.child(row_el);
+            }
+            table.into_any_element()
+        }
+        "horizontalRule" => div()
+            .w_full()
+            .h(px(1.))
+            .my(px(4.))
+            .bg(rgb(p.edge))
+            .into_any_element(),
+        _ => div()
+            .w_full()
+            .text_size(px(prose_size))
+            .line_height(relative(lh_ratio))
+            .text_color(rgb(p.ink))
+            .child(node.text_content())
+            .into_any_element(),
+    }
 }
