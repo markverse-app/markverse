@@ -1300,7 +1300,11 @@ impl Workbench {
                             "./assets/年/月/",
                             "./assets/YYYY/MM/",
                         ),
-                        (LocalImageLayout::CustomDir, "自定义目录", "Custom Folder"),
+                        (
+                            LocalImageLayout::CustomDir,
+                            "固定目录 / 默认图库",
+                            "Fixed / Default Library",
+                        ),
                     ];
                     let mut layout_row = div().flex().flex_wrap().gap(px(6.)).pb(px(6.));
                     for (idx, (layout, zh, en_lbl)) in layout_options.into_iter().enumerate() {
@@ -1412,7 +1416,21 @@ impl Workbench {
                                                 .on_click(cx.listener(|s, _, w, c| {
                                                     s.pick_local_media_dir(w, c);
                                                 })),
-                                            ),
+                                            )
+                                            .when(!media.local_custom_dir.trim().is_empty(), |d| {
+                                                d.child(
+                                                    UiButton::new(
+                                                        "media-reset-dir-btn",
+                                                        if en { "Default" } else { "恢复默认" },
+                                                        fp,
+                                                    )
+                                                    .tone(ButtonTone::Ghost)
+                                                    .scale(ButtonScale::Lg)
+                                                    .on_click(cx.listener(|s, _, w, c| {
+                                                        s.reset_local_media_dir(w, c);
+                                                    })),
+                                                )
+                                            }),
                                     )
                                     .child(
                                         div()
@@ -1422,11 +1440,39 @@ impl Workbench {
                                                 ..rgb(fp.muted).into()
                                             })
                                             .child(if en {
-                                                "Click Choose to pick any local folder, or type a relative template supporting {doc}, {YYYY}, {MM}, {DD}"
+                                                "Pre-filled with MarkVerse's default image library; click Choose to switch folder, or append {doc}, {YYYY}, {MM}, {DD}"
                                             } else {
-                                                "点击「选择目录…」可弹窗选取本地文件夹；也可手填相对路径模板，支持 {doc}、{YYYY}、{MM}、{DD} 变量"
+                                                "默认指向 MarkVerse 系统图片库目录；点击「选择目录…」可切换任意文件夹，也可追加 {doc}、{YYYY}、{MM}、{DD} 子目录模板"
                                             }),
                                     ),
+                            )
+                        })
+                        .when(media.local_layout != LocalImageLayout::CustomDir, |d| {
+                            let default_dir = if self.ephemeral {
+                                "MarkVerse/images".to_owned()
+                            } else {
+                                crate::storage::display_path(
+                                    &crate::media::default_local_media_dir(),
+                                )
+                            };
+                            d.child(
+                                div()
+                                    .pt(px(2.))
+                                    .pb(px(4.))
+                                    .text_size(px(11.))
+                                    .text_color(Hsla {
+                                        a: 0.78,
+                                        ..rgb(fp.muted).into()
+                                    })
+                                    .child(if en {
+                                        format!(
+                                            "Saved documents store images beside the .md file; unsaved drafts use the default library: {default_dir}"
+                                        )
+                                    } else {
+                                        format!(
+                                            "已保存文档按上方规则存在文档同级；未保存的新建草稿自动存入默认图库：{default_dir}"
+                                        )
+                                    }),
                             )
                         })
                         .child(section_heading(

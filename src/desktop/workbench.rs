@@ -363,8 +363,18 @@ impl Workbench {
             cx.subscribe(&media_custom_dir, |s, state, event: &InputEvent, c| {
                 if matches!(event, InputEvent::Change | InputEvent::Blur) {
                     let val = state.read(c).value().trim().to_owned();
-                    if s.prefs.media.local_custom_dir != val {
-                        s.prefs.media.local_custom_dir = val;
+                    let default_display = if s.ephemeral {
+                        "MarkVerse/images".to_owned()
+                    } else {
+                        crate::storage::display_path(&crate::media::default_local_media_dir())
+                    };
+                    let normalized = if val == default_display {
+                        String::new()
+                    } else {
+                        val
+                    };
+                    if s.prefs.media.local_custom_dir != normalized {
+                        s.prefs.media.local_custom_dir = normalized;
                         s.persist_preferences(c);
                     }
                 }

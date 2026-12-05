@@ -55,7 +55,7 @@ impl LocalMediaStore {
                 if let Some(base) = doc_dir {
                     Ok((base.join("assets"), Some("./assets".to_owned())))
                 } else {
-                    Ok((draft_assets_dir(), None))
+                    Ok((default_local_media_dir(), None))
                 }
             }
             LocalImageLayout::DocumentAssets => {
@@ -63,7 +63,7 @@ impl LocalMediaStore {
                     let folder_name = format!("{}.assets", sanitize_filename_stem(stem));
                     Ok((base.join(&folder_name), Some(format!("./{folder_name}"))))
                 } else {
-                    Ok((draft_assets_dir(), None))
+                    Ok((default_local_media_dir(), None))
                 }
             }
             LocalImageLayout::DateSubdir => {
@@ -76,17 +76,13 @@ impl LocalMediaStore {
                         Some(format!("./assets/{yyyy}/{mm}")),
                     ))
                 } else {
-                    Ok((draft_assets_dir().join(&yyyy).join(&mm), None))
+                    Ok((default_local_media_dir().join(&yyyy).join(&mm), None))
                 }
             }
             LocalImageLayout::CustomDir => {
                 let raw = self.custom_dir.trim();
                 if raw.is_empty() {
-                    if let Some(base) = doc_dir {
-                        Ok((base.join("assets"), Some("./assets".to_owned())))
-                    } else {
-                        Ok((draft_assets_dir(), None))
-                    }
+                    Ok((default_local_media_dir(), None))
                 } else {
                     let expanded = expand_local_template(raw, stem);
                     let p = PathBuf::from(&expanded);
@@ -113,7 +109,11 @@ impl LocalMediaStore {
                             Some(format!("./{}", cleaned.replace('\\', "/"))),
                         ))
                     } else {
-                        Ok((draft_assets_dir(), None))
+                        let cleaned = expanded
+                            .trim_start_matches("./")
+                            .trim_start_matches(".\\")
+                            .trim_end_matches(['/', '\\']);
+                        Ok((default_local_media_dir().join(cleaned), None))
                     }
                 }
             }
@@ -121,26 +121,31 @@ impl LocalMediaStore {
     }
 }
 
-fn draft_assets_dir() -> PathBuf {
+/// Durable platform-standard default local image library directory:
+/// - Windows: `%APPDATA%\MarkVerse\images`
+/// - macOS: `~/Library/Application Support/MarkVerse/images`
+/// - Linux: `$XDG_DATA_HOME/markverse/images` (or `~/.local/share/markverse/images`)
+pub fn default_local_media_dir() -> PathBuf {
     #[cfg(target_os = "macos")]
     let base = std::env::var_os("HOME")
         .map(PathBuf::from)
-        .map(|p| p.join("Library/Caches/MarkVerse/draft-assets"));
+        .map(|p| p.join("Library/Application Support/MarkVerse/images"));
     #[cfg(target_os = "windows")]
-    let base = std::env::var_os("LOCALAPPDATA")
+    let base = std::env::var_os("APPDATA")
+        .or_else(|| std::env::var_os("LOCALAPPDATA"))
         .map(PathBuf::from)
-        .map(|p| p.join("MarkVerse/draft-assets"));
+        .map(|p| p.join("MarkVerse").join("images"));
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let base = std::env::var_os("XDG_CACHE_HOME")
+    let base = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME")
                 .map(PathBuf::from)
-                .map(|p| p.join(".cache"))
+                .map(|p| p.join(".local/share"))
         })
-        .map(|p| p.join("markverse/draft-assets"));
+        .map(|p| p.join("markverse/images"));
 
-    base.unwrap_or_else(|| std::env::temp_dir().join("markverse-draft-assets"))
+    base.unwrap_or_else(|| std::env::temp_dir().join("markverse-images"))
 }
 
 impl MediaStore for LocalMediaStore {
@@ -209,7 +214,7 @@ impl MediaStore for LocalMediaStore {
             LocalImageLayout::DateSubdir => "本地存储就绪（按年月归档 ./assets/年/月/）".into(),
             LocalImageLayout::CustomDir => {
                 if self.custom_dir.trim().is_empty() {
-                    "未填写自定义目录，将默认使用 ./assets/".into()
+                    format!("默认本地图库目录：{}", default_local_media_dir().display())
                 } else {
                     format!("自定义本地目录：{}", self.custom_dir.trim())
                 }

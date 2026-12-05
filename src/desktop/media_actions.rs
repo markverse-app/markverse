@@ -86,8 +86,15 @@ impl Workbench {
     /// Sync the media Settings `InputState` controls from `self.prefs.media`.
     pub(super) fn sync_media_inputs_from_prefs(&mut self, w: &mut Window, c: &mut Context<Self>) {
         let media = self.prefs.media.clone();
+        let display_custom_dir = if !media.local_custom_dir.trim().is_empty() {
+            media.local_custom_dir.clone()
+        } else if self.ephemeral {
+            "MarkVerse/images".into()
+        } else {
+            crate::storage::display_path(&crate::media::default_local_media_dir())
+        };
         self.media_custom_dir
-            .update(c, |i, c| i.set_value(media.local_custom_dir, w, c));
+            .update(c, |i, c| i.set_value(display_custom_dir, w, c));
         self.s3_endpoint
             .update(c, |i, c| i.set_value(media.s3.endpoint, w, c));
         self.s3_region
@@ -123,6 +130,20 @@ impl Workbench {
         self.prefs.media.naming = naming;
         c.notify();
         self.persist_preferences(c);
+    }
+
+    /// Reset custom local image directory back to the platform-standard default library.
+    pub(super) fn reset_local_media_dir(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        self.prefs.media.local_custom_dir.clear();
+        let display = if self.ephemeral {
+            "MarkVerse/images".into()
+        } else {
+            crate::storage::display_path(&crate::media::default_local_media_dir())
+        };
+        self.media_custom_dir
+            .update(c, |input, c| input.set_value(display, w, c));
+        self.persist_preferences(c);
+        c.notify();
     }
 
     /// Open native OS folder chooser to select a custom local image storage directory.

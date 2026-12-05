@@ -25,7 +25,7 @@ use std::{
 };
 
 pub use cache::{RemoteImageCache, RemoteImageState};
-pub use local::LocalMediaStore;
+pub use local::{LocalMediaStore, default_local_media_dir};
 pub use s3::{S3_PRESETS, S3MediaStore, S3Preset, s3_preset};
 
 /// Maximum accepted image payload size (20 MiB) to keep memory and disk bounded.
@@ -353,7 +353,11 @@ pub fn preview_local_markdown_path(
         crate::preferences::LocalImageLayout::CustomDir => {
             let raw = prefs.local_custom_dir.trim();
             if raw.is_empty() {
-                "./assets".to_owned()
+                default_local_media_dir()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .trim_end_matches('/')
+                    .to_owned()
             } else {
                 let expanded = expand_local_template(raw, sample_doc_stem);
                 let norm = expanded.replace('\\', "/");
