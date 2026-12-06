@@ -1051,6 +1051,11 @@ pub fn path() -> Option<PathBuf> {
     config_base().map(|p| p.join("MarkVerse/native/appearance.conf"))
 }
 
+/// Directory for user-supplied custom theme palettes (`*.toml`).
+pub fn themes_dir() -> Option<PathBuf> {
+    config_base().map(|p| p.join("MarkVerse/themes"))
+}
+
 /// Legacy MarkGo settings path checked read-only when upgrading to MarkVerse.
 pub fn legacy_path() -> Option<PathBuf> {
     config_base().map(|p| p.join("MarkGo/native/appearance.conf"))

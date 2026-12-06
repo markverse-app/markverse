@@ -391,9 +391,220 @@ pub fn next_sentence_boundary(text: &str) -> usize {
     text.len()
 }
 
+/// One segment of an inline diff between the original selection and an AI proposal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DiffSegment {
+    Equal(String),
+    Removed(String),
+    Added(String),
+}
+
+/// Tokenize mixed CJK/Latin Markdown text into fine-grained diff units:
+/// - ASCII alphanumeric runs stay together as words
+/// - Whitespace runs (spaces/tabs) stay together, newlines stay separate
+/// - CJK ideographs and punctuation become individual tokens for natural Chinese diffs
+fn tokenize_for_diff(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut iter = text.char_indices().peekable();
+    while let Some((start, ch)) = iter.next() {
+        if ch == '\n' {
+            out.push(&text[start..start + 1]);
+        } else if ch.is_ascii_alphanumeric() || ch == '_' {
+            let mut end = start + ch.len_utf8();
+            while let Some(&(i, c)) = iter.peek() {
+                if c.is_ascii_alphanumeric() || c == '_' {
+                    end = i + c.len_utf8();
+                    iter.next();
+                } else {
+                    break;
+                }
+            }
+            out.push(&text[start..end]);
+        } else if ch == ' ' || ch == '\t' {
+            let mut end = start + ch.len_utf8();
+            while let Some(&(i, c)) = iter.peek() {
+                if c == ' ' || c == '\t' {
+                    end = i + c.len_utf8();
+                    iter.next();
+                } else {
+                    break;
+                }
+            }
+            out.push(&text[start..end]);
+        } else {
+            out.push(&text[start..start + ch.len_utf8()]);
+        }
+    }
+    out
+}
+
+fn push_diff_seg(out: &mut Vec<DiffSegment>, seg: DiffSegment) {
+    match (out.last_mut(), seg) {
+        (Some(DiffSegment::Equal(a)), DiffSegment::Equal(b)) => a.push_str(&b),
+        (Some(DiffSegment::Removed(a)), DiffSegment::Removed(b)) => a.push_str(&b),
+        (Some(DiffSegment::Added(a)), DiffSegment::Added(b)) => a.push_str(&b),
+        (_, seg) => out.push(seg),
+    }
+}
+
+fn lcs_diff(a: &[&str], b: &[&str]) -> Vec<DiffSegment> {
+    let m = a.len();
+    let n = b.len();
+    let cols = n + 1;
+    let mut dp = vec![0u32; (m + 1) * cols];
+    for i in (0..m).rev() {
+        for j in (0..n).rev() {
+            dp[i * cols + j] = if a[i] == b[j] {
+                dp[(i + 1) * cols + (j + 1)] + 1
+            } else {
+                dp[(i + 1) * cols + j].max(dp[i * cols + (j + 1)])
+            };
+        }
+    }
+    let mut out = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < m && j < n {
+        if a[i] == b[j] {
+            push_diff_seg(&mut out, DiffSegment::Equal(a[i].to_owned()));
+            i += 1;
+            j += 1;
+        } else if dp[(i + 1) * cols + j] >= dp[i * cols + (j + 1)] {
+            push_diff_seg(&mut out, DiffSegment::Removed(a[i].to_owned()));
+            i += 1;
+        } else {
+            push_diff_seg(&mut out, DiffSegment::Added(b[j].to_owned()));
+            j += 1;
+        }
+    }
+    while i < m {
+        push_diff_seg(&mut out, DiffSegment::Removed(a[i].to_owned()));
+        i += 1;
+    }
+    while j < n {
+        push_diff_seg(&mut out, DiffSegment::Added(b[j].to_owned()));
+        j += 1;
+    }
+    out
+}
+
+/// Compute a bounded inline diff between `original` and `proposal`.
+/// Falls back cleanly to line-level LCS or whole-block diff for huge rewrites so UI frames never stall.
+pub fn compute_inline_diff(original: &str, proposal: &str) -> Vec<DiffSegment> {
+    let orig = original.trim();
+    let prop = proposal.trim();
+    if orig == prop {
+        return if orig.is_empty() {
+            Vec::new()
+        } else {
+            vec![DiffSegment::Equal(orig.to_owned())]
+        };
+    }
+    if orig.is_empty() {
+        return vec![DiffSegment::Added(prop.to_owned())];
+    }
+    if prop.is_empty() {
+        return vec![DiffSegment::Removed(orig.to_owned())];
+    }
+
+    let a = tokenize_for_diff(orig);
+    let b = tokenize_for_diff(prop);
+    // Strip common prefix & suffix first to shrink the DP matrix dramatically.
+    let prefix = a.iter().zip(b.iter()).take_while(|(x, y)| x == y).count();
+    let a_rem = &a[prefix..];
+    let b_rem = &b[prefix..];
+    let suffix = a_rem
+        .iter()
+        .rev()
+        .zip(b_rem.iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count();
+
+    let mut out = Vec::new();
+    if prefix > 0 {
+        let mut s = String::new();
+        for tok in &a[..prefix] {
+            s.push_str(tok);
+        }
+        push_diff_seg(&mut out, DiffSegment::Equal(s));
+    }
+
+    let a_mid = &a_rem[..a_rem.len() - suffix];
+    let b_mid = &b_rem[..b_rem.len() - suffix];
+
+    const MAX_CELLS: usize = 250_000;
+    if a_mid.len().saturating_mul(b_mid.len()) <= MAX_CELLS {
+        for seg in lcs_diff(a_mid, b_mid) {
+            push_diff_seg(&mut out, seg);
+        }
+    } else {
+        // Fallback for giant multi-thousand-word rewrites: line-level LCS or whole mid block.
+        let a_mid_str: String = a_mid.concat();
+        let b_mid_str: String = b_mid.concat();
+        let a_lines: Vec<&str> = a_mid_str.split_inclusive('\n').collect();
+        let b_lines: Vec<&str> = b_mid_str.split_inclusive('\n').collect();
+        if a_lines.len().saturating_mul(b_lines.len()) <= MAX_CELLS {
+            for seg in lcs_diff(&a_lines, &b_lines) {
+                push_diff_seg(&mut out, seg);
+            }
+        } else {
+            if !a_mid_str.is_empty() {
+                push_diff_seg(&mut out, DiffSegment::Removed(a_mid_str));
+            }
+            if !b_mid_str.is_empty() {
+                push_diff_seg(&mut out, DiffSegment::Added(b_mid_str));
+            }
+        }
+    }
+
+    if suffix > 0 {
+        let mut s = String::new();
+        for tok in &a_rem[a_rem.len() - suffix..] {
+            s.push_str(tok);
+        }
+        push_diff_seg(&mut out, DiffSegment::Equal(s));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inline_diff_handles_cjk_english_and_large_fallback() {
+        let segs = compute_inline_diff(
+            "今天天气很好，适合写代码。",
+            "今天天气极佳，适合写 Rust 代码。",
+        );
+        assert!(
+            segs.iter()
+                .any(|s| matches!(s, DiffSegment::Equal(t) if t.contains("今天天气")))
+        );
+        assert!(
+            segs.iter()
+                .any(|s| matches!(s, DiffSegment::Removed(t) if t == "很好"))
+        );
+        assert!(
+            segs.iter()
+                .any(|s| matches!(s, DiffSegment::Added(t) if t == "极佳"))
+        );
+        assert!(
+            segs.iter()
+                .any(|s| matches!(s, DiffSegment::Added(t) if t.contains("Rust")))
+        );
+
+        // Identical text collapses to one Equal segment.
+        assert_eq!(
+            compute_inline_diff("Hello world", "Hello world"),
+            vec![DiffSegment::Equal("Hello world".into())]
+        );
+
+        // Large text exceeds token DP cap and gracefully falls back without panicking.
+        let big_a = "旧段落内容测试句子。\n".repeat(120);
+        let big_b = "新段落内容改写句子。\n".repeat(120);
+        let big_segs = compute_inline_diff(&big_a, &big_b);
+        assert!(!big_segs.is_empty());
+    }
 
     #[test]
     fn strips_accidental_markdown_fences_only() {

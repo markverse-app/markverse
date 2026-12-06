@@ -508,13 +508,285 @@ pub const THEME_FAMILIES: [ThemeFamily; 8] = [
     },
 ];
 
+const MAX_CUSTOM_THEMES: usize = 32;
+const MAX_CUSTOM_THEME_BYTES: u64 = 64 * 1024;
+
+fn parse_hex_color(raw: &str) -> Option<u32> {
+    let s = raw.trim().trim_matches('"').trim_matches('\'').trim();
+    let hex = s
+        .strip_prefix('#')
+        .or_else(|| s.strip_prefix("0x"))
+        .or_else(|| s.strip_prefix("0X"))
+        .unwrap_or(s);
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(hex, 16).ok()
+}
+
+fn unquote_toml_str(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        return inner.to_owned();
+    }
+    if let Some(inner) = trimmed
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+    {
+        return inner.to_owned();
+    }
+    trimmed.to_owned()
+}
+
+#[derive(Default)]
+struct RawPaletteDraft {
+    paper: Option<u32>,
+    rail: Option<u32>,
+    hover: Option<u32>,
+    pressed: Option<u32>,
+    edge: Option<u32>,
+    ink: Option<u32>,
+    muted: Option<u32>,
+    accent: Option<u32>,
+}
+
+impl RawPaletteDraft {
+    fn set(&mut self, key: &str, val: &str) {
+        let Some(rgb) = parse_hex_color(val) else {
+            return;
+        };
+        match key {
+            "paper" => self.paper = Some(rgb),
+            "rail" => self.rail = Some(rgb),
+            "hover" => self.hover = Some(rgb),
+            "pressed" => self.pressed = Some(rgb),
+            "edge" => self.edge = Some(rgb),
+            "ink" => self.ink = Some(rgb),
+            "muted" => self.muted = Some(rgb),
+            "accent" => self.accent = Some(rgb),
+            _ => {}
+        }
+    }
+
+    fn build(&self, id: &'static str, name: &'static str, dark: bool) -> Option<Palette> {
+        let paper = self.paper?;
+        let ink = self.ink?;
+        let accent = self.accent?;
+        let rail = self.rail.unwrap_or_else(|| {
+            if dark {
+                mix_rgb(paper, ink, 0.05)
+            } else {
+                mix_rgb(paper, ink, 0.04)
+            }
+        });
+        let hover = self.hover.unwrap_or_else(|| {
+            if dark {
+                mix_rgb(rail, ink, 0.08)
+            } else {
+                mix_rgb(rail, ink, 0.06)
+            }
+        });
+        let pressed = self.pressed.unwrap_or_else(|| {
+            if dark {
+                mix_rgb(rail, ink, 0.14)
+            } else {
+                mix_rgb(rail, ink, 0.11)
+            }
+        });
+        let edge = self.edge.unwrap_or_else(|| {
+            if dark {
+                mix_rgb(rail, ink, 0.12)
+            } else {
+                mix_rgb(rail, ink, 0.10)
+            }
+        });
+        let muted = self
+            .muted
+            .unwrap_or_else(|| mix_rgb(ink, paper, if dark { 0.34 } else { 0.42 }));
+        Some(Palette {
+            id,
+            name,
+            paper,
+            rail,
+            hover,
+            pressed,
+            edge,
+            ink,
+            muted,
+            accent,
+            dark,
+        })
+    }
+}
+
+/// Parse a user-supplied custom theme TOML file.
+/// Supports `[light]` and `[dark]` sections with hex colors (`#RRGGBB` or `0xRRGGBB`).
+/// Only `paper`, `ink`, and `accent` are required per section; `rail`, `hover`, `pressed`,
+/// `edge`, and `muted` are derived smoothly when omitted.
+pub(crate) fn parse_custom_theme_toml(source: &str, fallback_id: &str) -> Option<ThemeFamily> {
+    let mut id = String::new();
+    let mut name = String::new();
+    let mut name_en = String::new();
+    let mut light = RawPaletteDraft::default();
+    let mut dark = RawPaletteDraft::default();
+    let mut section = "";
+
+    for raw_line in source.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        // Preserve `#RRGGBB` inside quoted values!
+        let line = if raw_line.contains('"') || raw_line.contains('\'') {
+            let trimmed = raw_line.trim();
+            if trimmed.starts_with('#') {
+                ""
+            } else {
+                trimmed
+            }
+        } else {
+            line
+        };
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(sec) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            section = sec.trim();
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim();
+        match section {
+            "" => match key {
+                "id" => id = unquote_toml_str(val),
+                "name" => name = unquote_toml_str(val),
+                "name_en" => name_en = unquote_toml_str(val),
+                _ => {}
+            },
+            "light" => light.set(key, val),
+            "dark" => dark.set(key, val),
+            _ => {}
+        }
+    }
+
+    let final_id = if id.trim().is_empty() {
+        fallback_id.trim().to_owned()
+    } else {
+        id.trim().to_owned()
+    };
+    if final_id.is_empty() || final_id.len() > 64 {
+        return None;
+    }
+    let final_name = if name.trim().is_empty() {
+        final_id.clone()
+    } else {
+        name.trim().to_owned()
+    };
+    let final_name_en = if name_en.trim().is_empty() {
+        final_name.clone()
+    } else {
+        name_en.trim().to_owned()
+    };
+
+    // Validate before leaking static strings so invalid files leak zero bytes.
+    let probe_light = light.build("", "", false);
+    let probe_dark = dark.build("", "", true);
+    if probe_light.is_none() && probe_dark.is_none() {
+        return None;
+    }
+
+    let id_static: &'static str = Box::leak(final_id.into_boxed_str());
+    let name_static: &'static str = Box::leak(final_name.into_boxed_str());
+    let name_en_static: &'static str = Box::leak(final_name_en.into_boxed_str());
+
+    let light_pal = light
+        .build(id_static, name_static, false)
+        .unwrap_or_else(|| {
+            let mut p = THEME_FAMILIES[0].light;
+            p.id = id_static;
+            p.name = name_static;
+            if let Some(d) = probe_dark {
+                p.accent = d.accent;
+            }
+            p
+        });
+    let dark_pal = dark.build(id_static, name_static, true).unwrap_or_else(|| {
+        let mut p = THEME_FAMILIES[0].dark;
+        p.id = id_static;
+        p.name = name_static;
+        if let Some(l) = probe_light {
+            p.accent = l.accent;
+        }
+        p
+    });
+
+    Some(ThemeFamily {
+        id: id_static,
+        name: name_static,
+        name_en: name_en_static,
+        light: light_pal,
+        dark: dark_pal,
+    })
+}
+
+/// All available theme families: the 8 built-in paired themes followed by any valid
+/// user-defined `*.toml` themes loaded from `<config_dir>/MarkVerse/themes/`.
+/// Preview/ephemeral sessions never load external user themes.
+pub fn all_theme_families() -> &'static [ThemeFamily] {
+    static ALL: OnceLock<Vec<ThemeFamily>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        let mut out: Vec<ThemeFamily> = THEME_FAMILIES.to_vec();
+        let ephemeral = std::env::var_os("MARKVERSE_EPHEMERAL").is_some()
+            || std::env::args().any(|a| a == "--preview");
+        if ephemeral {
+            return out;
+        }
+        let Some(dir) = crate::preferences::themes_dir() else {
+            return out;
+        };
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return out;
+        };
+        let mut files: Vec<std::path::PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("toml"))
+            .collect();
+        files.sort();
+        for path in files.into_iter().take(MAX_CUSTOM_THEMES) {
+            let Ok(meta) = std::fs::metadata(&path) else {
+                continue;
+            };
+            if meta.len() > MAX_CUSTOM_THEME_BYTES {
+                continue;
+            }
+            let Ok(content) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let fallback_id = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("custom");
+            if let Some(family) = parse_custom_theme_toml(&content, fallback_id)
+                && !out.iter().any(|existing| existing.id == family.id)
+            {
+                out.push(family);
+            }
+        }
+        out
+    })
+}
+
 pub fn family_index(id: &str) -> usize {
-    THEME_FAMILIES.iter().position(|f| f.id == id).unwrap_or(0)
+    all_theme_families()
+        .iter()
+        .position(|f| f.id == id)
+        .unwrap_or(0)
 }
 
 pub fn resolve_palette(family: usize, dark: bool) -> Palette {
-    THEME_FAMILIES
-        .get(family)
+    let all = all_theme_families();
+    all.get(family)
         .copied()
         .unwrap_or(THEME_FAMILIES[0])
         .resolve(dark)
@@ -1027,5 +1299,58 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn custom_theme_toml_parses_full_minimal_and_rejects_invalid() {
+        let full = r##"
+id = "nord-paper"
+name = "北欧纸"
+name_en = "Nord Paper"
+
+[light]
+paper = "#f7f9fc"
+rail = "#ecf0f6"
+ink = "#2e3440"
+accent = "#5e81ac"
+
+[dark]
+paper = "#2e3440"
+rail = "#252a34"
+ink = "#eceff4"
+accent = "#88c0d0"
+"##;
+        let family = parse_custom_theme_toml(full, "fallback").expect("valid custom theme");
+        assert_eq!(family.id, "nord-paper");
+        assert_eq!(family.name, "北欧纸");
+        assert_eq!(family.name_en, "Nord Paper");
+        assert_eq!(family.light.paper, 0xf7f9fc);
+        assert_eq!(family.light.accent, 0x5e81ac);
+        assert_eq!(family.dark.paper, 0x2e3440);
+        assert_eq!(family.dark.accent, 0x88c0d0);
+        assert!(!family.light.dark);
+        assert!(family.dark.dark);
+
+        // Minimal single-section theme derives missing mode & secondary surfaces cleanly.
+        let minimal = r##"
+[light]
+paper = "#ffffff"
+ink = "#111111"
+accent = "#2563eb"
+"##;
+        let fam2 = parse_custom_theme_toml(minimal, "my-minimal").expect("minimal theme");
+        assert_eq!(fam2.id, "my-minimal");
+        assert_eq!(fam2.light.paper, 0xffffff);
+        assert_eq!(fam2.dark.accent, 0x2563eb);
+
+        // Malformed / invalid hex rejected safely.
+        assert!(parse_custom_theme_toml("not valid toml", "bad").is_none());
+        assert!(
+            parse_custom_theme_toml(
+                "[light]\npaper = \"#zzzzzz\"\nink = \"#111111\"\naccent = \"#2563eb\"",
+                "bad"
+            )
+            .is_none()
+        );
     }
 }

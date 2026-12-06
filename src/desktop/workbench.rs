@@ -1,6 +1,6 @@
 use super::{
     sample_document,
-    theme::{Palette, THEME_FAMILIES, family_index, resolve_palette},
+    theme::{Palette, all_theme_families, family_index, resolve_palette},
     writer::Writer,
 };
 use crate::preferences::{
@@ -319,7 +319,8 @@ impl Workbench {
         self.preferences_writing = true;
         let generation = self.preferences_generation;
         let mut prefs = self.prefs.clone();
-        prefs.theme = THEME_FAMILIES[self.palette].id.into();
+        let families = all_theme_families();
+        prefs.theme = families.get(self.palette).unwrap_or(&families[0]).id.into();
         prefs.prose = self.prose as u8;
         prefs.column = self.column as u16;
         prefs.sidebar_width = self.sidebar_width.round().clamp(
@@ -1928,8 +1929,9 @@ impl Workbench {
         }
     }
     pub fn set_palette(&mut self, index: usize, w: &mut Window, c: &mut Context<Self>) {
-        self.palette = index.min(THEME_FAMILIES.len() - 1);
-        self.prefs.theme = THEME_FAMILIES[self.palette].id.into();
+        let families = all_theme_families();
+        self.palette = index.min(families.len().saturating_sub(1));
+        self.prefs.theme = families[self.palette].id.into();
         self.apply_active_palette(w, c);
         self.persist_preferences(c);
     }
@@ -3304,7 +3306,7 @@ impl Workbench {
                 action: CommandAction::SetAppearance(mode),
             });
         }
-        for (idx, family) in THEME_FAMILIES.iter().enumerate() {
+        for (idx, family) in all_theme_families().iter().enumerate() {
             items.push(CommandItem {
                 icon: "appearance",
                 category: "主题",

@@ -284,6 +284,7 @@ pub struct Writer {
     pub(super) inline_ai_prompt: Option<Entity<gpui_kit::component::input::TextareaState>>,
     pub(super) inline_ai_input_open: bool,
     pub(super) inline_ai_refine_open: bool,
+    pub(super) inline_ai_diff_open: bool,
     pub(super) inline_ai_morph: Option<(std::time::Instant, f32, f32)>,
     pub(super) inline_ai_refine_morph: Option<(std::time::Instant, f32, f32)>,
     inline_ai_prompt_sub: Option<Subscription>,
@@ -564,6 +565,7 @@ impl Writer {
             inline_ai_prompt: None,
             inline_ai_input_open: false,
             inline_ai_refine_open: false,
+            inline_ai_diff_open: false,
             inline_ai_morph: None,
             inline_ai_refine_morph: None,
             inline_ai_prompt_sub: None,
@@ -794,6 +796,7 @@ impl Writer {
         self.inline_ai = Some(session);
         self.inline_ai_input_open = open_input;
         self.inline_ai_refine_open = false;
+        self.inline_ai_diff_open = false;
         self.inline_ai_morph = None;
         self.inline_ai_refine_morph = None;
         if open_input {
@@ -914,6 +917,7 @@ impl Writer {
         session.generation = generation;
         session.begin_thinking(trimmed, abort.clone());
         self.inline_ai_refine_open = false;
+        self.inline_ai_diff_open = false;
         if let Some(input) = &self.inline_ai_prompt {
             input.update(cx, |st, c| st.set_value("", window, c));
         }
@@ -949,6 +953,11 @@ impl Writer {
         }
     }
 
+    pub(super) fn toggle_inline_ai_diff(&mut self, cx: &mut Context<Self>) {
+        self.inline_ai_diff_open = !self.inline_ai_diff_open;
+        cx.notify();
+    }
+
     pub(super) fn accept_inline_ai(
         &mut self,
         append: bool,
@@ -963,6 +972,7 @@ impl Writer {
         };
         self.inline_ai_input_open = false;
         self.inline_ai_refine_open = false;
+        self.inline_ai_diff_open = false;
         session.cancel_inflight();
         let md = session.commit_markdown();
         if md.is_empty() {
@@ -1245,6 +1255,17 @@ impl Writer {
                 self.reveal = false;
                 self.start_smooth_scroll(target_y, cx);
             } else {
+                // On virtualized large documents, immediately jump to the target block's
+                // estimated offset so it enters the rendered viewport on the next frame.
+                if let Some(target_block) = self.prose.top_block_index_at(pos)
+                    && let Some(est_y) = self
+                        .prose_layout
+                        .borrow()
+                        .estimated_y_for_block(target_block)
+                {
+                    self.scroll
+                        .set_offset(point(px(0.), px(-(est_y - 36.0).max(0.0))));
+                }
                 self.jump_to_top = true;
                 self.reveal = true;
                 cx.notify();
@@ -2882,8 +2903,16 @@ impl Render for Writer {
                     .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
-                    .on_scroll(cx.listener(|s, _, _, _| {
+                    .on_scroll(cx.listener(|s, _, _, c| {
                         s.scroll_anim = None;
+                        let layout = s.prose_layout.borrow();
+                        if layout.is_virtualized() {
+                            let cur_y = f32::from(-s.scroll.offset().y).max(0.0);
+                            if (cur_y - layout.last_virtual_scroll_y).abs() >= 240.0 {
+                                drop(layout);
+                                c.notify();
+                            }
+                        }
                     }))
                     .on_hover(cx.listener(|s, hovered: &bool, _, c| {
                         if !*hovered && s.block_drag.is_none() && s.hovered_block.is_some() {

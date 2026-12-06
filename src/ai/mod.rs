@@ -16,7 +16,10 @@ pub mod sse;
 
 pub use chat::{ChatAttachment, ChatConversation, ChatTurn, extract_insertable_markdown};
 pub use context::{ContextBudget, ContextItem, ContextKind, assemble_context_block};
-pub use inline::{GhostInkSession, InlineAiAction, InlineAiPhase, InlineAiSession};
+pub use inline::{
+    DiffSegment, GhostInkSession, InlineAiAction, InlineAiPhase, InlineAiSession,
+    compute_inline_diff,
+};
 pub use provider::{AiProvider, HttpAiProvider};
 pub use registry::{AI_PRESETS, AiProtocol, AiProviderPreset, ai_preset};
 

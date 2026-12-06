@@ -1,6 +1,6 @@
 use super::assets::icon;
 use super::theme::{
-    Palette, THEME_FAMILIES, curated_code_fonts, curated_prose_fonts, curated_ui_fonts,
+    Palette, all_theme_families, curated_code_fonts, curated_prose_fonts, curated_ui_fonts,
     default_mono_font, default_prose_font, default_serif_font, default_ui_font, installed_fonts,
     resolve_code_font, resolve_prose_font, resolve_ui_font,
 };
@@ -2775,7 +2775,7 @@ impl Workbench {
 
     fn theme_swatch_grid(&self, en: bool, cx: &mut Context<Self>) -> Div {
         let mut grid = div().flex().flex_wrap().gap(px(10.)).pb(px(6.));
-        for (index, family) in THEME_FAMILIES.iter().enumerate() {
+        for (index, family) in all_theme_families().iter().enumerate() {
             let theme = family.resolve(self.dark);
             let selected = self.palette == index;
             let hovered = self.hovered_theme == Some(index);

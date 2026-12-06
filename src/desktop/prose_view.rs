@@ -74,26 +74,72 @@ pub(super) struct BlockDrag {
     pub drop_before: usize,
 }
 
+/// Above this top-level block count, `render_prose_canvas` activates viewport virtualization
+/// (rendering only the visible window + generous overscan with measured/estimated spacers).
+pub(super) const VIRTUALIZE_THRESHOLD: usize = 140;
+
 /// Shared layout geometry collected during `prepaint` across all rendered
 /// `TextBlockElement`s in the current frame.
 #[derive(Default)]
 pub(super) struct ProseLayout {
     pub blocks: Vec<TextBlockLayout>,
     pub top_blocks: Vec<(usize, Bounds<Pixels>)>,
+    /// Persistent per-top-level-block height cache (in px) for large-document virtualization.
+    pub measured_heights: Vec<f32>,
+    /// Frame-local `(block_index, min_top, max_bottom)` spans so multi-unit lists accumulate cleanly.
+    frame_block_spans: Vec<(usize, f32, f32)>,
+    pub cached_metrics: (f32, f32),
+    pub total_blocks: usize,
+    pub last_virtual_scroll_y: f32,
 }
 
 impl ProseLayout {
     pub fn clear(&mut self) {
         self.blocks.clear();
         self.top_blocks.clear();
+        self.frame_block_spans.clear();
+    }
+
+    pub fn is_virtualized(&self) -> bool {
+        self.total_blocks > VIRTUALIZE_THRESHOLD
+    }
+
+    pub fn estimated_y_for_block(&self, block_index: usize) -> Option<f32> {
+        if self.measured_heights.is_empty() {
+            return None;
+        }
+        let end = block_index.min(self.measured_heights.len());
+        Some(self.measured_heights[..end].iter().sum())
     }
 
     pub fn push(&mut self, block: TextBlockLayout) {
         self.blocks.push(block);
     }
 
-    pub fn push_top_block(&mut self, index: usize, bounds: Bounds<Pixels>) {
-        self.top_blocks.push((index, bounds));
+    pub fn push_top_block(
+        &mut self,
+        unit_index: usize,
+        block_index: usize,
+        bounds: Bounds<Pixels>,
+    ) {
+        self.top_blocks.push((unit_index, bounds));
+        let top = f32::from(bounds.top());
+        let bottom = f32::from(bounds.bottom());
+        if bottom > top && block_index < self.measured_heights.len() {
+            if let Some(span) = self
+                .frame_block_spans
+                .iter_mut()
+                .rev()
+                .find(|(b, _, _)| *b == block_index)
+            {
+                span.1 = span.1.min(top);
+                span.2 = span.2.max(bottom);
+                self.measured_heights[block_index] = (span.2 - span.1).max(16.0);
+            } else {
+                self.frame_block_spans.push((block_index, top, bottom));
+                self.measured_heights[block_index] = (bottom - top).max(16.0);
+            }
+        }
     }
 
     /// Find the top-level block index under vertical coordinate `y` (flicker-free hover tracking).
@@ -962,6 +1008,7 @@ impl Element for TextBlockElement {
 /// images, code cards, and horizontal rules).
 struct BlockBoundsProbe {
     index: usize,
+    block_index: usize,
     layout: Rc<RefCell<ProseLayout>>,
 }
 
@@ -1001,7 +1048,9 @@ impl Element for BlockBoundsProbe {
         _: &mut Window,
         _: &mut App,
     ) {
-        self.layout.borrow_mut().push_top_block(self.index, bounds);
+        self.layout
+            .borrow_mut()
+            .push_top_block(self.index, self.block_index, bounds);
     }
 
     fn paint(
@@ -1517,6 +1566,7 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
             .items_start()
             .child(BlockBoundsProbe {
                 index: unit_idx,
+                block_index,
                 layout: writer.prose_layout.clone(),
             })
             .child(
@@ -1800,6 +1850,152 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
             .into_any_element()
     };
 
+    let estimate_block_h = |node: &Node| -> f32 {
+        let name = node.ty().name();
+        let col_px = writer.column.max(360.0);
+        let chars_per_line = (col_px / (prose_size * 0.92)).max(18.0);
+        let text_lines = |txt: &str| -> f32 {
+            if txt.is_empty() {
+                return 1.0;
+            }
+            txt.split('\n')
+                .map(|line| {
+                    let w: f32 = line
+                        .chars()
+                        .map(|c| if c.is_ascii() { 0.56 } else { 1.0 })
+                        .sum();
+                    (w / chars_per_line).ceil().max(1.0)
+                })
+                .sum::<f32>()
+                .max(1.0)
+        };
+        match name {
+            "heading" => {
+                let level = node
+                    .attrs()
+                    .get("level")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(2);
+                let mt = match level {
+                    1 => 28.0,
+                    2 => 22.0,
+                    3 => 16.0,
+                    _ => 12.0,
+                };
+                let scale = match level {
+                    1 => 1.85,
+                    2 => 1.44,
+                    3 => 1.22,
+                    _ => 1.08,
+                };
+                mt + text_lines(&node.text_content()) * prose_size * scale * 1.32 + 6.0
+            }
+            "codeBlock" => {
+                let raw = node.attrs().get("raw").and_then(Value::as_str);
+                if raw == Some("html") {
+                    84.0
+                } else {
+                    let lines = node.text_content().lines().count().max(1) as f32;
+                    lines * (prose_size * 0.88 * 1.55) + 46.0
+                }
+            }
+            "bulletList" | "orderedList" | "taskList" => {
+                let mut sum = 6.0;
+                for i in 0..node.child_count() {
+                    let item = node.child(i);
+                    sum += text_lines(&item.text_content()) * prose_size * lh_ratio + 6.0;
+                }
+                sum.max(32.0)
+            }
+            "table" => (node.child_count().max(1) as f32) * 36.0 + 24.0,
+            "horizontalRule" => 29.0,
+            "blockquote" => text_lines(&node.text_content()) * prose_size * lh_ratio + 20.0,
+            _ => text_lines(&node.text_content()) * prose_size * lh_ratio + 13.0,
+        }
+    };
+
+    let drag_units_for_block = |node: &Node| -> usize {
+        match node.ty().name() {
+            "bulletList" | "orderedList" | "taskList" => node.child_count(),
+            _ => 1,
+        }
+    };
+
+    // Viewport virtualization for large documents (> VIRTUALIZE_THRESHOLD top-level blocks).
+    let (vis_start, vis_end, top_spacer_h, bottom_spacer_h) = {
+        let mut layout = writer.prose_layout.borrow_mut();
+        layout.total_blocks = total_blocks;
+        if total_blocks <= VIRTUALIZE_THRESHOLD {
+            if layout.measured_heights.len() != total_blocks {
+                layout.measured_heights.resize(total_blocks, 0.0);
+            }
+            (0, total_blocks, 0.0_f32, 0.0_f32)
+        } else {
+            let metrics = (prose_size, writer.column);
+            if layout.cached_metrics != metrics || layout.measured_heights.len() != total_blocks {
+                layout.cached_metrics = metrics;
+                layout.measured_heights.clear();
+                layout.measured_heights.resize(total_blocks, 0.0);
+            }
+            for (i, h) in layout
+                .measured_heights
+                .iter_mut()
+                .enumerate()
+                .take(total_blocks)
+            {
+                if *h <= 0.0 {
+                    *h = estimate_block_h(doc.child(i));
+                }
+            }
+            let view_h = f32::from(writer.scroll.bounds().size.height).max(900.0);
+            let mut scroll_y = f32::from(-writer.scroll.offset().y).max(0.0);
+            let overscan = (view_h * 1.25).max(1200.0);
+            // If caret/search reveal targets a block outside the current virtualized window,
+            // shift the scroll offset immediately on this frame so it renders with zero lag.
+            if writer.reveal && active_top < total_blocks {
+                let target_y: f32 = layout.measured_heights[..active_top].iter().sum();
+                if target_y < (scroll_y - overscan * 0.5).max(0.0)
+                    || target_y > scroll_y + view_h + overscan * 0.5
+                {
+                    scroll_y = (target_y - view_h * 0.35).max(0.0);
+                    writer.scroll.set_offset(point(px(0.), px(-scroll_y)));
+                }
+            }
+            layout.last_virtual_scroll_y = scroll_y;
+            let win_top = (scroll_y - overscan).max(0.0);
+            let win_bot = scroll_y + view_h + overscan;
+
+            let mut acc = 0.0_f32;
+            let mut start = total_blocks;
+            let mut end = 0usize;
+            let mut top_h = 0.0_f32;
+            let mut bot_h = 0.0_f32;
+            for (i, &h) in layout.measured_heights.iter().enumerate() {
+                let next_acc = acc + h;
+                if next_acc < win_top {
+                    top_h += h;
+                } else if acc <= win_bot {
+                    if start == total_blocks {
+                        start = i;
+                    }
+                    end = i + 1;
+                } else {
+                    bot_h += h;
+                }
+                acc = next_acc;
+            }
+            if start >= end {
+                start = total_blocks.saturating_sub(1);
+                end = total_blocks;
+            }
+            (start, end, top_h, bot_h)
+        }
+    };
+
+    if top_spacer_h > 0.5 {
+        column = column.child(div().w_full().h(px(top_spacer_h)).flex_shrink_0());
+    }
+
     let mut pos = 0usize;
     let mut unit_idx = 0usize;
     let mut code_idx = 0usize;
@@ -1809,6 +2005,11 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
         let child = doc.child(child_index).clone();
         let node_pos = pos;
         let node_size = child.node_size();
+        if child_index < vis_start || child_index >= vis_end {
+            unit_idx += drag_units_for_block(&child);
+            pos += node_size;
+            continue;
+        }
         let dimmed =
             writer.paragraph_focus && writer.caret_placed && !is_empty && child_index != active_top;
         let name = child.ty().name();
@@ -2172,6 +2373,10 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
         }
         unit_idx += 1;
         pos += node_size;
+    }
+
+    if bottom_spacer_h > 0.5 {
+        column = column.child(div().w_full().h(px(bottom_spacer_h)).flex_shrink_0());
     }
 
     column = column.child(ProseTailHook {
@@ -4753,20 +4958,81 @@ fn render_inline_ai_panel(
             InlineAiPhase::Streaming { started_at } => breath(started_at),
             _ => 0.88,
         };
-        let preview_content = match writer.prose.parse_markdown_preview(&session.proposal) {
-            Some(node) => render_markdown_preview_blocks(
-                &node,
-                p,
-                writer.prose_size,
-                writer.line_height_ratio,
-                cx,
-            ),
-            None => div()
+        let preview_content = if writer.inline_ai_diff_open
+            && !session.is_draft()
+            && matches!(session.phase, InlineAiPhase::Reviewing)
+        {
+            let segs =
+                crate::ai::compute_inline_diff(&session.original_text, &session.commit_markdown());
+            let mut full_text = String::new();
+            let mut highlights: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
+            let del_fg: Hsla = rgb(p.danger()).into();
+            let del_bg = Hsla {
+                a: if p.dark { 0.20 } else { 0.11 },
+                ..del_fg
+            };
+            let add_hex = if p.dark { 0x56d364 } else { 0x1a7f37 };
+            let add_fg: Hsla = rgb(add_hex).into();
+            let add_bg = Hsla {
+                a: if p.dark { 0.20 } else { 0.12 },
+                ..add_fg
+            };
+            for seg in segs {
+                match seg {
+                    crate::ai::DiffSegment::Equal(s) => full_text.push_str(&s),
+                    crate::ai::DiffSegment::Removed(s) => {
+                        let start = full_text.len();
+                        full_text.push_str(&s);
+                        highlights.push((
+                            start..full_text.len(),
+                            HighlightStyle {
+                                color: Some(del_fg),
+                                background_color: Some(del_bg),
+                                strikethrough: Some(StrikethroughStyle {
+                                    thickness: px(1.),
+                                    color: Some(del_fg),
+                                }),
+                                ..Default::default()
+                            },
+                        ));
+                    }
+                    crate::ai::DiffSegment::Added(s) => {
+                        let start = full_text.len();
+                        full_text.push_str(&s);
+                        highlights.push((
+                            start..full_text.len(),
+                            HighlightStyle {
+                                color: Some(add_fg),
+                                background_color: Some(add_bg),
+                                ..Default::default()
+                            },
+                        ));
+                    }
+                }
+            }
+            div()
+                .w_full()
                 .text_size(px(writer.prose_size))
                 .line_height(relative(writer.line_height_ratio))
                 .text_color(rgb(p.ink))
-                .child(session.proposal.clone())
-                .into_any_element(),
+                .child(StyledText::new(full_text).with_highlights(highlights))
+                .into_any_element()
+        } else {
+            match writer.prose.parse_markdown_preview(&session.proposal) {
+                Some(node) => render_markdown_preview_blocks(
+                    &node,
+                    p,
+                    writer.prose_size,
+                    writer.line_height_ratio,
+                    cx,
+                ),
+                None => div()
+                    .text_size(px(writer.prose_size))
+                    .line_height(relative(writer.line_height_ratio))
+                    .text_color(rgb(p.ink))
+                    .child(session.proposal.clone())
+                    .into_any_element(),
+            }
         };
         wrapper = wrapper.child(
             div()
@@ -5195,7 +5461,7 @@ fn render_inline_ai_panel(
             let rt = writer.inline_ai_refine_morph_t(cx);
             let pulse = (rt * std::f32::consts::PI).sin();
             let is_morphing = rt > 0.001 && rt < 0.999;
-            let actions_w: f32 = if session.is_draft() { 260.0 } else { 308.0 };
+            let actions_w: f32 = if session.is_draft() { 260.0 } else { 354.0 };
             let refine_w: f32 = 456.0;
             let capsule_w = actions_w + (refine_w - actions_w) * rt;
             let act_stage_w = actions_w - 14.0;
@@ -5300,6 +5566,48 @@ fn render_inline_ai_panel(
                                     .child(icon("refresh").with_size(px(11.5)))
                                     .child("换一版"),
                             )
+                            .when(!session.is_draft(), |d| {
+                                let diff_on = writer.inline_ai_diff_open;
+                                d.child(
+                                    div()
+                                        .id("inline-ai-diff-toggle")
+                                        .h(px(28.))
+                                        .px(px(9.))
+                                        .flex_shrink_0()
+                                        .rounded_full()
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(12.))
+                                        .font_weight(if diff_on {
+                                            FontWeight::MEDIUM
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .when(diff_on, |s| {
+                                            s.bg(fp.accent_soft(if fp.dark { 0.24 } else { 0.14 }))
+                                                .text_color(rgb(fp.accent))
+                                        })
+                                        .when(!diff_on, |s| {
+                                            s.text_color(rgb(fp.muted)).hover(move |h| {
+                                                h.bg(rgb(fp.hover)).text_color(rgb(fp.ink))
+                                            })
+                                        })
+                                        .tooltip(|w, c| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                "切换原文增删对比视图",
+                                            )
+                                            .build(w, c)
+                                        })
+                                        .on_mouse_down(MouseButton::Left, |_, _, c| {
+                                            c.stop_propagation()
+                                        })
+                                        .on_click(
+                                            cx.listener(|s, _, _, c| s.toggle_inline_ai_diff(c)),
+                                        )
+                                        .child("对比"),
+                                )
+                            })
                             .child(
                                 div()
                                     .id("inline-ai-refine-btn")
