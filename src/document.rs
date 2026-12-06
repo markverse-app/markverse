@@ -354,3 +354,91 @@ pub fn byte_to_utf16(text: &str, byte: usize) -> Result<usize, EditError> {
     validate_range(text, &(byte..byte))?;
     Ok(text[..byte].encode_utf16().count())
 }
+
+/// Editorial document statistics following CJK + Latin writing conventions
+/// (each CJK ideograph counts as 1 word; each contiguous Latin/numeric token counts as 1 word).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DocumentStats {
+    pub words: usize,
+    pub cjk_chars: usize,
+    pub latin_words: usize,
+    pub chars_no_space: usize,
+    pub read_minutes: usize,
+}
+
+#[inline]
+fn is_cjk_word_char(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3040..=0x309F // Hiragana
+            | 0x30A0..=0x30FF // Katakana
+            | 0x3400..=0x4DBF // CJK Extension A
+            | 0x4E00..=0x9FFF // CJK Unified Ideographs
+            | 0xAC00..=0xD7AF // Hangul Syllables
+            | 0xF900..=0xFAFF // CJK Compatibility Ideographs
+            | 0x20000..=0x2EBEF // CJK Extensions B-F
+    )
+}
+
+pub fn count_document_stats(text: &str) -> DocumentStats {
+    let mut cjk_chars = 0usize;
+    let mut latin_words = 0usize;
+    let mut chars_no_space = 0usize;
+    let mut in_latin = false;
+
+    for ch in text.chars() {
+        if !ch.is_whitespace() {
+            chars_no_space += 1;
+        }
+        if is_cjk_word_char(ch) {
+            cjk_chars += 1;
+            in_latin = false;
+        } else if ch.is_alphanumeric() {
+            if !in_latin {
+                latin_words += 1;
+                in_latin = true;
+            }
+        } else if (ch == '\'' || ch == '-' || ch == '’') && in_latin {
+            // Keep contractions & hyphenated words (e.g. "don't", "local-first") as one word.
+        } else {
+            in_latin = false;
+        }
+    }
+
+    let words = cjk_chars + latin_words;
+    let read_minutes = if words == 0 {
+        0
+    } else {
+        ((cjk_chars as f32 / 300.0) + (latin_words as f32 / 220.0))
+            .ceil()
+            .max(1.0) as usize
+    };
+    DocumentStats {
+        words,
+        cjk_chars,
+        latin_words,
+        chars_no_space,
+        read_minutes,
+    }
+}
+
+#[cfg(test)]
+mod stats_tests {
+    use super::*;
+
+    #[test]
+    fn counts_cjk_latin_and_mixed_prose_accurately() {
+        assert_eq!(count_document_stats(""), DocumentStats::default());
+
+        let mixed = count_document_stats("MarkVerse 是一款 local-first 的 Rust Markdown 编辑器。");
+        assert_eq!(mixed.cjk_chars, 7); // 是 一 款 的 编 辑 器
+        assert_eq!(mixed.latin_words, 4); // MarkVerse, local-first, Rust, Markdown
+        assert_eq!(mixed.words, 11);
+        assert_eq!(mixed.read_minutes, 1);
+
+        let en = count_document_stats("Hello world! Don't panic — write clean Rust.");
+        assert_eq!(en.cjk_chars, 0);
+        assert_eq!(en.latin_words, 7);
+        assert_eq!(en.words, 7);
+    }
+}

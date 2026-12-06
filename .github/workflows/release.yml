@@ -1,0 +1,105 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag name (e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify core checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup show active-toolchain
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --no-default-features --all-targets -- -D warnings
+      - run: cargo test --locked --no-default-features
+
+  package:
+    name: Package (${{ matrix.label }})
+    needs: verify
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            label: macos-arm64
+          - os: windows-latest
+            label: windows-x64
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup show active-toolchain
+      - name: Resolve release tag
+        id: meta
+        shell: bash
+        run: |
+          if [ -n "${{ inputs.tag }}" ]; then
+            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build and bundle macOS release
+        if: runner.os == 'macOS'
+        run: |
+          scripts/bundle-macos.sh --release
+          mkdir -p dist
+          cp build/MarkVerse-macos.zip "dist/MarkVerse-${{ steps.meta.outputs.tag }}-macos-arm64.zip"
+          hdiutil create -volname "MarkVerse" -srcfolder "build/MarkVerse.app" -ov -format UDZO \
+            "dist/MarkVerse-${{ steps.meta.outputs.tag }}-macos-arm64.dmg"
+      - name: Build and bundle Windows release
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          scripts/bundle-windows.ps1 -Release
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item build/MarkVerse-windows.zip "dist/MarkVerse-${{ steps.meta.outputs.tag }}-windows-x64.zip" -Force
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.label }}
+          path: dist/*
+          if-no-files-found: error
+
+  draft-release:
+    name: Publish draft GitHub Release
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Download packaged artifacts
+        uses: actions/download-artifact@v5
+        with:
+          path: dist
+          pattern: release-*
+          merge-multiple: true
+      - name: Generate SHA-256 checksums
+        working-directory: dist
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          gh release create "$TAG" dist/* \
+            --draft \
+            --title "MarkVerse $TAG" \
+            --generate-notes

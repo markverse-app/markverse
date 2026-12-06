@@ -2398,6 +2398,46 @@ impl Workbench {
         })
         .detach();
     }
+    pub(super) fn open_custom_themes_folder(&mut self, cx: &mut Context<Self>) {
+        if self.ephemeral {
+            self.notice = Some("预览模式下不访问本地主题目录".into());
+            cx.notify();
+            return;
+        }
+        let Some(dir) = crate::preferences::themes_dir() else {
+            self.notice = Some("无法定位本地配置目录".into());
+            cx.notify();
+            return;
+        };
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            self.notice = Some(format!("无法创建主题目录：{err}"));
+            cx.notify();
+            return;
+        }
+        let sample = dir.join("nord-paper.toml.example");
+        if !sample.exists() {
+            let template = r##"# Rename this file to `nord-paper.toml` and restart MarkVerse to load it.
+id = "nord-paper"
+name = "北欧纸"
+name_en = "Nord Paper"
+
+[light]
+paper = "#f7f9fc"
+rail = "#ecf0f6"
+ink = "#2e3440"
+accent = "#5e81ac"
+
+[dark]
+paper = "#2e3440"
+rail = "#252a34"
+ink = "#eceff4"
+accent = "#88c0d0"
+"##;
+            let _ = std::fs::write(&sample, template);
+        }
+        self.reveal_in_file_manager(&dir);
+    }
+
     pub(super) fn reveal_in_file_manager(&self, path: &std::path::Path) {
         #[cfg(target_os = "windows")]
         {

@@ -872,6 +872,32 @@ impl Workbench {
                         fp,
                     ))
                     .child(self.theme_swatch_grid(en, cx))
+                    .child(setting_row(
+                        if en {
+                            "Custom Themes"
+                        } else {
+                            "自定义主题"
+                        },
+                        if en {
+                            "Drop .toml palette files into the themes folder and restart MarkVerse"
+                        } else {
+                            "将 .toml 配色文件放入主题目录后重启生效（附示例模板）"
+                        },
+                        fp,
+                        UiButton::new(
+                            "settings-open-themes-dir",
+                            if en {
+                                "Open Folder"
+                            } else {
+                                "打开主题目录"
+                            },
+                            fp,
+                        )
+                        .scale(ButtonScale::Sm)
+                        .tone(ButtonTone::Secondary)
+                        .icon("folder")
+                        .on_click(cx.listener(|s, _, _, c| s.open_custom_themes_folder(c))),
+                    ))
                     .child(div().h(px(6.)))
                     .child(setting_row(
                         if en { "Language" } else { "界面语言" },

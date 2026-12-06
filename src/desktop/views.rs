@@ -1728,8 +1728,24 @@ impl Workbench {
         let dirty = tab.dirty(cx);
         let source_mode = writer.editor.source_mode();
         let read_only = writer.read_only;
-        let chars = source.chars().count();
-        let read_mins = ((chars as f32) / 380.).ceil().max(1.) as usize;
+        let stats = crate::document::count_document_stats(source);
+        let words_label = if stats.cjk_chars == 0 && stats.latin_words > 0 {
+            format!("{} 词", stats.words)
+        } else {
+            format!("{} 字", stats.words)
+        };
+        let stats_tooltip = if stats.words == 0 {
+            "空白文档".to_owned()
+        } else {
+            format!(
+                "字数：{}（中文 {} · 英文词 {}）· 非空字符 {} · 预计阅读 {} 分钟",
+                stats.words,
+                stats.cjk_chars,
+                stats.latin_words,
+                stats.chars_no_space,
+                stats.read_minutes
+            )
+        };
         let status = self
             .session_error
             .clone()
@@ -1914,10 +1930,20 @@ impl Workbench {
                                 })),
                         )
                     })
-                    .when(read_only && chars > 0, |d| {
-                        d.child(div().child(format!("约 {read_mins} 分钟")))
+                    .when(read_only && stats.read_minutes > 0, |d| {
+                        d.child(div().child(format!("约 {} 分钟", stats.read_minutes)))
                     })
-                    .child(div().w(px(68.)).text_right().child(format!("{chars} 字")))
+                    .child(
+                        div()
+                            .id("footer-word-stats")
+                            .min_w(px(64.))
+                            .text_right()
+                            .tooltip(move |w, c| {
+                                gpui_kit::component::tooltip::Tooltip::new(stats_tooltip.clone())
+                                    .build(w, c)
+                            })
+                            .child(words_label),
+                    )
                     .when(!read_only, |d| {
                         d.child(div().w(px(58.)).text_right().child(format!("第 {line} 行")))
                     }),
