@@ -400,6 +400,7 @@ pub struct Preferences {
     // ── Writing ─────────────────────────────────────────────────────────────
     pub auto_quiet_chrome: bool,
     pub paragraph_focus: bool,
+    pub focus_mode: bool,
     pub typewriter: bool,
     pub auto_pairs: bool,
     /// Code-block Tab indentation width (`2` | `4`).
@@ -442,6 +443,7 @@ impl Default for Preferences {
             prune_empty_dirs: true,
             auto_quiet_chrome: true,
             paragraph_focus: false,
+            focus_mode: false,
             typewriter: false,
             auto_pairs: true,
             tab_size: 2,
@@ -613,6 +615,7 @@ impl Preferences {
                 "paragraph_focus" => {
                     result.paragraph_focus = value.parse().map_err(io::Error::other)?
                 }
+                "focus_mode" => result.focus_mode = value.parse().map_err(io::Error::other)?,
                 "typewriter" => result.typewriter = value.parse().map_err(io::Error::other)?,
                 "auto_pairs" => result.auto_pairs = value.parse().map_err(io::Error::other)?,
                 "tab_size" => {
@@ -773,6 +776,7 @@ hide_md_ext={}\n\
 prune_empty_dirs={}\n\
 auto_quiet_chrome={}\n\
 paragraph_focus={}\n\
+focus_mode={}\n\
 typewriter={}\n\
 auto_pairs={}\n\
 tab_size={}\n\
@@ -822,6 +826,7 @@ ai_system_prompt={}\n",
             self.prune_empty_dirs,
             self.auto_quiet_chrome,
             self.paragraph_focus,
+            self.focus_mode,
             self.typewriter,
             self.auto_pairs,
             self.tab_size,
@@ -1016,7 +1021,7 @@ impl Store {
             Err(error) => Err(error),
         }
     }
-    pub fn write(mut self, preferences: Preferences) -> io::Result<Self> {
+    pub fn write_in_place(&mut self, preferences: Preferences) -> io::Result<()> {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -1026,6 +1031,10 @@ impl Store {
         } else {
             storage::create(&self.path, source)?
         });
+        Ok(())
+    }
+    pub fn write(mut self, preferences: Preferences) -> io::Result<Self> {
+        self.write_in_place(preferences)?;
         Ok(self)
     }
 }
@@ -1098,6 +1107,7 @@ mod tests {
             prune_empty_dirs: false,
             auto_quiet_chrome: false,
             paragraph_focus: true,
+            focus_mode: true,
             typewriter: true,
             auto_pairs: false,
             tab_size: 4,
@@ -1163,5 +1173,27 @@ mod tests {
 
         let with_future = format!("{encoded}future_flag=true\n");
         assert_eq!(Preferences::parse(&with_future).unwrap(), prefs);
+    }
+
+    #[test]
+    fn store_write_in_place_survives_transient_error() {
+        let dir =
+            std::env::temp_dir().join(format!("markverse-prefs-recover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("appearance.conf");
+        let (mut store, mut prefs) = Store::load(path.clone()).unwrap();
+
+        // Create a directory at `path` to force a write failure, then remove it
+        // and confirm the same Store still saves cleanly afterward.
+        std::fs::create_dir_all(&path).unwrap();
+        prefs.focus_mode = true;
+        assert!(store.write_in_place(prefs.clone()).is_err());
+
+        std::fs::remove_dir_all(&path).unwrap();
+        store.write_in_place(prefs.clone()).unwrap();
+        let (_, reloaded) = Store::load(path).unwrap();
+        assert!(reloaded.focus_mode);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

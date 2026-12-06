@@ -367,6 +367,36 @@ pub fn add_row_after() -> BoxCommand {
     add_row_command(true)
 }
 
+/// Inserts a new row directly below the current row and moves the caret into
+/// the new row's first cell. Bound to `Enter` inside table cells so pressing
+/// Enter never splits a cell paragraph and degrades a GFM pipe table to HTML.
+pub fn add_row_after_and_enter() -> BoxCommand {
+    command(|state, dispatch| {
+        if !is_in_table(state) {
+            return false;
+        }
+        let Some(rect) = selected_rect(state) else {
+            return false;
+        };
+        with_tr(state, dispatch, |tr| {
+            let insert_row = rect.rect.bottom;
+            add_row(tr, &rect, insert_row);
+            if let Some(table) = tr.doc().node_at(rect.table_start - 1) {
+                let mut offset = 0usize;
+                for i in 0..insert_row.min(table.child_count()) {
+                    offset += table.child(i).node_size();
+                }
+                let new_row_pos = rect.table_start + offset;
+                if let Ok(resolved) = tr.doc().resolve(new_row_pos + 1) {
+                    tr.set_selection(Selection::near(&resolved, 1));
+                }
+            }
+            tr.scroll_into_view();
+            true
+        })
+    })
+}
+
 /// Removes row `row` of the table `rect` describes, in `tr`: cells
 /// spanning into it from above get shorter, cells starting in it and
 /// spanning below move down a row.

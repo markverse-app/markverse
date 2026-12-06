@@ -250,6 +250,7 @@ pub struct Workbench {
     _subscriptions: Vec<Subscription>,
     preferences_generation: u64,
     pub(super) preferences_writing: bool,
+    pub(super) window_handle: gpui::AnyWindowHandle,
     pub(super) journal: Option<Arc<std::sync::Mutex<crate::session::OrderedJournal>>>,
     pub(super) session_loading: bool,
     pub(super) restoring: bool,
@@ -332,22 +333,17 @@ impl Workbench {
         prefs.serif = self.serif;
         prefs.system = prefs.appearance == AppearanceMode::System;
         prefs.paragraph_focus = self.paragraph_focus;
+        prefs.focus_mode = self.focus_mode;
         prefs.typewriter = self.typewriter;
         self.prefs = prefs.clone();
         let job = c.background_executor().spawn(async move {
             let mut guard = shared
                 .lock()
                 .map_err(|_| std::io::Error::other("设置存储锁异常"))?;
-            let Some(store) = guard.take() else {
+            let Some(store) = guard.as_mut() else {
                 return Err(std::io::Error::other("设置尚未加载"));
             };
-            match store.write(prefs) {
-                Ok(updated) => {
-                    *guard = Some(updated);
-                    Ok(())
-                }
-                Err(error) => Err(error),
-            }
+            store.write_in_place(prefs)
         });
         c.spawn(async move |this, c| {
             let result = job.await;
@@ -744,6 +740,7 @@ impl Workbench {
             _subscriptions: subscriptions,
             preferences_generation: 0,
             preferences_writing: false,
+            window_handle: window.window_handle(),
             journal: None,
             session_loading: !preview,
             restoring: true,
@@ -1139,7 +1136,7 @@ impl Workbench {
         if self.tabs.iter().any(|t| t.dirty(c)) {
             self.show_panel(Panel::Exit, w, c);
             false
-        } else if self.ephemeral {
+        } else if self.ephemeral || self.journal.is_none() {
             true
         } else {
             self.keep_and_quit(w, c);
@@ -1896,6 +1893,7 @@ impl Workbench {
             ),
         };
         self.paragraph_focus = prefs.paragraph_focus;
+        self.focus_mode = prefs.focus_mode;
         self.typewriter = prefs.typewriter;
         self.toc_pinned = prefs.toc_auto_open;
         self.prefs = prefs;
@@ -2338,8 +2336,19 @@ impl Workbench {
     ) {
         self.typing_quiet = false;
         self.panel = None;
-        self.writer()
-            .update(c, |writer, c| writer.mode(source, read_only, w, c));
+        let load_err = self.writer().update(c, |writer, c| {
+            writer.mode(source, read_only, w, c);
+            if !source {
+                writer.prose.load_error().map(str::to_owned)
+            } else {
+                None
+            }
+        });
+        if let Some(err) = load_err {
+            self.notice = Some(format!(
+                "当前文档暂不支持可视化解析，已保持源码模式（{err}）"
+            ));
+        }
         c.notify();
     }
     pub(super) fn set_autosave(&mut self, on: bool, c: &mut Context<Self>) {
@@ -2498,16 +2507,37 @@ impl Workbench {
             self.dismiss(w, c);
             return;
         }
-        if new_path.exists() {
-            self.entry_error = Some("目标位置已存在同名文件或文件夹".into());
-            c.notify();
-            return;
-        }
         let old_c = old_path.clone();
         let new_c = new_path.clone();
-        let worker = c
-            .background_executor()
-            .spawn(async move { std::fs::rename(&old_c, &new_c) });
+        let worker = c.background_executor().spawn(async move {
+            if new_c.try_exists()? {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "目标位置已存在同名文件或文件夹",
+                ));
+            }
+            if old_c.is_file() {
+                match std::fs::hard_link(&old_c, &new_c) {
+                    Ok(()) => return std::fs::remove_file(&old_c),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::AlreadyExists,
+                            "目标位置已存在同名文件或文件夹",
+                        ));
+                    }
+                    Err(_) => {
+                        // Cross-device or filesystem without hard links: re-check then rename.
+                        if new_c.try_exists()? {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::AlreadyExists,
+                                "目标位置已存在同名文件或文件夹",
+                            ));
+                        }
+                    }
+                }
+            }
+            std::fs::rename(&old_c, &new_c)
+        });
         c.spawn_in(w, async move |this, c| {
             let result = worker.await;
             let _ = this.update_in(c, |s, w, c| match result {
@@ -3086,7 +3116,7 @@ accent = "#88c0d0"
                             if let Ok(fresh) = storage::open(&path)
                                 && fresh.source != last_disk
                             {
-                                updates.push((id, fresh, rev, was_dirty));
+                                updates.push((id, fresh, last_disk, rev, was_dirty));
                             }
                         }
                         updates
@@ -3096,11 +3126,20 @@ accent = "#88c0d0"
                     continue;
                 }
                 let ok = this.update_in(cx, |s, w, c| {
-                    for (id, fresh, rev, _was_dirty) in changed {
+                    for (id, fresh, last_disk, rev, _was_dirty) in changed {
                         let Some(idx) = s.tabs.iter().position(|t| t.id == id) else {
                             continue;
                         };
                         if s.tabs[idx].saving {
+                            continue;
+                        }
+                        // Reject stale disk reads if a save finished while the
+                        // watcher worker was reading the previous disk bytes.
+                        if !s.tabs[idx]
+                            .file
+                            .as_ref()
+                            .is_some_and(|f| f.source == last_disk)
+                        {
                             continue;
                         }
                         let cur_rev = s.tabs[idx].writer.read(c).editor.document.revision();
@@ -3703,6 +3742,9 @@ fn find_headless_browser() -> Option<PathBuf> {
 }
 
 fn render_html_to_pdf(html: &str, dest: &std::path::Path) -> Result<(), String> {
+    if dest.exists() {
+        return Err("此位置已有文件，请选择新名称".to_owned());
+    }
     let browser = find_headless_browser().ok_or_else(|| {
         "未检测到本机 Edge / Chrome / Chromium，无法直接生成 PDF（可使用「在浏览器中打印…」或「导出主题化 HTML…」）".to_owned()
     })?;
@@ -3710,7 +3752,9 @@ fn render_html_to_pdf(html: &str, dest: &std::path::Path) -> Result<(), String> 
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    let temp_html = std::env::temp_dir().join(format!("markverse-pdf-{stamp}.html"));
+    let pid = std::process::id();
+    let temp_html = std::env::temp_dir().join(format!("markverse-pdf-{pid}-{stamp}.html"));
+    let temp_pdf = std::env::temp_dir().join(format!("markverse-pdf-{pid}-{stamp}.pdf"));
     std::fs::write(&temp_html, html).map_err(|e| format!("写入临时 HTML 失败：{e}"))?;
     let html_url = url::Url::from_file_path(&temp_html)
         .map_err(|_| "无法构造临时 HTML 文件地址".to_owned())?;
@@ -3719,7 +3763,7 @@ fn render_html_to_pdf(html: &str, dest: &std::path::Path) -> Result<(), String> 
     cmd.arg("--headless=new")
         .arg("--disable-gpu")
         .arg("--no-pdf-header-footer")
-        .arg(format!("--print-to-pdf={}", dest.display()))
+        .arg(format!("--print-to-pdf={}", temp_pdf.display()))
         .arg(html_url.as_str())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
@@ -3728,14 +3772,55 @@ fn render_html_to_pdf(html: &str, dest: &std::path::Path) -> Result<(), String> 
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let status = cmd
-        .status()
-        .map_err(|e| format!("启动 PDF 渲染器失败：{e}"));
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = std::fs::remove_file(&temp_html);
+            return Err(format!("启动 PDF 渲染器失败：{e}"));
+        }
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Ok(st),
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break Err("PDF 渲染超时（30 秒），请重试或使用「在浏览器中打印…」".to_owned());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => break Err(format!("等待 PDF 渲染器失败：{e}")),
+        }
+    };
     let _ = std::fs::remove_file(&temp_html);
-    let status = status?;
-    if status.success() && dest.is_file() {
-        Ok(())
-    } else {
-        Err("PDF 生成未成功完成，请重试或使用「在浏览器中打印…」".into())
+    let status = match status {
+        Ok(st) => st,
+        Err(err) => {
+            let _ = std::fs::remove_file(&temp_pdf);
+            return Err(err);
+        }
+    };
+    if !status.success() || !temp_pdf.is_file() {
+        let _ = std::fs::remove_file(&temp_pdf);
+        return Err("PDF 生成未成功完成，请重试或使用「在浏览器中打印…」".into());
     }
+    let write_res = (|| -> std::io::Result<()> {
+        let mut src = std::fs::File::open(&temp_pdf)?;
+        let mut out = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(dest)?;
+        std::io::copy(&mut src, &mut out)?;
+        out.sync_all()
+    })();
+    let _ = std::fs::remove_file(&temp_pdf);
+    write_res.map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            "此位置已有文件，请选择新名称".to_owned()
+        } else {
+            format!("写入目标 PDF 失败：{e}")
+        }
+    })
 }

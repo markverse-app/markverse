@@ -5,7 +5,7 @@ MarkVerse is a local-first Markdown editor written entirely in Rust with GPUI Ki
 ## Engineering boundaries
 
 - `document` owns canonical UTF-8 Markdown, source selection, undo/redo and composition staging. Snapshots exclude preedit.
-- `markdown`, `projection`, `editing` discover parser-confirmed ranges and turn editing into source transactions. Never round-trip through a rich-text serializer.
+- `markdown`, `projection`, `editing` discover parser-confirmed ranges and turn source-mode editing into source transactions; `prose_engine` / `rich_editor` drive visual editing with block-level source splicing so untouched blocks stay byte-identical and edited blocks preserve marker spelling, info suffixes and line endings.
 - `desktop/` owns GPUI views, native input, workbench, navigation and recovery coordination. Confirm APIs against pinned dependency source.
 - `storage` owns bounded reads and guarded file writes. Run I/O on workers; reject stale reloads. Save-as never overwrites an existing destination.
 - `session` owns bounded, versioned, ordered checkpoints. Recovery never writes user documents; unknown journals and changed originals must remain intact.
@@ -19,7 +19,7 @@ Read [DESIGN.md](DESIGN.md) before visible changes. It is the single design auth
 
 - Follow shared dimensions, semantic colors, original vectors and 40 DIP targets. Preserve square lower tab corners and the page silhouette.
 - Default to visual editing. Source/reading belong in View; retain each tab's selection, history and useful scroll.
-- Synchronize Kit/Base colors through `Theme::update`. Prose preferences must not resize controls. Check all twelve themes after shared changes.
+- Synchronize Kit/Base colors through `Theme::update`. Prose preferences must not resize controls. Check all 8 paired Light/Dark theme families (16 palettes) after shared changes.
 - Formatting, task/link/code operations use one undoable source transaction and return writing focus. Preserve original marker spelling, info suffixes and line endings.
 - Boundary edits repair paired inline/fence syntax; literal fences typed into code extend together.
 - Slash only opens on a typed slash in an empty ordinary paragraph, yields to composition and fits complete rows.

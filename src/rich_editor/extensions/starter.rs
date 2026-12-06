@@ -255,6 +255,8 @@ pub mod nodes {
                 // text is that source, written back as it was.
                 attrs: vec![
                     ("language".into(), attr(Some(Value::Null))),
+                    ("meta".into(), attr(Some(Value::Null))),
+                    ("fence".into(), attr(Some(Value::Null))),
                     ("raw".into(), attr(Some(Value::Null))),
                 ],
                 ..Default::default()
@@ -353,7 +355,10 @@ pub mod nodes {
                 })],
                 content: Some("listItem+".into()),
                 group: Some("block list".into()),
-                attrs: vec![("start".into(), attr(Some(Value::from(1))))],
+                attrs: vec![
+                    ("start".into(), attr(Some(Value::from(1)))),
+                    ("delimiter".into(), attr(Some(Value::Null))),
+                ],
                 // The editor's view numbers its items from `start`.
                 extra: [
                     ("listMarker".to_owned(), Value::from("ordered")),
@@ -374,6 +379,7 @@ pub mod nodes {
                 parse_dom: vec![ParseRule::tag("ul")],
                 content: Some("listItem+".into()),
                 group: Some("block list".into()),
+                attrs: vec![("marker".into(), attr(Some(Value::Null)))],
                 // The editor's view marks its items with bullets.
                 extra: [("listMarker".to_owned(), Value::from("bullet"))].into(),
                 ..Default::default()

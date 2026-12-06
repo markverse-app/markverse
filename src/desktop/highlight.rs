@@ -74,12 +74,13 @@ fn hash(text: &str) -> u64 {
 }
 
 struct Entry {
+    lang: u64,
     content: u64,
     dark: bool,
     tokens: Vec<Token>,
 }
 
-/// Per-block token cache keyed by content hash and appearance.
+/// Per-block token cache keyed by language, content hash and appearance.
 #[derive(Default)]
 pub struct Highlights {
     entries: RefCell<HashMap<usize, Entry>>,
@@ -95,12 +96,13 @@ impl Highlights {
         body: &str,
         dark: bool,
     ) -> Option<Vec<Token>> {
+        let lang = hash(language);
         let content = hash(body);
         if let Some(tokens) = self
             .entries
             .borrow()
             .get(&index)
-            .filter(|e| e.content == content && e.dark == dark)
+            .filter(|e| e.lang == lang && e.content == content && e.dark == dark)
             .map(|e| e.tokens.clone())
         {
             return Some(tokens);
@@ -109,11 +111,30 @@ impl Highlights {
         self.entries.borrow_mut().insert(
             index,
             Entry {
+                lang,
                 content,
                 dark,
                 tokens: tokens.clone(),
             },
         );
         Some(tokens)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cache_invalidates_when_language_changes() {
+        let cache = Highlights::default();
+        let body = "fn main() { let x = 1; }";
+        let plain = cache.tokens(0, "txt", body, false).unwrap();
+        let rust = cache.tokens(0, "rust", body, false).unwrap();
+        assert_ne!(
+            plain.len(),
+            rust.len(),
+            "changing language with identical body must re-highlight instead of returning stale tokens"
+        );
     }
 }

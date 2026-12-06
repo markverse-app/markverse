@@ -1493,7 +1493,9 @@ impl ProseEngine {
         let Ok(rpos) = self.state.doc().resolve(sel.head()) else {
             return false;
         };
-        rpos.parent().ty().name() == "paragraph" && rpos.parent().content().size() == 0
+        rpos.depth == 1
+            && rpos.parent().ty().name() == "paragraph"
+            && rpos.parent().content().size() == 0
     }
 
     /// Extract active `/query` from the current paragraph up to the caret.
@@ -1507,7 +1509,7 @@ impl ProseEngine {
             return None;
         }
         let text = rpos.parent().text_content();
-        let byte_head = u16_offset_to_byte(&text, rpos.parent_offset);
+        let byte_head = pm_offset_to_text_byte(rpos.parent(), rpos.parent_offset);
         text[..byte_head]
             .strip_prefix('/')
             .filter(|q| q.len() < 48 && !q.contains(' '))
@@ -1549,8 +1551,9 @@ impl ProseEngine {
             return self.move_horizontal(forward, extend);
         }
         let block_start = rpos.start(rpos.depth);
-        let text = rpos.parent().text_content();
-        let byte_pos = u16_offset_to_byte(&text, rpos.parent_offset);
+        let parent = rpos.parent();
+        let text = parent.text_content();
+        let byte_pos = pm_offset_to_text_byte(parent, rpos.parent_offset);
         let next_byte = if forward {
             if byte_pos >= text.len() {
                 return self.move_horizontal(true, extend);
@@ -1599,7 +1602,7 @@ impl ProseEngine {
             }
             cur
         };
-        let target = block_start + utf16_len(&text[..next_byte]);
+        let target = block_start + text_byte_to_pm_offset(parent, next_byte);
         if extend {
             self.set_text_selection(anchor, target)
         } else {
@@ -1629,17 +1632,18 @@ impl ProseEngine {
             return false;
         }
         let block_start = rpos.start(rpos.depth);
-        let text = rpos.parent().text_content();
+        let parent = rpos.parent();
+        let text = parent.text_content();
         if text.is_empty() {
             return self.set_text_selection(block_start, block_start);
         }
-        let byte_idx = u16_offset_to_byte(&text, rpos.parent_offset).min(text.len());
+        let byte_idx = pm_offset_to_text_byte(parent, rpos.parent_offset).min(text.len());
         let Some(range) = crate::editing::word_range_at(&text, byte_idx) else {
             return false;
         };
         self.set_text_selection(
-            block_start + utf16_len(&text[..range.start]),
-            block_start + utf16_len(&text[..range.end]),
+            block_start + text_byte_to_pm_offset(parent, range.start),
+            block_start + text_byte_to_pm_offset(parent, range.end),
         )
     }
 
@@ -1681,8 +1685,8 @@ impl ProseEngine {
                     let b_end = b_start + needle.len();
                     if *seen == occurrence {
                         *found = Some((
-                            base + utf16_len(&text[..b_start]),
-                            base + utf16_len(&text[..b_end]),
+                            base + text_byte_to_pm_offset(node, b_start),
+                            base + text_byte_to_pm_offset(node, b_end),
                         ));
                         return;
                     }
@@ -2805,6 +2809,66 @@ fn u16_offset_to_byte(text: &str, u16_offset: usize) -> usize {
         acc += ch.len_utf16();
     }
     text.len()
+}
+
+/// Convert a UTF-8 byte offset within `block.text_content()` into the exact
+/// ProseMirror position offset inside `block`, accounting for inline leaf/atom
+/// nodes (e.g., `image`, `hardBreak`) that occupy 1 PM position even when their
+/// `text_content()` length is 0.
+fn text_byte_to_pm_offset(block: &Node, target_byte: usize) -> usize {
+    let mut seen_bytes = 0usize;
+    let mut pm_off = 0usize;
+    for i in 0..block.child_count() {
+        let child = block.child(i);
+        if let Some(t) = child.text() {
+            let next_bytes = seen_bytes + t.len();
+            if target_byte <= next_bytes {
+                let rel = (target_byte - seen_bytes).min(t.len());
+                // Snap safely to a char boundary if needed.
+                let mut safe = rel;
+                while safe > 0 && !t.is_char_boundary(safe) {
+                    safe -= 1;
+                }
+                return pm_off + utf16_len(&t[..safe]);
+            }
+            seen_bytes = next_bytes;
+            pm_off += child.node_size();
+        } else {
+            let lt = child.text_content();
+            let next_bytes = seen_bytes + lt.len();
+            if target_byte < next_bytes {
+                return pm_off;
+            }
+            seen_bytes = next_bytes;
+            pm_off += child.node_size();
+        }
+    }
+    pm_off
+}
+
+/// Convert a ProseMirror `parent_offset` inside `block` into the corresponding
+/// UTF-8 byte offset within `block.text_content()`.
+fn pm_offset_to_text_byte(block: &Node, target_pm: usize) -> usize {
+    let mut seen_bytes = 0usize;
+    let mut pm_off = 0usize;
+    for i in 0..block.child_count() {
+        let child = block.child(i);
+        let size = child.node_size();
+        if let Some(t) = child.text() {
+            if target_pm <= pm_off + size {
+                return seen_bytes + u16_offset_to_byte(t, target_pm - pm_off);
+            }
+            seen_bytes += t.len();
+            pm_off += size;
+        } else {
+            if target_pm <= pm_off {
+                return seen_bytes;
+            }
+            seen_bytes += child.text_content().len();
+            pm_off += size;
+        }
+    }
+    seen_bytes
 }
 
 #[derive(Clone)]

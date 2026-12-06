@@ -647,10 +647,16 @@ pub(crate) fn mark_match(
         return None;
     }
     let full = &found.text;
-    let start_spaces = full
-        .char_indices()
-        .find(|(_, c)| !c.is_whitespace())
-        .map_or(0, |(i, _)| utf16_len(&full[..i]));
+    let start_spaces = if found.groups.len() >= 2
+        && let Some((_, outer)) = found.groups.first().and_then(Option::as_ref)
+        && let Some(idx) = full.find(outer.as_str())
+    {
+        utf16_len(&full[..idx])
+    } else {
+        full.char_indices()
+            .find(|(_, c)| !c.is_whitespace())
+            .map_or(0, |(i, _)| utf16_len(&full[..i]))
+    };
     let text_start = start + utf16_len(&full[..full.find(capture.as_str())?]);
     let text_end = text_start + utf16_len(capture);
     let mut excluded = false;

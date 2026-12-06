@@ -42,9 +42,9 @@ fn editing_one_block_keeps_every_other_block_byte_for_byte() {
     assert!(engine.select_text_match("third", 0));
     assert!(engine.insert_text("THIRD"));
     let out = engine.to_markdown();
-    // Only the edited list is written fresh (its `)` delimiter is not yet
-    // modelled); every other block keeps its bytes and CRLF endings.
-    let expected = FIXTURE.replace("3) third\r\n4) fourth", "3. THIRD\r\n4. fourth");
+    // Only the edited list is written fresh (and preserves its `)` delimiter);
+    // every other block keeps its exact bytes and CRLF endings.
+    let expected = FIXTURE.replace("3) third\r\n4) fourth", "3) THIRD\r\n4) fourth");
     assert_eq!(out, expected);
     for kept in [
         "---\r\ntitle: 笔记\r\ntags: [a, b]\r\n---",
@@ -337,4 +337,105 @@ fn footnote_reference_detection_and_definition_lookup() {
     assert_eq!(engine.footnote_at(pos).as_deref(), Some("note1"));
     assert!(engine.find_footnote_definition("note1").is_some());
     assert!(engine.find_footnote_definition("missing").is_none());
+}
+
+#[test]
+fn table_enter_adds_row_and_shift_enter_keeps_pipe_table_with_br() {
+    let mut engine = ProseEngine::from_markdown("| a | b |\n| --- | --- |\n| 1 | 2 |\n");
+    assert!(engine.select_text_match("1", 0));
+    engine.move_horizontal(true, false);
+    assert!(engine.handle_key("Enter"));
+    assert!(engine.insert_text("3"));
+    let md = engine.to_markdown();
+    assert!(
+        !md.contains("<table"),
+        "Enter must not degrade pipe table to HTML: {md}"
+    );
+    assert!(
+        md.contains("| 3 |  |"),
+        "Enter should add a row and place caret in its first cell: {md}"
+    );
+
+    let mut engine2 = ProseEngine::from_markdown("| a | b |\n| --- | --- |\n| 1 | 2 |\n");
+    assert!(engine2.select_text_match("1", 0));
+    engine2.move_horizontal(true, false);
+    assert!(engine2.handle_key("Shift-Enter"));
+    assert!(engine2.insert_text("line2"));
+    let md2 = engine2.to_markdown();
+    assert!(
+        !md2.contains("<table"),
+        "Shift-Enter must not degrade pipe table to HTML: {md2}"
+    );
+    assert!(
+        md2.contains("| 1<br>line2 | 2 |"),
+        "Shift-Enter should emit <br> in pipe table: {md2}"
+    );
+}
+
+#[test]
+fn slash_menu_only_opens_in_empty_ordinary_paragraph() {
+    let empty = ProseEngine::from_markdown("");
+    assert!(empty.can_open_slash());
+
+    let mut in_table = ProseEngine::from_markdown("| a | b |\n| --- | --- |\n|  | x |\n");
+    assert!(in_table.select_text_match("x", 0));
+    in_table.handle_key("Shift-Tab");
+    assert!(
+        !in_table.can_open_slash(),
+        "slash must not open inside a table cell"
+    );
+
+    let mut in_quote = ProseEngine::from_markdown("> a\n");
+    assert!(in_quote.select_text_match("a", 0));
+    in_quote.delete_selection();
+    assert!(
+        !in_quote.can_open_slash(),
+        "slash must not open inside a blockquote"
+    );
+}
+
+#[test]
+fn edited_blocks_preserve_bullet_marker_tilde_fence_and_code_info_suffix() {
+    let mut star = ProseEngine::from_markdown("* one\n* two\n");
+    assert!(star.select_text_match("two", 0));
+    star.move_horizontal(true, false);
+    star.insert_text("!");
+    assert_eq!(star.to_markdown(), "* one\n* two!\n");
+
+    let mut plus = ProseEngine::from_markdown("+ alpha\n+ beta\n");
+    assert!(plus.select_text_match("beta", 0));
+    plus.move_horizontal(true, false);
+    plus.insert_text("!");
+    assert_eq!(plus.to_markdown(), "+ alpha\n+ beta!\n");
+
+    let mut tilde = ProseEngine::from_markdown("~~~python\nprint(1)\n~~~\n");
+    assert!(tilde.select_text_match("1", 0));
+    tilde.insert_text("2");
+    assert_eq!(tilde.to_markdown(), "~~~python\nprint(2)\n~~~\n");
+
+    let mut info = ProseEngine::from_markdown("```rust title=\"a.rs\" {1}\nfn x() {}\n```\n");
+    assert!(info.select_text_match("x", 0));
+    info.insert_text("y");
+    assert_eq!(
+        info.to_markdown(),
+        "```rust title=\"a.rs\" {1}\nfn y() {}\n```\n"
+    );
+}
+
+#[test]
+fn inline_image_in_paragraph_does_not_drift_search_or_word_offsets() {
+    let mut engine = ProseEngine::from_markdown("![img](a.png \"t\") end\n");
+    assert!(engine.select_text_match("end", 0));
+    engine.move_horizontal(true, false);
+    engine.insert_text("!");
+    assert_eq!(engine.to_markdown(), "![img](a.png \"t\") end!\n");
+}
+
+#[test]
+fn cjk_bold_input_rule_triggers_immediately_after_hanzi() {
+    let mut engine = ProseEngine::from_markdown("");
+    for ch in "中文**粗**".chars() {
+        engine.insert_text(&ch.to_string());
+    }
+    assert_eq!(engine.to_markdown(), "中文**粗**\n");
 }

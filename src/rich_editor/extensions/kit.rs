@@ -427,18 +427,21 @@ pub fn mark_rules(schema: &Schema, name: &str) -> Vec<InputRule> {
 }
 
 // The delimited forms of a mark and their delimiters.
+// Allow non-ASCII characters (such as CJK ideographs and full-width punctuation)
+// immediately before `*`, `**`, `~~`, and `==` so Chinese writers can type
+// `中文**粗**` without inserting an artificial space.
 fn mark_patterns(name: &str) -> &'static [(&'static str, &'static str)] {
     match name {
         "bold" => &[
-            (r"(?:^|\s)(\*\*([^*]+)\*\*)", "**"),
+            (r"(?:^|\s|[^\x00-\x7F])(\*\*([^*]+)\*\*)", "**"),
             (r"(?:^|\s)(__([^_]+)__)", "__"),
         ],
         "italic" => &[
-            (r"(?:^|\s)(\*([^*]+)\*)", "*"),
+            (r"(?:^|\s|[^\x00-\x7F])(\*([^*]+)\*)", "*"),
             (r"(?:^|\s)(_([^_]+)_)", "_"),
         ],
-        "strike" => &[(r"(?:^|\s)(~~([^~]+)~~)", "~~")],
-        "highlight" => &[(r"(?:^|\s)(==([^=]+)==)", "==")],
+        "strike" => &[(r"(?:^|\s|[^\x00-\x7F])(~~([^~]+)~~)", "~~")],
+        "highlight" => &[(r"(?:^|\s|[^\x00-\x7F])(==([^=]+)==)", "==")],
         _ => &[],
     }
 }
@@ -1155,6 +1158,7 @@ pub fn table() -> Extension {
 fn table_keys() -> Vec<(String, BoxCommand)> {
     let delete = table_commands::delete_table_when_all_cells_selected;
     vec![
+        ("Enter".into(), table_commands::add_row_after_and_enter()),
         ("Tab".into(), table_commands::go_to_next_cell_or_add_row()),
         ("Shift-Tab".into(), table_commands::go_to_next_cell(-1)),
         ("Backspace".into(), delete()),

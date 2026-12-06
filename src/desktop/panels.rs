@@ -135,6 +135,7 @@ impl Workbench {
                         if self.focus_mode {
                             self.sidebar = false;
                         }
+                        self.persist_preferences(c);
                         self.dismiss(w, c);
                     }
                     4 => {
@@ -554,6 +555,7 @@ impl Workbench {
                                 if s.focus_mode {
                                     s.sidebar = false;
                                 }
+                                s.persist_preferences(c);
                                 s.dismiss(w, c);
                             })),
                     )

@@ -6,7 +6,7 @@ Rust + GPUI is the sole client. Source/build migration is not release certificat
 | --- | --- | --- |
 | Documents | Tabs/folders/outline/recent, Ctrl+P quick open, Ctrl+Shift+F folder search, background external-change sync; guarded files, recovery and exit | Cross-process single-instance IPC, native dialogs, cancellation, external-change failures, crash/restart per OS |
 | Editing | Visual ProseMirror canvas with block-level source splicing, inline tables with column align, callouts, code cards, undoable replace/reload | Installed IME, complex nested Markdown, math/mermaid rendering and large-document virtualization |
-| Reading/output | Unified visual/preview canvas, local/S3 images (remote HTTPS opt-in), themed HTML export | PDF/DOCX export, copy-as-HTML and HTML paste |
+| Reading/output | Unified visual/preview canvas, local/S3 images (remote HTTPS opt-in), themed HTML export, system-browser headless PDF export (non-overwriting, 30s timeout), copy-as-HTML (plain text) | Native PDF/DOCX export, true `text/html` clipboard flavor for copy/paste |
 | Design | Shared scale, vectors, 8 Light/Dark theme families (16 palettes), prose settings | Native keyboard/accessibility, fractional scale, reduced motion and transition refinement |
 | Distribution | Cargo builds, native-host bundles, core/desktop CI | Signed packages, installers, auto-update, installation/association, complete binary notices and provenance |
 

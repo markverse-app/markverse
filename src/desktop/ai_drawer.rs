@@ -255,31 +255,33 @@ impl Workbench {
         let secrets = self.effective_ai_secret_store(c);
         let worker_abort = abort.clone();
 
-        let _worker = c.background_executor().spawn(async move {
-            let mgr = AiManager::new(ai_prefs, secrets);
-            let res = mgr.stream(
-                messages,
-                Some(&extra_system),
-                false,
-                None,
-                &worker_abort,
-                &mut |ev| match ev {
-                    StreamEvent::Delta(s) => {
-                        let _ = tx.send(Chunk::Delta(s));
-                    }
-                    StreamEvent::ReasoningDelta(s) => {
-                        let _ = tx.send(Chunk::Reasoning(s));
-                    }
-                    StreamEvent::Done(_) => {}
-                },
-            );
-            let err_msg = match res {
-                Ok(_) => None,
-                Err(AiError::Cancelled) => Some(String::new()),
-                Err(e) => Some(e.to_string()),
-            };
-            let _ = tx.send(Chunk::Done(err_msg));
-        });
+        c.background_executor()
+            .spawn(async move {
+                let mgr = AiManager::new(ai_prefs, secrets);
+                let res = mgr.stream(
+                    messages,
+                    Some(&extra_system),
+                    false,
+                    None,
+                    &worker_abort,
+                    &mut |ev| match ev {
+                        StreamEvent::Delta(s) => {
+                            let _ = tx.send(Chunk::Delta(s));
+                        }
+                        StreamEvent::ReasoningDelta(s) => {
+                            let _ = tx.send(Chunk::Reasoning(s));
+                        }
+                        StreamEvent::Done(_) => {}
+                    },
+                );
+                let err_msg = match res {
+                    Ok(_) => None,
+                    Err(AiError::Cancelled) => Some(String::new()),
+                    Err(e) => Some(e.to_string()),
+                };
+                let _ = tx.send(Chunk::Done(err_msg));
+            })
+            .detach();
 
         c.spawn(async move |this, cx| {
             let mut finished = false;

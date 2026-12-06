@@ -333,31 +333,33 @@ impl Workbench {
         let worker_abort = abort.clone();
         let max_tokens = if ghost_mode { Some(180) } else { None };
 
-        let _worker = c.background_executor().spawn(async move {
-            let mgr = AiManager::new(ai_prefs, secrets);
-            let res = mgr.stream(
-                messages,
-                Some(&extra_system),
-                ghost_mode,
-                max_tokens,
-                &worker_abort,
-                &mut |ev| match ev {
-                    StreamEvent::Delta(s) => {
-                        let _ = tx.send(Chunk::Delta(s));
-                    }
-                    StreamEvent::ReasoningDelta(s) => {
-                        let _ = tx.send(Chunk::Reasoning(s));
-                    }
-                    StreamEvent::Done(_) => {}
-                },
-            );
-            let err_msg = match res {
-                Ok(_) => None,
-                Err(AiError::Cancelled) => Some(String::new()),
-                Err(e) => Some(e.to_string()),
-            };
-            let _ = tx.send(Chunk::Done(err_msg));
-        });
+        c.background_executor()
+            .spawn(async move {
+                let mgr = AiManager::new(ai_prefs, secrets);
+                let res = mgr.stream(
+                    messages,
+                    Some(&extra_system),
+                    ghost_mode,
+                    max_tokens,
+                    &worker_abort,
+                    &mut |ev| match ev {
+                        StreamEvent::Delta(s) => {
+                            let _ = tx.send(Chunk::Delta(s));
+                        }
+                        StreamEvent::ReasoningDelta(s) => {
+                            let _ = tx.send(Chunk::Reasoning(s));
+                        }
+                        StreamEvent::Done(_) => {}
+                    },
+                );
+                let err_msg = match res {
+                    Ok(_) => None,
+                    Err(AiError::Cancelled) => Some(String::new()),
+                    Err(e) => Some(e.to_string()),
+                };
+                let _ = tx.send(Chunk::Done(err_msg));
+            })
+            .detach();
 
         let weak_writer = writer.downgrade();
         c.spawn(async move |this, cx| {

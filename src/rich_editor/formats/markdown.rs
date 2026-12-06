@@ -467,6 +467,17 @@ impl<'a> Reader<'a> {
                     if let Some(lang) = &c.lang {
                         attrs.insert(n.code_language.clone(), Value::from(lang.as_str()));
                     }
+                    if let Some(meta) = &c.meta
+                        && !meta.is_empty()
+                    {
+                        attrs.insert("meta".into(), Value::from(meta.as_str()));
+                    }
+                    if let Some(pos) = &c.position
+                        && let Some(slice) = self.source.get(pos.start.offset..pos.end.offset)
+                        && slice.trim_start().starts_with('~')
+                    {
+                        attrs.insert("fence".into(), Value::from("~"));
+                    }
                     out.push(self.node(&n.code_block, attrs, text)?);
                 } else {
                     out.push(self.paragraph(text)?);
@@ -481,9 +492,33 @@ impl<'a> Reader<'a> {
                 let (name, attrs) = if l.ordered {
                     let mut attrs = Attrs::new();
                     attrs.insert(n.list_start.clone(), Value::from(l.start.unwrap_or(1)));
+                    if let Some(pos) = &l.position
+                        && let Some(slice) = self.source.get(pos.start.offset..pos.end.offset)
+                    {
+                        let after_digits = slice
+                            .trim_start()
+                            .trim_start_matches(|ch: char| ch.is_ascii_digit());
+                        if after_digits.starts_with(')') {
+                            attrs.insert("delimiter".into(), Value::from(")"));
+                        }
+                    }
                     (&n.ordered_list, attrs)
                 } else {
-                    (&n.bullet_list, Attrs::new())
+                    let mut attrs = Attrs::new();
+                    if let Some(pos) = &l.position
+                        && let Some(slice) = self.source.get(pos.start.offset..pos.end.offset)
+                    {
+                        match slice.trim_start().chars().next() {
+                            Some('*') => {
+                                attrs.insert("marker".into(), Value::from("*"));
+                            }
+                            Some('+') => {
+                                attrs.insert("marker".into(), Value::from("+"));
+                            }
+                            _ => {}
+                        }
+                    }
+                    (&n.bullet_list, attrs)
                 };
                 let tasks =
                     !l.ordered && self.has_node(&n.task_list) && self.has_node(&n.task_item);
@@ -1024,13 +1059,30 @@ impl Writer<'_> {
             }
         } else if name == n.code_block {
             let text = node.text_content();
-            let fence = "`".repeat(longest_run(&text, '`').max(2) + 1);
+            let fence_char = match node.attrs().get("fence").and_then(Value::as_str) {
+                Some("~") => '~',
+                _ => '`',
+            };
+            let fence: String =
+                std::iter::repeat_n(fence_char, longest_run(&text, fence_char).max(2) + 1)
+                    .collect();
             let lang = node
                 .attrs()
                 .get(&n.code_language)
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            format!("{fence}{lang}\n{text}\n{fence}")
+            let meta = node
+                .attrs()
+                .get("meta")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let info = match (lang.is_empty(), meta.is_empty()) {
+                (false, false) => format!("{lang} {meta}"),
+                (false, true) => lang.to_owned(),
+                (true, false) => meta.to_owned(),
+                (true, true) => String::new(),
+            };
+            format!("{fence}{info}\n{text}\n{fence}")
         } else if name == n.horizontal_rule {
             "---".into()
         } else if name == n.bullet_list || name == n.ordered_list || name == n.task_list {
@@ -1074,11 +1126,16 @@ impl Writer<'_> {
                 let paragraph = cell.first_child()?;
                 if cell.child_count() != 1
                     || paragraph.ty().name() != self.names.paragraph
-                    || (0..paragraph.child_count()).any(|k| !paragraph.child(k).is_text())
+                    || (0..paragraph.child_count()).any(|k| {
+                        let ch = paragraph.child(k);
+                        !ch.is_text()
+                            && ch.ty().name() != self.names.hard_break
+                            && ch.ty().name() != self.names.image
+                    })
                 {
                     return None;
                 }
-                let text = self.inline(paragraph.content());
+                let text = self.inline_with_opts(paragraph.content(), true);
                 if text.contains('\n') {
                     return None;
                 }
@@ -1113,6 +1170,18 @@ impl Writer<'_> {
             .get(&self.names.list_start)
             .and_then(Value::as_u64)
             .unwrap_or(1);
+        let delimiter = node
+            .attrs()
+            .get("delimiter")
+            .and_then(Value::as_str)
+            .filter(|d| *d == ")")
+            .unwrap_or(".");
+        let bullet = node
+            .attrs()
+            .get("marker")
+            .and_then(Value::as_str)
+            .filter(|m| matches!(*m, "*" | "+" | "-"))
+            .unwrap_or("-");
         // A list whose items are one block each is tight; otherwise loose,
         // so items' paragraphs read back as such either way.
         let tight = (0..node.child_count()).all(|i| node.child(i).child_count() <= 1);
@@ -1120,9 +1189,9 @@ impl Writer<'_> {
         for i in 0..node.child_count() {
             let child = node.child(i);
             let marker = if ordered {
-                format!("{}. ", start + i as u64)
+                format!("{}{delimiter} ", start + i as u64)
             } else {
-                "- ".to_string()
+                format!("{bullet} ")
             };
             let indent = " ".repeat(marker.len());
             let marker = if child.ty().name() == self.names.task_item {
@@ -1155,6 +1224,10 @@ impl Writer<'_> {
 
     /// A textblock's inline content with its marks.
     fn inline(&self, block: &Fragment) -> String {
+        self.inline_with_opts(block, false)
+    }
+
+    fn inline_with_opts(&self, block: &Fragment, in_table_cell: bool) -> String {
         let n = self.names;
         let mut out = String::new();
         let mut open: Vec<Mark> = Vec::new();
@@ -1201,7 +1274,11 @@ impl Writer<'_> {
                     escape(text, line_start, self.minimal)
                 }
             } else if child.ty().name() == n.hard_break {
-                "\\\n".to_string()
+                if in_table_cell {
+                    "<br>".to_string()
+                } else {
+                    "\\\n".to_string()
+                }
             } else if child.ty().name() == n.image {
                 let attr = |k: &str| {
                     child

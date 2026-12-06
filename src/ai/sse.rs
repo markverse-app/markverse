@@ -2,7 +2,12 @@
 //! cooperative cancellation via [`AbortHandle`].
 
 use super::{AbortHandle, AiError};
-use std::io::BufRead;
+use std::io::{BufRead, Read};
+
+/// Maximum bytes allowed for a single SSE line (256 KiB).
+const MAX_SSE_LINE_BYTES: usize = 256 * 1024;
+/// Maximum cumulative bytes allowed for a single SSE event frame (2 MiB).
+const MAX_SSE_EVENT_BYTES: usize = 2 * 1024 * 1024;
 
 /// One decoded SSE event frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,6 +32,7 @@ where
     let mut line = String::new();
     let mut event_name: Option<String> = None;
     let mut data_lines: Vec<String> = Vec::new();
+    let mut event_bytes: usize = 0;
 
     loop {
         if abort.is_aborted() {
@@ -34,8 +40,13 @@ where
         }
         line.clear();
         let read = reader
+            .take((MAX_SSE_LINE_BYTES + 1) as u64)
             .read_line(&mut line)
             .map_err(|e| AiError::Network(format!("读取流式响应失败：{e}")))?;
+
+        if line.len() > MAX_SSE_LINE_BYTES {
+            return Err(AiError::Network("流式响应单行超过大小上限，已中止".into()));
+        }
 
         if abort.is_aborted() {
             return Err(AiError::Cancelled);
@@ -63,12 +74,14 @@ where
                     data: data_lines.join("\n"),
                 };
                 data_lines.clear();
+                event_bytes = 0;
                 let keep_going = on_frame(frame)?;
                 if !keep_going {
                     return Ok(());
                 }
             } else {
                 event_name = None;
+                event_bytes = 0;
             }
             continue;
         }
@@ -90,6 +103,10 @@ where
                 }
             }
             "data" => {
+                event_bytes = event_bytes.saturating_add(raw_value.len() + 1);
+                if event_bytes > MAX_SSE_EVENT_BYTES {
+                    return Err(AiError::Network("流式响应单帧超过大小上限，已中止".into()));
+                }
                 data_lines.push(raw_value.to_owned());
             }
             _ => {}
@@ -130,6 +147,15 @@ mod tests {
         assert_eq!(frames[1].event, None);
         assert_eq!(frames[1].data, "line1\nline2");
         assert_eq!(frames[2].data, "[DONE]");
+    }
+
+    #[test]
+    fn rejects_oversized_sse_line() {
+        let huge = format!("data: {}\n\n", "a".repeat(MAX_SSE_LINE_BYTES + 16));
+        let mut cursor = Cursor::new(huge.as_bytes());
+        let abort = AbortHandle::new();
+        let err = read_sse_stream(&mut cursor, &abort, |_| Ok(true)).unwrap_err();
+        assert!(matches!(err, AiError::Network(_)));
     }
 
     #[test]

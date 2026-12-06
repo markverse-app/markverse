@@ -254,6 +254,16 @@ impl Workbench {
             ..Session::default()
         }
     }
+    pub(super) fn close_this_window_or_quit(&self, c: &mut Context<Self>) {
+        if c.windows().len() > 1 {
+            let handle = self.window_handle;
+            let _ = handle.update(c, |_, w, _| {
+                w.remove_window();
+            });
+        } else {
+            c.quit();
+        }
+    }
     pub(super) fn checkpoint_due(&mut self, c: &mut Context<Self>) {
         if self.exit_after_checkpoint
             && self.session_saved == self.session_generation
@@ -262,7 +272,7 @@ impl Workbench {
             && !self.session_loading
             && !self.session_writing
         {
-            c.quit();
+            self.close_this_window_or_quit(c);
             return;
         }
         if self.ephemeral
@@ -318,7 +328,22 @@ impl Workbench {
     }
     pub(super) fn keep_and_quit(&mut self, w: &mut Window, c: &mut Context<Self>) {
         if self.ephemeral {
-            c.quit();
+            self.close_this_window_or_quit(c);
+            return;
+        }
+        if self.journal.is_none() {
+            if self.tabs.iter().all(|tab| !tab.dirty(c)) {
+                w.remove_window();
+                return;
+            }
+            self.show_panel(
+                Panel::Error(
+                    "副窗口不支持独立草稿暂存，请先保存未完成文档，或在退出对话框选择放弃修改。"
+                        .into(),
+                ),
+                w,
+                c,
+            );
             return;
         }
         if self.session_loading {
@@ -330,7 +355,7 @@ impl Workbench {
             // A corrupt/unwritable journal must not trap an already-saved
             // workspace. Keep that journal intact and allow an ordinary exit.
             if self.tabs.iter().all(|tab| !tab.dirty(c)) && !self.preferences_writing {
-                c.quit();
+                self.close_this_window_or_quit(c);
                 return;
             }
             self.show_panel(
@@ -347,8 +372,8 @@ impl Workbench {
         c.notify();
     }
     pub(super) fn discard_and_quit(&mut self, w: &mut Window, c: &mut Context<Self>) {
-        if self.ephemeral {
-            c.quit();
+        if self.ephemeral || self.journal.is_none() {
+            self.close_this_window_or_quit(c);
             return;
         }
         // Keep live buffers intact until the final journal write succeeds.
