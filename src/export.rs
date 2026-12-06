@@ -297,6 +297,9 @@ body {{
   font-family: {font_stack};
   font-size: 17px;
   line-height: 1.78;
+  text-autospace: normal;
+  hanging-punctuation: allow-end;
+  line-break: strict;
   -webkit-font-smoothing: antialiased;
 }}
 .layout {{

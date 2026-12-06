@@ -422,9 +422,43 @@ pub fn count_document_stats(text: &str) -> DocumentStats {
     }
 }
 
+/// Display-only CJK/Latin auto-spacing helper (inserts a delicate Unicode Hair Space
+/// `U+200A` at CJK ↔ ASCII-alphanumeric boundaries for rendered display surfaces only;
+/// NEVER used to mutate canonical Markdown source bytes).
+pub fn format_cjk_latin_display_spacing(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut prev: Option<char> = None;
+    for ch in text.chars() {
+        if let Some(p) = prev {
+            let cjk_to_ascii = is_cjk_word_char(p) && ch.is_ascii_alphanumeric();
+            let ascii_to_cjk = p.is_ascii_alphanumeric() && is_cjk_word_char(ch);
+            if cjk_to_ascii || ascii_to_cjk {
+                out.push('\u{200A}');
+            }
+        }
+        out.push(ch);
+        prev = Some(ch);
+    }
+    out
+}
+
 #[cfg(test)]
 mod stats_tests {
     use super::*;
+
+    #[test]
+    fn cjk_latin_display_spacing_inserts_hair_space_only_at_boundaries() {
+        assert_eq!(
+            format_cjk_latin_display_spacing("使用Rust编写Markdown编辑器"),
+            "使用\u{200A}Rust\u{200A}编写\u{200A}Markdown\u{200A}编辑器"
+        );
+        // Existing spaces and pure ASCII/CJK stay untouched.
+        assert_eq!(
+            format_cjk_latin_display_spacing("使用 Rust 编写"),
+            "使用 Rust 编写"
+        );
+        assert_eq!(format_cjk_latin_display_spacing("hello 123"), "hello 123");
+    }
 
     #[test]
     fn counts_cjk_latin_and_mixed_prose_accurately() {

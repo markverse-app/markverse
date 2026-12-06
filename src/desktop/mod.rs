@@ -50,7 +50,10 @@ actions!(
         CommandPalette,
         ToggleParagraphFocus,
         ToggleTypewriter,
-        ExportHtml
+        ExportHtml,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset
     ]
 );
 
@@ -156,6 +159,12 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-shift-f", FolderSearch, Some("MarkVerse")),
         KeyBinding::new("cmd-q", Quit, Some("MarkVerse")),
         KeyBinding::new("ctrl-q", Quit, Some("MarkVerse")),
+        KeyBinding::new("cmd-=", ZoomIn, Some("MarkVerse")),
+        KeyBinding::new("ctrl-=", ZoomIn, Some("MarkVerse")),
+        KeyBinding::new("cmd--", ZoomOut, Some("MarkVerse")),
+        KeyBinding::new("ctrl--", ZoomOut, Some("MarkVerse")),
+        KeyBinding::new("cmd-0", ZoomReset, Some("MarkVerse")),
+        KeyBinding::new("ctrl-0", ZoomReset, Some("MarkVerse")),
         KeyBinding::new("escape", Dismiss, Some("MarkVerseModal")),
         KeyBinding::new("ctrl-tab", NextDocument, Some("MarkVerse")),
         KeyBinding::new("ctrl-shift-tab", PreviousDocument, Some("MarkVerse")),

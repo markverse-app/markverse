@@ -199,6 +199,8 @@ pub struct Workbench {
     pub(super) files: Vec<FolderEntry>,
     pub(super) folder_filter: Entity<InputState>,
     pub(super) recent_filter: Entity<InputState>,
+    pub(super) file_tree_focus: FocusHandle,
+    pub(super) file_tree_cursor: Option<usize>,
     pub(super) collapsed: std::collections::HashSet<PathBuf>,
     pub(super) sec_open_collapsed: bool,
     pub(super) sec_folder_collapsed: bool,
@@ -691,6 +693,8 @@ impl Workbench {
             files: vec![],
             folder_filter,
             recent_filter,
+            file_tree_focus: cx.focus_handle(),
+            file_tree_cursor: None,
             collapsed: Default::default(),
             sec_open_collapsed: false,
             sec_folder_collapsed: false,
@@ -2145,8 +2149,119 @@ impl Workbench {
         c.notify();
         self.persist_preferences(c);
     }
+    pub(super) fn visible_folder_file_indices(&self, cx: &App) -> Vec<usize> {
+        let query = self.folder_filter.read(cx).value().trim().to_lowercase();
+        let mut out = Vec::new();
+        for (index, file) in self.files.iter().enumerate() {
+            if !query.is_empty() {
+                let rel = self
+                    .folder
+                    .as_ref()
+                    .and_then(|root| file.path.strip_prefix(root).ok())
+                    .unwrap_or(&file.path);
+                if !rel.to_string_lossy().to_lowercase().contains(&query) {
+                    continue;
+                }
+            }
+            if query.is_empty()
+                && self
+                    .collapsed
+                    .iter()
+                    .any(|dir| dir != &file.path && file.path.starts_with(dir))
+            {
+                continue;
+            }
+            out.push(index);
+        }
+        out
+    }
+
+    pub(super) fn handle_file_tree_key(
+        &mut self,
+        event: &KeyDownEvent,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        let visible = self.visible_folder_file_indices(c);
+        if visible.is_empty() {
+            return;
+        }
+        let key = event.keystroke.key.as_str();
+        match key {
+            "down" => {
+                let next = match self.file_tree_cursor {
+                    Some(cur) => (cur + 1).min(visible.len() - 1),
+                    None => 0,
+                };
+                self.file_tree_cursor = Some(next);
+                c.stop_propagation();
+                c.notify();
+            }
+            "up" => {
+                let next = match self.file_tree_cursor {
+                    Some(cur) => cur.saturating_sub(1),
+                    None => visible.len() - 1,
+                };
+                self.file_tree_cursor = Some(next);
+                c.stop_propagation();
+                c.notify();
+            }
+            "right" => {
+                if let Some(pos) = self.file_tree_cursor
+                    && let Some(&file_idx) = visible.get(pos)
+                    && let Some(file) = self.files.get(file_idx)
+                    && file.directory
+                    && self.collapsed.remove(&file.path)
+                {
+                    c.stop_propagation();
+                    c.notify();
+                }
+            }
+            "left" => {
+                if let Some(pos) = self.file_tree_cursor
+                    && let Some(&file_idx) = visible.get(pos)
+                    && let Some(file) = self.files.get(file_idx)
+                    && file.directory
+                    && self.collapsed.insert(file.path.clone())
+                {
+                    c.stop_propagation();
+                    c.notify();
+                }
+            }
+            "enter" | "space" => {
+                if let Some(pos) = self.file_tree_cursor
+                    && let Some(&file_idx) = visible.get(pos)
+                    && let Some(file) = self.files.get(file_idx).cloned()
+                {
+                    c.stop_propagation();
+                    if file.directory {
+                        if !self.collapsed.remove(&file.path) {
+                            self.collapsed.insert(file.path);
+                        }
+                        c.notify();
+                    } else {
+                        let keep_write = !self.writer().read(c).read_only;
+                        self.open_path_with_mode(file.path, !keep_write, w, c);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn resize_prose(&mut self, delta: f32, c: &mut Context<Self>) {
         self.prose = (self.prose + delta).clamp(14., 24.);
+        for t in &self.tabs {
+            t.writer.update(c, |w, c| {
+                w.prose_size = self.prose;
+                c.notify();
+            });
+        }
+        c.notify();
+        self.persist_preferences(c);
+    }
+    pub(super) fn reset_prose_size(&mut self, c: &mut Context<Self>) {
+        self.prose = 16.0;
         for t in &self.tabs {
             t.writer.update(c, |w, c| {
                 w.prose_size = self.prose;

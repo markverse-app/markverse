@@ -5990,7 +5990,9 @@ fn render_preview_node(
                 .font_weight(FontWeight::SEMIBOLD)
                 .line_height(relative(1.32))
                 .text_color(rgb(p.heading_ink()))
-                .child(node.text_content())
+                .child(crate::document::format_cjk_latin_display_spacing(
+                    &node.text_content(),
+                ))
                 .into_any_element()
         }
         "codeBlock" => {
@@ -6152,7 +6154,9 @@ fn render_preview_node(
             .text_size(px(prose_size))
             .line_height(relative(lh_ratio))
             .text_color(rgb(p.prose_ink()))
-            .child(node.text_content())
+            .child(crate::document::format_cjk_latin_display_spacing(
+                &node.text_content(),
+            ))
             .into_any_element(),
     }
 }

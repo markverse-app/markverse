@@ -2786,12 +2786,30 @@ impl Workbench {
             .absolute()
             .inset_0()
             .bg(Hsla {
-                a: progress * if base.dark { 0.48 } else { 0.20 },
+                // Ultra-light veil when tuning Appearance (0) / Editor typography (1) so the
+                // live document remains clearly visible alongside the right-docked settings sheet.
+                a: progress
+                    * if matches!(self.settings_tab, 0 | 1) {
+                        if base.dark { 0.16 } else { 0.06 }
+                    } else if base.dark {
+                        0.38
+                    } else {
+                        0.16
+                    },
                 ..rgb(0x000000).into()
             })
             .flex()
             .items_center()
-            .justify_center()
+            .when(
+                matches!(self.settings_tab, 0 | 1)
+                    && f32::from(window.viewport_size().width) >= 920.0,
+                |d| d.justify_end().pr(px(18.)),
+            )
+            .when(
+                !matches!(self.settings_tab, 0 | 1)
+                    || f32::from(window.viewport_size().width) < 920.0,
+                |d| d.justify_center(),
+            )
             .on_mouse_down(MouseButton::Left, cx.listener(|s, _, w, c| s.dismiss(w, c)))
             .on_scroll(|_, _, c| c.stop_propagation())
             .child(modal)

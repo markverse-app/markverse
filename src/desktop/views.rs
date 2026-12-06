@@ -1272,6 +1272,16 @@ impl Workbench {
             let has_subfolders = self.files.iter().any(|f| f.directory);
             let base_pl = if has_subfolders { 14.0_f32 } else { 20.0_f32 };
             let depth_step = 16.0_f32;
+            let mut tree_list = div()
+                .id("sidebar-folder-tree")
+                .role(Role::Tree)
+                .aria_label("文件夹目录树")
+                .track_focus(&self.file_tree_focus)
+                .on_key_down(cx.listener(Self::handle_file_tree_key))
+                .w_full()
+                .flex()
+                .flex_col();
+            let mut visible_pos = 0usize;
             for (index, file) in self.files.iter().enumerate() {
                 if !query.is_empty() {
                     let rel = self
@@ -1291,6 +1301,9 @@ impl Workbench {
                 {
                     continue;
                 }
+                let cur_vis_pos = visible_pos;
+                visible_pos += 1;
+                let is_kbd_selected = self.file_tree_cursor == Some(cur_vis_pos);
                 let path = file.path.clone();
                 let directory = file.directory;
                 let is_collapsed = directory && self.collapsed.contains(&file.path);
@@ -1322,112 +1335,124 @@ impl Workbench {
                     inactive_label_fg
                 };
 
-                let mut row_wrap = div().relative().w_full().child(
-                    Button::new(("folder-file", index))
-                        .ghost()
-                        .h(px(28.))
-                        .w_full()
-                        .pl(px(base_pl + indent))
-                        .pr(px(8.))
-                        .rounded(px(6.5))
-                        .justify_start()
-                        .custom(
-                            ButtonCustomVariant::new(cx)
-                                .color(row_bg)
-                                .foreground(rgb(fg_hex).into())
-                                .hover(hover_bg)
-                                .active(rgb(p.pressed).into()),
-                        )
-                        .bg(row_bg)
-                        .accessibility_label(file.name.clone())
-                        .tooltip(crate::storage::display_path(&file.path))
-                        .child(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap(px(if has_subfolders { 5. } else { 7. }))
-                                .text_size(px(ui - 0.5))
-                                .font_weight(FontWeight::NORMAL)
-                                .text_color(rgb(fg_hex))
-                                .when(has_subfolders, |d| {
-                                    if directory {
+                let mut row_wrap = div()
+                    .id(("folder-tree-item", index))
+                    .role(Role::TreeItem)
+                    .relative()
+                    .w_full()
+                    .when(is_kbd_selected, |d| {
+                        d.rounded(px(6.5))
+                            .border_1()
+                            .border_color(p.accent_soft(if p.dark { 0.65 } else { 0.50 }))
+                    })
+                    .child(
+                        Button::new(("folder-file", index))
+                            .ghost()
+                            .h(px(28.))
+                            .w_full()
+                            .pl(px(base_pl + indent))
+                            .pr(px(8.))
+                            .rounded(px(6.5))
+                            .justify_start()
+                            .custom(
+                                ButtonCustomVariant::new(cx)
+                                    .color(row_bg)
+                                    .foreground(rgb(fg_hex).into())
+                                    .hover(hover_bg)
+                                    .active(rgb(p.pressed).into()),
+                            )
+                            .bg(row_bg)
+                            .accessibility_label(file.name.clone())
+                            .tooltip(crate::storage::display_path(&file.path))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(if has_subfolders { 5. } else { 7. }))
+                                    .text_size(px(ui - 0.5))
+                                    .font_weight(FontWeight::NORMAL)
+                                    .text_color(rgb(fg_hex))
+                                    .when(has_subfolders, |d| {
+                                        if directory {
+                                            d.child(
+                                                div()
+                                                    .size(px(14.))
+                                                    .flex_shrink_0()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .text_color(rgb(p.muted))
+                                                    .child(
+                                                        icon(if is_collapsed {
+                                                            "chevron-right"
+                                                        } else {
+                                                            "chevron"
+                                                        })
+                                                        .with_size(px(12.)),
+                                                    ),
+                                            )
+                                        } else {
+                                            d.child(div().w(px(14.)).flex_shrink_0())
+                                        }
+                                    })
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_color(rgb(if is_active_file {
+                                                p.accent
+                                            } else {
+                                                p.muted
+                                            }))
+                                            .child(
+                                                icon(if directory { "folder" } else { "file" })
+                                                    .with_size(px(13.5)),
+                                            ),
+                                    )
+                                    .child(div().flex_1().min_w_0().text_ellipsis().child(label))
+                                    .when(directory && doc_count > 0, |d| {
                                         d.child(
                                             div()
-                                                .size(px(14.))
-                                                .flex_shrink_0()
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .text_color(rgb(p.muted))
-                                                .child(
-                                                    icon(if is_collapsed {
-                                                        "chevron-right"
-                                                    } else {
-                                                        "chevron"
-                                                    })
-                                                    .with_size(px(12.)),
-                                                ),
+                                                .text_size(px(10.5))
+                                                .text_color(Hsla {
+                                                    a: 0.56,
+                                                    ..rgb(p.muted).into()
+                                                })
+                                                .child(format!("{doc_count}")),
                                         )
-                                    } else {
-                                        d.child(div().w(px(14.)).flex_shrink_0())
+                                    }),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener({
+                                    let right_path = path.clone();
+                                    move |s, ev: &MouseDownEvent, w, c| {
+                                        c.stop_propagation();
+                                        s.open_sidebar_menu(
+                                            right_path.clone(),
+                                            directory,
+                                            ev.position,
+                                            w,
+                                            c,
+                                        );
                                     }
-                                })
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .text_color(rgb(if is_active_file {
-                                            p.accent
-                                        } else {
-                                            p.muted
-                                        }))
-                                        .child(
-                                            icon(if directory { "folder" } else { "file" })
-                                                .with_size(px(13.5)),
-                                        ),
-                                )
-                                .child(div().flex_1().min_w_0().text_ellipsis().child(label))
-                                .when(directory && doc_count > 0, |d| {
-                                    d.child(
-                                        div()
-                                            .text_size(px(10.5))
-                                            .text_color(Hsla {
-                                                a: 0.56,
-                                                ..rgb(p.muted).into()
-                                            })
-                                            .child(format!("{doc_count}")),
-                                    )
                                 }),
-                        )
-                        .on_mouse_down(
-                            MouseButton::Right,
-                            cx.listener({
-                                let right_path = path.clone();
-                                move |s, ev: &MouseDownEvent, w, c| {
-                                    c.stop_propagation();
-                                    s.open_sidebar_menu(
-                                        right_path.clone(),
-                                        directory,
-                                        ev.position,
-                                        w,
-                                        c,
-                                    );
+                            )
+                            .on_click(cx.listener(move |s, _, w, c| {
+                                s.file_tree_cursor = Some(cur_vis_pos);
+                                w.focus(&s.file_tree_focus, c);
+                                if directory {
+                                    if !s.collapsed.remove(&path) {
+                                        s.collapsed.insert(path.clone());
+                                    }
+                                    c.notify();
+                                } else {
+                                    let keep_write = !s.writer().read(c).read_only;
+                                    s.open_path_with_mode(path.clone(), !keep_write, w, c);
                                 }
-                            }),
-                        )
-                        .on_click(cx.listener(move |s, _, w, c| {
-                            if directory {
-                                if !s.collapsed.remove(&path) {
-                                    s.collapsed.insert(path.clone());
-                                }
-                                c.notify();
-                            } else {
-                                let keep_write = !s.writer().read(c).read_only;
-                                s.open_path_with_mode(path.clone(), !keep_write, w, c);
-                            }
-                        })),
-                );
+                            })),
+                    );
                 // Continuous vertical tree guide rails for nested depth levels
                 for level in 0..depth {
                     let guide_x = base_pl + (level as f32) * depth_step + 6.5;
@@ -1444,8 +1469,9 @@ impl Workbench {
                             }),
                     );
                 }
-                entries = entries.child(row_wrap);
+                tree_list = tree_list.child(row_wrap);
             }
+            entries = entries.child(tree_list);
             if self.files.len() >= 2000 {
                 entries = entries.child(
                     div()
@@ -2255,6 +2281,15 @@ impl Render for Workbench {
             }))
             .on_action(cx.listener(|s, _: &ExportHtml, w, c| {
                 s.export_html(w, c);
+            }))
+            .on_action(cx.listener(|s, _: &ZoomIn, _, c| {
+                s.resize_prose(1.0, c);
+            }))
+            .on_action(cx.listener(|s, _: &ZoomOut, _, c| {
+                s.resize_prose(-1.0, c);
+            }))
+            .on_action(cx.listener(|s, _: &ZoomReset, _, c| {
+                s.reset_prose_size(c);
             }))
             .on_action(cx.listener(|s, _: &ToggleSidebar, _, c| {
                 s.sidebar = !s.sidebar;
