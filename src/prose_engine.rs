@@ -2328,6 +2328,143 @@ impl ProseEngine {
         ok
     }
 
+    /// Visual WYSIWYG search across every rendered textblock in the ProseMirror tree.
+    /// Matches against visible text (never hidden link URLs or Markdown escape backslashes)
+    /// and returns exact ProseMirror UTF-16 document ranges.
+    pub fn find_visual_matches(
+        &self,
+        search: &crate::search::Search,
+        query: &str,
+    ) -> Result<Vec<std::ops::Range<usize>>, String> {
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Build a block-local Search preserving case/words/regex flags without raw-source scope.
+        let mut local_search = crate::search::Search::default();
+        local_search.case = search.case;
+        local_search.words = search.words;
+        local_search.regex = search.regex;
+        let sel_scope = search.scoped.then(|| {
+            let s = self.selection();
+            s.from()..s.to()
+        });
+
+        let mut results = Vec::new();
+        fn walk(
+            node: &Node,
+            content_start: usize,
+            search: &crate::search::Search,
+            query: &str,
+            sel_scope: Option<&std::ops::Range<usize>>,
+            out: &mut Vec<std::ops::Range<usize>>,
+        ) -> Result<(), String> {
+            if node.is_textblock() {
+                let mut text = String::new();
+                let mut byte_to_pm: Vec<(usize, usize)> = Vec::new();
+                let mut pm_pos = content_start;
+                for i in 0..node.child_count() {
+                    let child = node.child(i);
+                    if let Some(s) = child.text() {
+                        let b_start = text.len();
+                        text.push_str(s);
+                        let mut u16_off = 0usize;
+                        for (rel_b, ch) in s.char_indices() {
+                            byte_to_pm.push((b_start + rel_b, pm_pos + u16_off));
+                            u16_off += ch.len_utf16();
+                        }
+                        byte_to_pm.push((text.len(), pm_pos + u16_off));
+                        pm_pos += child.node_size();
+                    } else if child.ty().name() == "hardBreak" {
+                        let b_start = text.len();
+                        text.push('\n');
+                        byte_to_pm.push((b_start, pm_pos));
+                        byte_to_pm.push((text.len(), pm_pos + child.node_size()));
+                        pm_pos += child.node_size();
+                    } else {
+                        pm_pos += child.node_size();
+                    }
+                }
+                if !text.is_empty() {
+                    let matches = search.matches(&text, query)?;
+                    let map_byte = |b: usize| -> Option<usize> {
+                        byte_to_pm
+                            .binary_search_by_key(&b, |(k, _)| *k)
+                            .ok()
+                            .map(|idx| byte_to_pm[idx].1)
+                    };
+                    for r in matches {
+                        if let (Some(from), Some(to)) = (map_byte(r.start), map_byte(r.end))
+                            && from < to
+                        {
+                            if let Some(scope) = sel_scope
+                                && (from < scope.start || to > scope.end)
+                            {
+                                continue;
+                            }
+                            out.push(from..to);
+                        }
+                    }
+                }
+                return Ok(());
+            }
+            let mut pos = content_start;
+            for i in 0..node.child_count() {
+                let child = node.child(i);
+                let sz = child.node_size();
+                walk(child, pos + 1, search, query, sel_scope, out)?;
+                pos += sz;
+            }
+            Ok(())
+        }
+
+        walk(
+            self.state.doc(),
+            0,
+            &local_search,
+            query,
+            sel_scope.as_ref(),
+            &mut results,
+        )?;
+        Ok(results)
+    }
+
+    /// Atomically replace one or more ProseMirror UTF-16 ranges with `replacement` in ONE
+    /// single undoable transaction (preserving formatting marks and untouched blocks).
+    pub fn replace_visual_matches(
+        &mut self,
+        ranges: &[std::ops::Range<usize>],
+        replacement: &str,
+    ) -> bool {
+        if ranges.is_empty() {
+            return false;
+        }
+        self.preedit = None;
+        self.close_history();
+        let mut tr = self.state.tr();
+        tr.set_origin(TransactionOrigin::Paste);
+        let mut last_end = None;
+        for range in ranges.iter().rev() {
+            let doc_size = tr.doc().content().size();
+            let lo = range.start.min(doc_size);
+            let hi = range.end.min(doc_size);
+            if lo < hi {
+                let _ = tr.insert_text(replacement, Some(lo), Some(hi));
+                last_end = Some(lo + replacement.encode_utf16().count());
+            }
+        }
+        if let Some(pos) = last_end {
+            let clamped = pos.min(tr.doc().content().size());
+            if let Ok(r) = tr.doc().resolve(clamped) {
+                tr.set_selection(Selection::near(&r, -1));
+            }
+        }
+        let ok = self.apply(tr);
+        if ok {
+            self.close_history();
+        }
+        ok
+    }
+
     /// Atomically insert plain continuation text at `caret_pos` (Ghost Ink acceptance)
     /// in ONE isolated undoable transaction.
     pub fn insert_ghost_ink_at(&mut self, caret_pos: usize, text: &str) -> bool {
@@ -3296,5 +3433,33 @@ mod tests {
         );
         assert!(eng.undo());
         assert_eq!(eng.to_markdown().trim(), original.trim());
+    }
+
+    #[test]
+    fn visual_search_ignores_hidden_urls_matches_unescaped_text_and_undoes_once() {
+        let md = "访问 [官网链接](https://secret-url.example) 并查看 a\\_b 和 **本地**优先。\n";
+        let mut eng = ProseEngine::from_markdown(md);
+        let search = crate::search::Search::default();
+
+        // Hidden link URL is NOT matched in visual mode.
+        assert!(
+            eng.find_visual_matches(&search, "secret-url")
+                .unwrap()
+                .is_empty()
+        );
+        // Escaped underscore `a\_b` IS matched as visible `a_b`.
+        let u_matches = eng.find_visual_matches(&search, "a_b").unwrap();
+        assert_eq!(u_matches.len(), 1);
+        // Cross-mark bold text `**本地**优先` IS matched as visible `本地优先`.
+        let bold_matches = eng.find_visual_matches(&search, "本地优先").unwrap();
+        assert_eq!(bold_matches.len(), 1);
+
+        // Visual replace commits in ONE undoable step and preserves link URL untouched.
+        assert!(eng.replace_visual_matches(&bold_matches, "原生极速"));
+        let after = eng.to_markdown();
+        assert!(after.contains("https://secret-url.example"));
+        assert!(after.contains("原生极速"));
+        assert!(eng.undo());
+        assert!(eng.to_markdown().contains("本地"));
     }
 }

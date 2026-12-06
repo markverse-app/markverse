@@ -11,7 +11,7 @@
 //! Adapted from Longbridge NSH's `nsh-base::rich_editor` (Apache-2.0), which is
 //! a Rust port of [ProseMirror](https://prosemirror.net) (MIT, © Marijn
 //! Haverbeke and others) and [Tiptap](https://tiptap.dev) (MIT, © Tiptap GmbH).
-#![allow(dead_code, clippy::all)]
+#![allow(dead_code)]
 
 /// Logical point measurement matching the table column-width contract.
 #[derive(Debug, Clone, Copy, Default, PartialEq, PartialOrd)]

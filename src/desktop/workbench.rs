@@ -1578,9 +1578,18 @@ impl Workbench {
     fn find_matches(&mut self, c: &mut Context<Self>) {
         let query = self.search.read(c).value();
         let writer = self.writer();
-        let source = writer.read(c).editor.document.source();
-        self.search_options.reconcile(source);
-        match self.search_options.matches(source, query.as_str()) {
+        let prose_mode = writer.read(c).is_prose_mode();
+        let outcome = if prose_mode {
+            writer
+                .read(c)
+                .prose
+                .find_visual_matches(&self.search_options, query.as_str())
+        } else {
+            let source = writer.read(c).editor.document.source();
+            self.search_options.reconcile(source);
+            self.search_options.matches(source, query.as_str())
+        };
+        match outcome {
             Ok(matches) => {
                 self.matches = matches;
                 self.search_error = None;
@@ -1595,8 +1604,16 @@ impl Workbench {
     }
     fn reveal_match(&mut self, w: &mut Window, c: &mut Context<Self>) {
         if let Some(range) = self.matches.get(self.match_index).cloned() {
-            self.writer()
-                .update(c, |writer, c| writer.select_source(range, w, c));
+            self.writer().update(c, |writer, c| {
+                if writer.is_prose_mode() {
+                    writer.prose.set_text_selection(range.start, range.end);
+                    writer.caret_placed = true;
+                    writer.reveal = true;
+                    c.notify();
+                } else {
+                    writer.select_source(range, w, c);
+                }
+            });
         }
     }
     pub(super) fn next_match(&mut self, forward: bool, w: &mut Window, c: &mut Context<Self>) {
@@ -1617,6 +1634,22 @@ impl Workbench {
         }
         let replacement = self.replace.read(c).value().to_string();
         let entity = self.writer();
+        if entity.read(c).is_prose_mode() {
+            let targets: Vec<std::ops::Range<usize>> = if all {
+                self.matches.clone()
+            } else if let Some(r) = self.matches.get(self.match_index).cloned() {
+                vec![r]
+            } else {
+                return;
+            };
+            self.writer().update(c, |writer, c| {
+                if writer.prose.replace_visual_matches(&targets, &replacement) {
+                    writer.after_prose_edit(w, c);
+                }
+            });
+            self.find_matches(c);
+            return;
+        }
         let result = self.search_options.replacement(
             entity.read(c).editor.document.source(),
             self.search.read(c).value().as_str(),
@@ -1636,9 +1669,6 @@ impl Workbench {
             writer.editor.cancel_composition();
             let _ = writer.editor.document.replace(range, &replacement);
             writer.editor.reproject();
-            if writer.is_prose_mode() {
-                writer.replace_prose_from_source();
-            }
             writer.select_source(writer.editor.document.selection().range(), w, c);
         });
         self.find_matches(c);
