@@ -3362,11 +3362,33 @@ accent = "#88c0d0"
             });
         }
 
-        if query.is_empty() {
-            items
+        // Support Raycast/VS Code style prefix scopes: `>` commands, `#` headings, `@` documents.
+        let (scope, rest) = if let Some(r) = query.strip_prefix('>') {
+            (Some("cmd"), r.trim())
+        } else if let Some(r) = query.strip_prefix('#') {
+            (Some("heading"), r.trim())
+        } else if let Some(r) = query.strip_prefix('@') {
+            (Some("doc"), r.trim())
         } else {
-            let tokens: Vec<&str> = query.split_whitespace().collect();
-            items
+            (None, query.as_str())
+        };
+        let scoped: Vec<CommandItem> = match scope {
+            Some("cmd") => items
+                .into_iter()
+                .filter(|i| matches!(i.category, "命令" | "外观" | "主题"))
+                .collect(),
+            Some("heading") => items.into_iter().filter(|i| i.category == "大纲").collect(),
+            Some("doc") => items
+                .into_iter()
+                .filter(|i| matches!(i.category, "标签" | "文档" | "文件" | "最近"))
+                .collect(),
+            _ => items,
+        };
+        if rest.is_empty() {
+            scoped
+        } else {
+            let tokens: Vec<&str> = rest.split_whitespace().collect();
+            scoped
                 .into_iter()
                 .filter(|item| {
                     let hay = format!(

@@ -4408,7 +4408,7 @@ pub(super) fn render_prose_bubble_menu(
                             .px(px(8.))
                             .rounded(px(6.))
                             .accessibility_label("魔法棒")
-                            .tooltip(super::platform::labeled_shortcut("魔法棒", "Shift+K"))
+                            .tooltip(super::platform::labeled_shift_shortcut("魔法棒", "K"))
                             .custom(
                                 ButtonCustomVariant::new(cx)
                                     .color(bp.accent_soft(if bp.dark { 0.22 } else { 0.11 }))

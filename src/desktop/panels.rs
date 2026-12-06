@@ -1552,43 +1552,120 @@ impl Workbench {
                 let list_wrap = div()
                     .relative()
                     .w_full()
+                    .px(px(6.))
+                    .py(px(6.))
                     .child(list)
                     .vertical_scrollbar(&self.command_scroll);
 
-                UiDialog::new(
-                    "命令面板",
-                    p,
-                    self.panel_focus.clone(),
-                    progress,
-                    interactive,
-                    make_dismiss(),
-                )
-                .width(540.0)
-                .dismiss_on_backdrop(true)
-                .compact_body()
-                .on_key_down(make_menu_keys(false))
-                .body_child(
-                    UiTextField::new("command-query-field", &self.command_query, p)
-                        .icon("search")
-                        .height(34.)
-                        .clearable()
-                        .recessed()
-                        .aria_label("搜索命令、文档、大纲或主题"),
-                )
-                .body_child(list_wrap)
-                .footer_left(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .text_size(px(11.5))
-                        .text_color(rgb(p.muted))
-                        .child(UiKbd::new("↑↓", p).compact())
-                        .child("选择")
-                        .child(UiKbd::new("↵", p).compact())
-                        .child("执行"),
-                )
-                .into_any_element()
+                // Spotlight-style headerless Command Palette: top input IS the header.
+                let backdrop_alpha = (if p.dark { 0.42 } else { 0.16 }) * progress;
+                let dismiss_bg = make_dismiss();
+                div()
+                    .id("command-palette-backdrop")
+                    .occlude()
+                    .absolute()
+                    .inset_0()
+                    .bg(Hsla {
+                        a: backdrop_alpha,
+                        ..rgb(0x000000).into()
+                    })
+                    .flex()
+                    .justify_center()
+                    .items_start()
+                    .pt(px(84.))
+                    .on_mouse_down(MouseButton::Left, move |_, w, c| dismiss_bg(w, c))
+                    .child(
+                        div()
+                            .id("command-palette-card")
+                            .track_focus(&self.panel_focus)
+                            .key_context("Dialog")
+                            .on_key_down(make_menu_keys(false))
+                            .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                            .w(px(556.))
+                            .max_w(px(556.))
+                            .rounded(px(14.))
+                            .bg(rgb(p.paper))
+                            .border_1()
+                            .border_color(rgb(p.edge))
+                            .shadow_xl()
+                            .opacity(progress)
+                            .mt(px((1.0 - progress) * -8.0))
+                            .overflow_hidden()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(px(46.))
+                                    .px(px(14.))
+                                    .border_b_1()
+                                    .border_color(rgb(p.edge))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(9.))
+                                    .child(
+                                        div()
+                                            .text_color(rgb(p.muted))
+                                            .child(icon("search").with_size(px(15.))),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("command-query-wrap")
+                                            .flex_1()
+                                            .min_w_0()
+                                            .aria_label("搜索命令、文档、大纲或主题")
+                                            .child(
+                                                gpui_kit::component::input::Input::new(
+                                                    &self.command_query,
+                                                )
+                                                .appearance(false)
+                                                .bordered(false)
+                                                .focus_bordered(false)
+                                                .h(px(30.))
+                                                .text_size(px(14.)),
+                                            ),
+                                    )
+                                    .child(UiKbd::new("Esc", p).compact()),
+                            )
+                            .child(list_wrap)
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(px(30.))
+                                    .px(px(12.))
+                                    .bg(rgb(p.rail))
+                                    .border_t_1()
+                                    .border_color(Hsla {
+                                        a: 0.72,
+                                        ..rgb(p.edge).into()
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(p.muted))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .child(UiKbd::new("↑↓", p).compact())
+                                            .child("选择")
+                                            .child(UiKbd::new("↵", p).compact())
+                                            .child("执行"),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(8.))
+                                            .child("> 命令")
+                                            .child("# 大纲")
+                                            .child("@ 文档"),
+                                    ),
+                            ),
+                    )
+                    .into_any_element()
             }
 
             Panel::Reload { tab, revision } => UiDialog::new(

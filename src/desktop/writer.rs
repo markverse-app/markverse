@@ -303,6 +303,7 @@ pub struct Writer {
     slash_scroll: ScrollHandle,
     slash_resume: bool,
     pub(super) blink_on: bool,
+    last_focused: bool,
     pub(super) caret_placed: bool,
     pub(super) caret_downstream: bool,
     last_typing: Option<(std::time::Instant, u64, usize)>,
@@ -518,9 +519,11 @@ impl Writer {
                     .await;
                 if this
                     .update(cx, |this, cx| {
-                        if !this.read_only && this.caret_placed {
+                        if !this.read_only && this.caret_placed && this.last_focused {
                             this.blink_on = !this.blink_on;
-                            cx.notify();
+                            // Refresh paint directly without notifying `Writer`, so caret blink
+                            // never rebuilds the ProseMirror element tree.
+                            cx.refresh_windows();
                         }
                     })
                     .is_err()
@@ -584,6 +587,7 @@ impl Writer {
             slash_scroll: ScrollHandle::new(),
             slash_resume: false,
             blink_on: true,
+            last_focused: false,
             caret_placed: start_empty,
             caret_downstream: true,
             last_typing: None,
@@ -2488,6 +2492,7 @@ impl Render for Writer {
         {
             window.request_animation_frame();
         }
+        self.last_focused = self.focus.is_focused(window);
         let p = self.palette;
         let mut root = div()
             .id("writer")

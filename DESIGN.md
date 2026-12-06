@@ -57,7 +57,7 @@ The following measurements are **starting targets for the next rendered implemen
 | --- | --- | --- |
 | Title/tab strip | 40 DIP high | Single unified chrome strip; minimal borderless silhouette; window controls stay reachable in Focus mode |
 | Optional format toolbar | Hidden by default (40 DIP when enabled in View menu) | Frees vertical writing space; contextual Bubble Menu and `/` slash menu cover immediate formatting |
-| Sidebar | 240 DIP nominal, collapsed by default (auto-opens on folder open) | Dedicated to folder tree and live document outline without duplicating the tab strip |
+| Sidebar | 264 DIP nominal, collapsed by default (auto-opens on folder open) | Dedicated to folder tree and live document outline without duplicating the tab strip |
 | Outer page gutter | 0 DIP (seamless flush canvas with 1 DIP hairline divider) | Eliminates bottom-left frame notches and keeps the paper continuous edge to edge |
 | Footer | 26 DIP high, flush across full window width | Quiet, readable status and quick mode/outline toggles; tabular counts do not jitter |
 | Writing column | 720 DIP default; retain 640/720/840 choices | Support long-form reading and user preference; shrink to available width |
@@ -103,7 +103,7 @@ Use semantic roles, not arbitrary colors at call sites:
 | Selection | Text or item selection, retaining legible foreground |
 | Danger / Warning / Success | Actual outcomes or risks, always accompanied by words or a meaningful icon |
 
-All twelve themes use the same dimensions, icon family, typography roles and state meanings. Keep existing persisted IDs. Theme choice must update the whole application and compatible native-dialog appearance while leaving document data untouched.
+All sixteen built-in themes (8 paired light/dark families) and any user-supplied `themes/*.toml` palettes use the same dimensions, icon family, typography roles and state meanings. Keep existing persisted IDs. Theme choice must update the whole application and compatible native-dialog appearance while leaving document data untouched.
 
 Primary and secondary text must achieve at least 4.5:1 contrast on their actual normal, hover and pressed surfaces. Inspect composited selection and focus states as well; a passing token pair alone is insufficient. Color cannot be the only indicator of selection, failure or an unsaved document.
 
