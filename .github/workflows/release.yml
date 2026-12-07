@@ -43,6 +43,8 @@ jobs:
             label: macos-arm64
           - os: windows-latest
             label: windows-x64
+          - os: ubuntu-24.04
+            label: linux-x64
     steps:
       - uses: actions/checkout@v7
       - run: rustup show active-toolchain
@@ -69,7 +71,32 @@ jobs:
         run: |
           scripts/bundle-windows.ps1 -Release
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item build/MarkVerse-windows.zip "dist/MarkVerse-${{ steps.meta.outputs.tag }}-windows-x64.zip" -Force
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $ver = $tag.TrimStart('v')
+          Copy-Item build/MarkVerse-windows.zip "dist/MarkVerse-$tag-windows-x64.zip" -Force
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
+          if (-not $iscc) {
+            $defaultIscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+            if (Test-Path $defaultIscc) { $iscc = $defaultIscc }
+          }
+          if (-not $iscc) { throw 'Inno Setup (ISCC.exe) not found on runner' }
+          & $iscc "/DAppVersion=$ver" "/DOutputBaseFilename=MarkVerse-$tag-windows-x64-setup" "scripts/windows-installer.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+      - name: Install Linux desktop build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config cmake \
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libvulkan-dev libfontconfig1-dev \
+            libasound2-dev libssl-dev
+      - name: Build and bundle Linux release
+        if: runner.os == 'Linux'
+        run: |
+          scripts/bundle-linux.sh --release
+          mkdir -p dist
+          cp build/MarkVerse-linux.tar.gz "dist/MarkVerse-${{ steps.meta.outputs.tag }}-linux-x64.tar.gz"
       - uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.label }}
