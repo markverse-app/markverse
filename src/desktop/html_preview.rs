@@ -12,6 +12,7 @@ use super::{
     assets::icon,
     prose_view::{render_image_card, render_inline_badge_image},
     theme::Palette,
+    ui::UiRichText,
     writer::Writer,
 };
 use crate::rich_editor::model::{Attrs, Fragment};
@@ -491,143 +492,6 @@ fn collect_inline(
     }
 }
 
-/// Custom GPUI text element for selected HTML text blocks that paints exact
-/// per-wrapped-line selection highlights (properly centered/right-aligned per
-/// line, avoiding GPUI's `StyledText` centered-wrap `background_color` bug and
-/// rectangular block backgrounds).
-struct HtmlSelectedTextElement {
-    text: SharedString,
-    runs: Vec<TextRun>,
-    font_size: Pixels,
-    line_height: Pixels,
-    align: TextAlign,
-    selection_bg: Hsla,
-}
-
-impl Element for HtmlSelectedTextElement {
-    type RequestLayoutState = std::rc::Rc<std::cell::RefCell<Vec<WrappedLine>>>;
-    type PrepaintState = ();
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        window: &mut Window,
-        _cx: &mut App,
-    ) -> (LayoutId, Self::RequestLayoutState) {
-        let text = self.text.clone();
-        let runs = self.runs.clone();
-        let font_size = self.font_size;
-        let line_height = self.line_height;
-        let shaped_out = std::rc::Rc::new(std::cell::RefCell::new(Vec::<WrappedLine>::new()));
-        let shaped_writer = shaped_out.clone();
-        let style = Style {
-            size: size(relative(1.).into(), auto()),
-            ..Default::default()
-        };
-        let layout_id =
-            window.request_measured_layout(style, move |known, available, window, _| {
-                let wrap_width = known.width.or(match available.width {
-                    AvailableSpace::Definite(w) => Some(w),
-                    _ => None,
-                });
-                let lines = window
-                    .text_system()
-                    .shape_text(text.clone(), font_size, &runs, wrap_width, None)
-                    .unwrap_or_default();
-                let mut total_h = px(0.);
-                let mut max_w = px(0.);
-                for line in &lines {
-                    let sz = line.size(line_height);
-                    total_h += sz.height.max(line_height);
-                    max_w = max_w.max(sz.width);
-                }
-                *shaped_writer.borrow_mut() = lines.into_iter().collect();
-                size(wrap_width.unwrap_or(max_w), total_h.max(line_height))
-            });
-        (layout_id, shaped_out)
-    }
-
-    fn prepaint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
-        _: &mut Self::RequestLayoutState,
-        _: &mut Window,
-        _: &mut App,
-    ) {
-    }
-
-    fn paint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        lines: &mut Self::RequestLayoutState,
-        _: &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let sel_h = (self.font_size * 1.34).min(self.line_height);
-        let sel_vpad = (self.line_height - sel_h) / 2.;
-        let mut y = bounds.origin.y;
-        let box_w = bounds.size.width;
-        let lines_ref = lines.borrow();
-
-        for shape in lines_ref.iter() {
-            let ul = &shape.unwrapped_layout;
-            let total_w = ul.width;
-            let mut row_xs: Vec<Pixels> = Vec::with_capacity(shape.wrap_boundaries.len() + 2);
-            row_xs.push(px(0.));
-            for b in &shape.wrap_boundaries {
-                let x = ul
-                    .runs
-                    .get(b.run_ix)
-                    .and_then(|r| r.glyphs.get(b.glyph_ix))
-                    .map(|g| g.position.x)
-                    .unwrap_or(px(0.));
-                row_xs.push(x);
-            }
-            row_xs.push(total_w);
-
-            for (row_ix, pair) in row_xs.windows(2).enumerate() {
-                let row_w = (pair[1] - pair[0]).max(px(0.)).min(box_w);
-                if row_w > px(0.) {
-                    let x_off = match self.align {
-                        TextAlign::Center => ((box_w - row_w) / 2.).max(px(0.)),
-                        TextAlign::Right => (box_w - row_w).max(px(0.)),
-                        TextAlign::Left => px(0.),
-                    };
-                    let row_y = y + self.line_height * (row_ix as f32) + sel_vpad;
-                    window.paint_quad(fill(
-                        Bounds::new(point(bounds.origin.x + x_off, row_y), size(row_w, sel_h)),
-                        self.selection_bg,
-                    ));
-                }
-            }
-
-            let _ = shape.paint(
-                point(bounds.origin.x, y),
-                self.line_height,
-                self.align,
-                None,
-                window,
-                cx,
-            );
-            y += shape.size(self.line_height).height.max(self.line_height);
-        }
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn render_styled_runs(
     text: String,
@@ -729,93 +593,14 @@ fn render_styled_runs(
         });
     }
 
-    if selected {
-        let gpui_align = match align {
-            HtmlAlign::Left => TextAlign::Left,
-            HtmlAlign::Center => TextAlign::Center,
-            HtmlAlign::Right => TextAlign::Right,
-        };
-        return HtmlSelectedTextElement {
-            text: SharedString::from(final_text),
-            runs,
-            font_size,
-            line_height: font_size * 1.62,
-            align: gpui_align,
-            selection_bg: p.selection_bg(),
-        }
-        .into_any_element();
-    }
-
-    if align == HtmlAlign::Left {
-        return div()
-            .w_full()
-            .text_size(font_size)
-            .line_height(font_size * 1.62)
-            .child(StyledText::new(final_text).with_runs(runs))
-            .into_any_element();
-    }
-
-    // In GPUI, a full-width `StyledText` does not center-align individual lines
-    // unless each `<br>`-separated line is placed inside a flex-aligned row.
-    let mut line_els: Vec<AnyElement> = Vec::new();
-    let mut cursor = 0usize;
-    let mut run_idx = 0usize;
-    let mut run_offset = 0usize;
-    for raw_line in final_text.split('\n') {
-        let line_len = raw_line.len();
-        let mut line_runs = Vec::new();
-        let mut rem = line_len;
-        while rem > 0 && run_idx < runs.len() {
-            let avail = runs[run_idx].len.saturating_sub(run_offset);
-            let take = rem.min(avail);
-            if take > 0 {
-                let mut r = runs[run_idx].clone();
-                r.len = take;
-                line_runs.push(r);
-                rem -= take;
-                run_offset += take;
-            }
-            if run_offset >= runs[run_idx].len {
-                run_idx += 1;
-                run_offset = 0;
-            }
-        }
-        // Advance past the `\n` separator (1 byte) if not at the end.
-        cursor += line_len;
-        if cursor < final_text.len() {
-            cursor += 1;
-            let mut nl_rem = 1usize;
-            while nl_rem > 0 && run_idx < runs.len() {
-                let avail = runs[run_idx].len.saturating_sub(run_offset);
-                let take = nl_rem.min(avail);
-                nl_rem -= take;
-                run_offset += take;
-                if run_offset >= runs[run_idx].len {
-                    run_idx += 1;
-                    run_offset = 0;
-                }
-            }
-        }
-        let line_text = raw_line.to_owned();
-        line_els.push(
-            div()
-                .max_w_full()
-                .text_size(font_size)
-                .line_height(font_size * 1.62)
-                .when(align == HtmlAlign::Center, |d| d.text_center())
-                .when(align == HtmlAlign::Right, |d| d.text_right())
-                .child(StyledText::new(line_text).with_runs(line_runs))
-                .into_any_element(),
-        );
-    }
-
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .when(align == HtmlAlign::Center, |d| d.items_center())
-        .when(align == HtmlAlign::Right, |d| d.items_end())
-        .children(line_els)
+    let gpui_align = match align {
+        HtmlAlign::Left => TextAlign::Left,
+        HtmlAlign::Center => TextAlign::Center,
+        HtmlAlign::Right => TextAlign::Right,
+    };
+    UiRichText::new(final_text, runs, font_size, font_size * 1.62)
+        .align(gpui_align)
+        .selection_bg(selected.then(|| p.selection_bg()))
         .into_any_element()
 }
 

@@ -932,9 +932,7 @@ impl Element for TextBlockElement {
             }
         }
 
-        // 2. Paint selection highlights intersecting this textblock (clean glyph-centered height)
-        let sel_h = (self.font_size * 1.34).min(self.line_height);
-        let sel_vpad = (self.line_height - sel_h) / 2.;
+        // 2. Paint selection highlights intersecting this textblock (shared selection geometry)
         if sel_from < sel_to && sel_to > self.content_start && sel_from < self.content_end {
             let b_from = sel_from.max(self.content_start) - self.content_start;
             let b_to = sel_to.min(self.content_end) - self.content_start;
@@ -965,23 +963,16 @@ impl Element for TextBlockElement {
                         false,
                     )
                 };
-                let mut y = a.y;
-                while y <= b.y {
-                    let x = if y == a.y { a.x } else { px(0.) };
-                    let right = if y == b.y {
-                        b.x
-                    } else {
-                        seg.shape.width().max(px(6.))
-                    };
-                    window.paint_quad(fill(
-                        Bounds::new(
-                            seg.origin + point(x, y + sel_vpad),
-                            size((right - x).max(px(3.)), sel_h),
-                        ),
-                        p.selection_bg(),
-                    ));
-                    y += self.line_height;
-                }
+                super::ui::paint_wrapped_line_range_selection(
+                    &seg.shape,
+                    seg.origin,
+                    a,
+                    b,
+                    self.font_size,
+                    self.line_height,
+                    p.selection_bg(),
+                    window,
+                );
             }
         }
 
