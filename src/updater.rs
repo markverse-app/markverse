@@ -734,12 +734,17 @@ pub fn download_release_asset_blocking<F>(
     tag: &str,
     asset: &ReleaseAsset,
     sha256sums_url: Option<&str>,
+    cancel: &std::sync::atomic::AtomicBool,
     mut on_progress: F,
 ) -> Result<PathBuf, String>
 where
     F: FnMut(u64, u64),
 {
     use sha2::{Digest, Sha256};
+
+    if cancel.load(std::sync::atomic::Ordering::Acquire) {
+        return Err("cancelled".into());
+    }
 
     if !asset.download_url.starts_with("https://") {
         return Err("Only HTTPS download URLs are permitted".into());
@@ -838,6 +843,11 @@ where
     const MAX_UPDATE_BYTES: u64 = 512 * 1024 * 1024;
 
     loop {
+        if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            drop(file);
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err("cancelled".into());
+        }
         let n = reader
             .read(&mut buf)
             .map_err(|e| format!("Download read error: {e}"))?;

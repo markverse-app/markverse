@@ -102,6 +102,7 @@ pub(super) enum Panel {
         caption: String,
         url: String,
     },
+    UpdateCenter,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,7 +142,11 @@ pub(super) enum UpdateDownloadState {
         downloaded: u64,
         total: u64,
     },
-    Ready(PathBuf),
+    Ready {
+        tag: String,
+        path: PathBuf,
+    },
+    Installing,
     Error(String),
 }
 
@@ -154,8 +159,10 @@ pub(super) struct UpdateUiState {
     pub fetched_source: Option<crate::updater::UpdateSource>,
     pub releases: Vec<crate::updater::ReleaseInfo>,
     pub expanded_tag: Option<String>,
+    pub history_open: bool,
     pub error: Option<String>,
     pub download: UpdateDownloadState,
+    pub download_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 pub struct Workbench {
@@ -831,6 +838,14 @@ impl Workbench {
                 s.session_loading = false;
             }
             s.start_external_file_watcher(window, cx);
+            // Silent background update check 3 seconds after startup (after preferences load).
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(3))
+                    .await;
+                let _ = this.update(cx, |s, cx| s.check_for_updates_silent(cx));
+            })
+            .detach();
         }
         s
     }
@@ -4262,6 +4277,60 @@ impl Workbench {
         cx.notify();
     }
 
+    /// Return the latest available release strictly newer than `CURRENT_VERSION`
+    /// under the user's prerelease preference, if any.
+    pub(super) fn available_update(&self) -> Option<&crate::updater::ReleaseInfo> {
+        let current = crate::updater::SemVer::current();
+        crate::updater::find_latest_update(
+            &self.update.releases,
+            &current,
+            self.prefs.update_include_prerelease,
+        )
+    }
+
+    /// Silent background update check triggered shortly after app startup.
+    /// Never surfaces errors or interrupts writing when offline or rate-limited;
+    /// only reveals the subtle titlebar Update pill when a newer release exists.
+    pub(super) fn check_for_updates_silent(&mut self, cx: &mut Context<Self>) {
+        if self.ephemeral || self.update.checking || self.update.fetched_source.is_some() {
+            return;
+        }
+        let source = self.prefs.update_source;
+        self.update.generation = self.update.generation.wrapping_add(1);
+        let generation = self.update.generation;
+        self.update.checking = true;
+
+        let worker = cx
+            .background_executor()
+            .spawn(async move { crate::updater::fetch_releases_blocking(source) });
+        cx.spawn(async move |this, cx| {
+            let res = worker.await;
+            let _ = this.update(cx, |s, cx| {
+                if s.update.generation != generation {
+                    return;
+                }
+                s.update.checking = false;
+                if let Ok(releases) = res {
+                    s.update.fetched_source = Some(source);
+                    s.update.expanded_tag = releases.first().map(|r| r.tag_name.clone());
+                    s.update.releases = releases;
+                    s.update.error = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Cancel an in-flight update download cleanly and remove its partial file.
+    pub(super) fn cancel_update_download(&mut self, cx: &mut Context<Self>) {
+        if let Some(flag) = self.update.download_cancel.take() {
+            flag.store(true, std::sync::atomic::Ordering::Release);
+        }
+        self.update.download = UpdateDownloadState::Idle;
+        cx.notify();
+    }
+
     /// Fetch the release list and changelogs from the currently configured update
     /// source on a background worker thread.
     pub(super) fn check_for_updates(&mut self, cx: &mut Context<Self>) {
@@ -4302,7 +4371,7 @@ impl Workbench {
     /// Download the platform installer/archive for the latest available update
     /// with live progress polling, SHA-256 verification, and automatic silent
     /// install + relaunch upon completion.
-    pub(super) fn download_latest_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn download_latest_update(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let current = crate::updater::SemVer::current();
         let Some(latest) = crate::updater::find_latest_update(
             &self.update.releases,
@@ -4320,6 +4389,11 @@ impl Workbench {
         let sha_url = latest.sha256sums_asset().map(|a| a.download_url.clone());
         let generation = self.update.generation;
 
+        if let Some(prev) = self.update.download_cancel.take() {
+            prev.store(true, std::sync::atomic::Ordering::Release);
+        }
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.update.download_cancel = Some(cancel.clone());
         self.update.download = UpdateDownloadState::Downloading {
             tag: tag.clone(),
             downloaded: 0,
@@ -4334,6 +4408,7 @@ impl Workbench {
         let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let prog_w = progress.clone();
         let done_w = done.clone();
+        let cancel_w = cancel.clone();
         let tag_w = tag.clone();
 
         let worker = cx.background_executor().spawn(async move {
@@ -4341,6 +4416,7 @@ impl Workbench {
                 &tag_w,
                 &asset,
                 sha_url.as_deref(),
+                &cancel_w,
                 |got, tot| {
                     prog_w.0.store(got, std::sync::atomic::Ordering::Relaxed);
                     prog_w.1.store(tot, std::sync::atomic::Ordering::Relaxed);
@@ -4386,42 +4462,52 @@ impl Workbench {
         })
         .detach();
 
-        let window_handle = window.window_handle();
+        let tag_done = tag.clone();
         cx.spawn(async move |this, cx| {
             let res = worker.await;
-            let _ = cx.update_window(window_handle, |_, window, cx| {
-                let _ = this.update(cx, |s, cx| {
-                    if s.update.generation != generation {
-                        return;
+            let _ = this.update(cx, |s, cx| {
+                if s.update.generation != generation {
+                    return;
+                }
+                s.update.download_cancel = None;
+                match res {
+                    Ok(path) => {
+                        // Stay non-intrusive: mark ready and let the user choose when to restart.
+                        s.update.download = UpdateDownloadState::Ready {
+                            tag: tag_done,
+                            path,
+                        };
+                        cx.notify();
                     }
-                    match res {
-                        Ok(path) => {
-                            s.update.download = UpdateDownloadState::Ready(path);
-                            s.install_downloaded_update(window, cx);
-                        }
-                        Err(err) => {
-                            s.update.download = UpdateDownloadState::Error(err);
-                            cx.notify();
-                        }
+                    Err(err) if err == "cancelled" => {
+                        s.update.download = UpdateDownloadState::Idle;
+                        cx.notify();
                     }
-                });
+                    Err(err) => {
+                        s.update.download = UpdateDownloadState::Error(err);
+                        cx.notify();
+                    }
+                }
             });
         })
         .detach();
     }
 
-    /// Seamlessly apply the verified downloaded update: flushes session recovery
-    /// checkpoints, spawns the silent platform installer/replacer, and cleanly
-    /// exits so the new version launches automatically.
+    /// Seamlessly apply the verified downloaded update when the user clicks
+    /// "Restart & Update": flushes session recovery checkpoints, spawns the
+    /// silent platform installer/replacer, and cleanly exits so the new
+    /// version launches automatically.
     pub(super) fn install_downloaded_update(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let UpdateDownloadState::Ready(ref path) = self.update.download else {
+        let UpdateDownloadState::Ready { ref path, .. } = self.update.download else {
             return;
         };
         let path = path.clone();
+        self.update.download = UpdateDownloadState::Installing;
+        cx.notify();
         match crate::updater::apply_downloaded_update(&path) {
             Ok(crate::updater::InstallOutcome::Restarting) => {
                 // Flush session checkpoints cleanly so open tabs & drafts restore after upgrade.
@@ -4429,6 +4515,7 @@ impl Workbench {
             }
             Ok(crate::updater::InstallOutcome::HandedOff) => {
                 self.reveal_in_file_manager(&path);
+                self.update.download = UpdateDownloadState::Idle;
                 cx.notify();
             }
             Err(err) => {

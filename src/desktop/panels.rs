@@ -503,6 +503,9 @@ impl Workbench {
         if matches!(panel, Panel::Appearance) {
             return self.settings_modal(progress, interactive, window, cx);
         }
+        if matches!(panel, Panel::UpdateCenter) {
+            return self.update_center_modal(progress, interactive, window, cx);
+        }
 
         let p = self.p().floating();
         let viewport = window.viewport_size();
@@ -550,7 +553,9 @@ impl Workbench {
         let highlighted = self.panel_highlight;
 
         match panel {
-            Panel::Appearance => unreachable!("handled by settings_modal"),
+            Panel::Appearance | Panel::UpdateCenter => {
+                unreachable!("handled by settings_modal / update_center_modal")
+            }
 
             // ── Anchored floating menus (UiMenu + UiMenuRow + UiKbd) ─────────
             Panel::View => {

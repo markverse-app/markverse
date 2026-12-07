@@ -1,5 +1,5 @@
 use super::ui::{FeedbackTone, UiTextField, UiToast};
-use super::workbench::Panel;
+use super::workbench::{Panel, UpdateDownloadState};
 use super::*;
 use assets::icon;
 use gpui_kit::base::Selectable;
@@ -11,6 +11,7 @@ use gpui_kit::{
         collapsible::Collapsible,
         resize_handle,
         scroll::ScrollableElement,
+        spinner::Spinner,
     },
     prelude::*,
 };
@@ -410,6 +411,98 @@ impl Workbench {
                             .gap(px(2.))
                             .pr(px(actions_right_pad))
                             .flex_shrink_0()
+                            .when_some(
+                                match &self.update.download {
+                                    UpdateDownloadState::Ready { tag, .. } => Some((
+                                        t.upd_restart_to_update.to_owned(),
+                                        format!("{tag} — {}", t.upd_ready_to_restart_hint),
+                                        false,
+                                        true,
+                                    )),
+                                    UpdateDownloadState::Downloading {
+                                        tag,
+                                        downloaded,
+                                        total,
+                                    } => {
+                                        let lbl = if let Some(pct) =
+                                            downloaded.saturating_mul(100).checked_div(*total)
+                                        {
+                                            format!("{} {}%", t.upd_downloading_short, pct.min(100))
+                                        } else {
+                                            format!("{}…", t.upd_downloading_short)
+                                        };
+                                        Some((
+                                            lbl,
+                                            format!("{} {tag}", t.upd_downloading_short),
+                                            true,
+                                            false,
+                                        ))
+                                    }
+                                    _ => self.available_update().map(|r| {
+                                        (
+                                            t.upd_titlebar_pill.to_owned(),
+                                            format!("{} {}", t.upd_new_available, r.tag_name),
+                                            false,
+                                            false,
+                                        )
+                                    }),
+                                },
+                                |d, (label, tip, is_dl, is_ready)| {
+                                    let is_open = matches!(self.panel, Some(Panel::UpdateCenter));
+                                    let on_accent = cx.theme().primary_foreground;
+                                    let bg_color = if is_ready {
+                                        rgb(if p.dark { 0x16a34a } else { 0x15803d })
+                                    } else {
+                                        rgb(p.accent)
+                                    };
+                                    let fg_color: Hsla = if is_ready {
+                                        rgb(0xffffff).into()
+                                    } else {
+                                        on_accent
+                                    };
+                                    d.child(
+                                        Button::new("titlebar-update-pill")
+                                            .ghost()
+                                            .selected(is_open)
+                                            .h(px(26.))
+                                            .px(px(10.))
+                                            .mr(px(4.))
+                                            .rounded_full()
+                                            .bg(bg_color)
+                                            .text_color(fg_color)
+                                            .tooltip(tip)
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(5.))
+                                                    .text_size(px(ui - 1.2))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .when(is_dl, |c| {
+                                                        c.child(
+                                                            Spinner::new()
+                                                                .with_size(px(12.))
+                                                                .color(fg_color),
+                                                        )
+                                                    })
+                                                    .when(!is_dl, |c| {
+                                                        c.child(
+                                                            icon(if is_ready {
+                                                                "check"
+                                                            } else {
+                                                                "refresh"
+                                                            })
+                                                            .with_size(px(12.)),
+                                                        )
+                                                    })
+                                                    .child(label),
+                                            )
+                                            .on_click(cx.listener(|s, _, w, c| {
+                                                s.show_panel(Panel::UpdateCenter, w, c);
+                                            })),
+                                    )
+                                },
+                            )
                             .when(has_tab, |d| d.child(mode_button))
                             .when(self.prefs.ai.enabled, |d| {
                                 d.child(
