@@ -4300,8 +4300,9 @@ impl Workbench {
     }
 
     /// Download the platform installer/archive for the latest available update
-    /// with live progress polling and SHA-256 verification.
-    pub(super) fn download_latest_update(&mut self, cx: &mut Context<Self>) {
+    /// with live progress polling, SHA-256 verification, and automatic silent
+    /// install + relaunch upon completion.
+    pub(super) fn download_latest_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let current = crate::updater::SemVer::current();
         let Some(latest) = crate::updater::find_latest_update(
             &self.update.releases,
@@ -4385,46 +4386,55 @@ impl Workbench {
         })
         .detach();
 
+        let window_handle = window.window_handle();
         cx.spawn(async move |this, cx| {
             let res = worker.await;
-            let _ = this.update(cx, |s, cx| {
-                if s.update.generation != generation {
-                    return;
-                }
-                s.update.download = match res {
-                    Ok(path) => UpdateDownloadState::Ready(path),
-                    Err(err) => UpdateDownloadState::Error(err),
-                };
-                cx.notify();
+            let _ = cx.update_window(window_handle, |_, window, cx| {
+                let _ = this.update(cx, |s, cx| {
+                    if s.update.generation != generation {
+                        return;
+                    }
+                    match res {
+                        Ok(path) => {
+                            s.update.download = UpdateDownloadState::Ready(path);
+                            s.install_downloaded_update(window, cx);
+                        }
+                        Err(err) => {
+                            s.update.download = UpdateDownloadState::Error(err);
+                            cx.notify();
+                        }
+                    }
+                });
             });
         })
         .detach();
     }
 
-    /// Launch a downloaded installer (Windows `.exe` / macOS `.dmg`) or reveal
-    /// portable archives (`.zip` / `.tar.gz`) in the OS file manager.
-    pub(super) fn install_downloaded_update(&mut self, cx: &mut Context<Self>) {
+    /// Seamlessly apply the verified downloaded update: flushes session recovery
+    /// checkpoints, spawns the silent platform installer/replacer, and cleanly
+    /// exits so the new version launches automatically.
+    pub(super) fn install_downloaded_update(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let UpdateDownloadState::Ready(ref path) = self.update.download else {
             return;
         };
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
         let path = path.clone();
-        #[cfg(target_os = "windows")]
-        if ext == "exe" || ext == "msi" {
-            let _ = std::process::Command::new(&path).spawn();
-            return;
+        match crate::updater::apply_downloaded_update(&path) {
+            Ok(crate::updater::InstallOutcome::Restarting) => {
+                // Flush session checkpoints cleanly so open tabs & drafts restore after upgrade.
+                self.keep_and_quit(window, cx);
+            }
+            Ok(crate::updater::InstallOutcome::HandedOff) => {
+                self.reveal_in_file_manager(&path);
+                cx.notify();
+            }
+            Err(err) => {
+                self.update.download = UpdateDownloadState::Error(err);
+                cx.notify();
+            }
         }
-        #[cfg(target_os = "macos")]
-        if ext == "dmg" {
-            let _ = std::process::Command::new("open").arg(&path).spawn();
-            return;
-        }
-        let _ = ext;
-        self.reveal_in_file_manager(&path);
-        cx.notify();
     }
 }

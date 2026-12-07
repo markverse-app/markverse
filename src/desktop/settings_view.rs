@@ -2137,7 +2137,7 @@ impl Workbench {
                                     .scale(ButtonScale::Sm)
                                     .tone(ButtonTone::Primary)
                                     .on_click(
-                                        cx.listener(|s, _, _, c| s.install_downloaded_update(c)),
+                                        cx.listener(|s, _, w, c| s.install_downloaded_update(w, c)),
                                     ),
                             )
                             .child(
@@ -2157,7 +2157,7 @@ impl Workbench {
                             UiButton::new("upd-download-btn", t.upd_download_install, fp)
                                 .scale(ButtonScale::Sm)
                                 .tone(ButtonTone::Primary)
-                                .on_click(cx.listener(|s, _, _, c| s.download_latest_update(c))),
+                                .on_click(cx.listener(|s, _, w, c| s.download_latest_update(w, c))),
                         );
                     }
                     _ => {}

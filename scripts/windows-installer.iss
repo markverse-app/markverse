@@ -98,3 +98,4 @@ Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueNa
 
 [Run]
 Filename: "{app}\markverse.exe"; Description: "{cm:LaunchProgram,MarkVerse}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\markverse.exe"; Flags: nowait; Check: WizardSilent

@@ -368,12 +368,14 @@ pub fn select_platform_asset<'a>(
             .or_else(|| find_suffix(".zip")),
         "macos" => {
             if arch == "aarch64" {
-                find_suffix("macos-arm64.dmg")
-                    .or_else(|| find_suffix("macos-arm64.zip"))
+                find_suffix("macos-arm64.zip")
+                    .or_else(|| find_suffix("macos-arm64.dmg"))
+                    .or_else(|| find_suffix(".zip"))
                     .or_else(|| find_suffix(".dmg"))
             } else {
-                find_suffix("macos-x64.dmg")
-                    .or_else(|| find_suffix("macos-arm64.dmg"))
+                find_suffix("macos-x64.zip")
+                    .or_else(|| find_suffix("macos-x64.dmg"))
+                    .or_else(|| find_suffix("macos-arm64.zip"))
                     .or_else(|| find_suffix(".dmg"))
             }
         }
@@ -612,6 +614,227 @@ where
         .map_err(|e| format!("Failed finalizing update file: {e}"))?;
 
     Ok(final_path)
+}
+
+/// Result of handing off a verified update package for installation.
+#[cfg(feature = "desktop")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallOutcome {
+    /// A silent installer / atomic replacer has been spawned and will relaunch
+    /// the new version once this process exits. Caller should flush & quit now.
+    Restarting,
+    /// An interactive installer or archive was opened/left for manual install.
+    HandedOff,
+}
+
+/// Apply a verified downloaded update package seamlessly across platforms:
+/// - **Windows `.exe`**: runs Inno Setup silently (`/VERYSILENT /CLOSEAPPLICATIONS`)
+///   which upgrades in-place and relaunches MarkVerse automatically.
+/// - **Windows `.zip`**: extracts portable bundle and spawns a detached helper
+///   that waits for this PID, atomically swaps `markverse.exe` (with rollback),
+///   and relaunches.
+/// - **macOS `.zip`**: when running from a writable `.app` bundle, extracts via
+///   `ditto` and atomically swaps `MarkVerse.app` (with rollback) and relaunches;
+///   otherwise opens the `.dmg`/`.zip` via `open`.
+/// - **Linux `.tar.gz`**: extracts and atomically renames the new `markverse`
+///   binary over the running executable (when writable) and spawns it.
+#[cfg(feature = "desktop")]
+pub fn apply_downloaded_update(path: &std::path::Path) -> Result<InstallOutcome, String> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    #[cfg(target_os = "windows")]
+    {
+        if ext == "exe" {
+            std::process::Command::new(path)
+                .args([
+                    "/VERYSILENT",
+                    "/SUPPRESSMSGBOXES",
+                    "/NORESTART",
+                    "/SP-",
+                    "/CLOSEAPPLICATIONS",
+                    "/RESTARTAPPLICATIONS",
+                ])
+                .spawn()
+                .map_err(|e| format!("Failed to launch installer: {e}"))?;
+            return Ok(InstallOutcome::Restarting);
+        }
+        if ext == "zip" {
+            let current_exe = std::env::current_exe()
+                .map_err(|e| format!("Cannot resolve current executable: {e}"))?;
+            let parent = path
+                .parent()
+                .ok_or_else(|| "Invalid update path".to_owned())?;
+            let staging = parent.join("_staging");
+            let _ = std::fs::remove_dir_all(&staging);
+            let script_path = parent.join("_apply_update.ps1");
+            let pid = std::process::id();
+            let esc = |p: &std::path::Path| p.to_string_lossy().replace('\'', "''");
+            let script = format!(
+                "$ErrorActionPreference = 'Stop'\n\
+                 $pidToWait = {pid}\n\
+                 for ($i = 0; $i -lt 120; $i++) {{\n\
+                     if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}\n\
+                     Start-Sleep -Milliseconds 250\n\
+                 }}\n\
+                 Expand-Archive -LiteralPath '{zip}' -DestinationPath '{staging}' -Force\n\
+                 $newExe = Get-ChildItem -LiteralPath '{staging}' -Recurse -Filter 'markverse.exe' | Select-Object -First 1\n\
+                 if (-not $newExe) {{ exit 1 }}\n\
+                 $target = '{target}'\n\
+                 $backup = $target + '.old'\n\
+                 if (Test-Path -LiteralPath $backup) {{ Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue }}\n\
+                 Move-Item -LiteralPath $target -Destination $backup -Force\n\
+                 try {{\n\
+                     Copy-Item -LiteralPath $newExe.FullName -Destination $target -Force\n\
+                 }} catch {{\n\
+                     Move-Item -LiteralPath $backup -Destination $target -Force\n\
+                     exit 1\n\
+                 }}\n\
+                 Start-Process -FilePath $target\n\
+                 Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue\n\
+                 Remove-Item -LiteralPath '{staging}' -Recurse -Force -ErrorAction SilentlyContinue\n",
+                zip = esc(path),
+                staging = esc(&staging),
+                target = esc(&current_exe),
+            );
+            std::fs::write(&script_path, script)
+                .map_err(|e| format!("Failed writing updater helper: {e}"))?;
+            std::process::Command::new("powershell")
+                .args([
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-File",
+                ])
+                .arg(&script_path)
+                .spawn()
+                .map_err(|e| format!("Failed launching updater helper: {e}"))?;
+            return Ok(InstallOutcome::Restarting);
+        }
+        Ok(InstallOutcome::HandedOff)
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if ext == "zip" {
+            if let Ok(cur_exe) = std::env::current_exe()
+                && let Some(app_bundle) = cur_exe.ancestors().find(|a| {
+                    a.extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("app"))
+                })
+                && let Some(app_parent) = app_bundle.parent()
+                && is_dir_writable(app_parent)
+            {
+                let parent = path
+                    .parent()
+                    .ok_or_else(|| "Invalid update path".to_owned())?;
+                let staging = parent.join("_staging");
+                let _ = std::fs::remove_dir_all(&staging);
+                std::fs::create_dir_all(&staging)
+                    .map_err(|e| format!("Failed creating staging dir: {e}"))?;
+                let status = std::process::Command::new("ditto")
+                    .args(["-x", "-k"])
+                    .arg(path)
+                    .arg(&staging)
+                    .status()
+                    .map_err(|e| format!("Failed extracting update archive: {e}"))?;
+                if !status.success() {
+                    return Err("Failed extracting macOS update archive".into());
+                }
+                let new_app = staging.join("MarkVerse.app");
+                if new_app.is_dir() {
+                    let pid = std::process::id();
+                    let sh_esc = |p: &std::path::Path| {
+                        format!("'{}'", p.to_string_lossy().replace('\'', "'\\''"))
+                    };
+                    let cmd = format!(
+                        "i=0; while kill -0 {pid} 2>/dev/null && [ $i -lt 120 ]; do sleep 0.25; i=$((i+1)); done; \
+                         rm -rf {bak}; mv {app} {bak} && mv {new_app} {app} || (mv {bak} {app}; exit 1); \
+                         rm -rf {bak} {staging}; open -n {app}",
+                        app = sh_esc(app_bundle),
+                        bak = sh_esc(&app_parent.join("MarkVerse.app.old")),
+                        new_app = sh_esc(&new_app),
+                        staging = sh_esc(&staging),
+                    );
+                    std::process::Command::new("/bin/sh")
+                        .args(["-c", &cmd])
+                        .spawn()
+                        .map_err(|e| format!("Failed spawning macOS updater: {e}"))?;
+                    return Ok(InstallOutcome::Restarting);
+                }
+            }
+        }
+        let _ = std::process::Command::new("open").arg(path).spawn();
+        Ok(InstallOutcome::HandedOff)
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        if ext == "gz" {
+            if let Ok(cur_exe) = std::env::current_exe()
+                && let Some(exe_dir) = cur_exe.parent()
+                && is_dir_writable(exe_dir)
+            {
+                let parent = path
+                    .parent()
+                    .ok_or_else(|| "Invalid update path".to_owned())?;
+                let staging = parent.join("_staging");
+                let _ = std::fs::remove_dir_all(&staging);
+                std::fs::create_dir_all(&staging)
+                    .map_err(|e| format!("Failed creating staging dir: {e}"))?;
+                let status = std::process::Command::new("tar")
+                    .arg("-xzf")
+                    .arg(path)
+                    .arg("-C")
+                    .arg(&staging)
+                    .status()
+                    .map_err(|e| format!("Failed extracting tar.gz: {e}"))?;
+                if status.success() {
+                    let candidate = staging.join("MarkVerse-linux/markverse");
+                    if candidate.is_file() {
+                        let tmp_bin =
+                            exe_dir.join(format!(".markverse.new.{}", std::process::id()));
+                        std::fs::copy(&candidate, &tmp_bin)
+                            .map_err(|e| format!("Failed staging binary: {e}"))?;
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::PermissionsExt;
+                            let _ = std::fs::set_permissions(
+                                &tmp_bin,
+                                std::fs::Permissions::from_mode(0o755),
+                            );
+                        }
+                        std::fs::rename(&tmp_bin, &cur_exe)
+                            .map_err(|e| format!("Failed replacing binary: {e}"))?;
+                        let _ = std::fs::remove_dir_all(&staging);
+                        std::process::Command::new(&cur_exe)
+                            .spawn()
+                            .map_err(|e| format!("Failed relaunching updated binary: {e}"))?;
+                        return Ok(InstallOutcome::Restarting);
+                    }
+                }
+            }
+        }
+        let _ = ext;
+        Ok(InstallOutcome::HandedOff)
+    }
+}
+
+#[cfg(all(feature = "desktop", not(target_os = "windows")))]
+fn is_dir_writable(dir: &std::path::Path) -> bool {
+    let probe = dir.join(format!(".markverse-write-probe-{}", std::process::id()));
+    if std::fs::File::create(&probe).is_ok() {
+        let _ = std::fs::remove_file(&probe);
+        true
+    } else {
+        false
+    }
 }
 
 #[cfg(test)]
