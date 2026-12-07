@@ -1,0 +1,708 @@
+//! Pure-Rust software updater core for MarkVerse.
+//!
+//! Supports dual update channels:
+//! - **Official (GitHub)**: `https://api.github.com/repos/markverse-app/markverse/releases`
+//! - **CNB Mirror (China)**: `https://api.cnb.cool/xddcode/markverse/-/releases`
+//!
+//! Version parsing, SemVer comparison, JSON release parsing, platform asset
+//! selection, and SHA-256 checksum parsing are pure Rust with zero UI coupling
+//! so they run under `--no-default-features` unit tests. Network fetching and
+//! streaming download live behind `#[cfg(feature = "desktop")]`.
+
+use serde_json::Value;
+use std::cmp::Ordering;
+#[cfg(feature = "desktop")]
+use std::{
+    io::{Read, Write},
+    path::PathBuf,
+};
+
+pub const GITHUB_RELEASES_API: &str =
+    "https://api.github.com/repos/markverse-app/markverse/releases?per_page=20";
+pub const GITHUB_RELEASES_WEB: &str = "https://github.com/markverse-app/markverse/releases";
+
+pub const CNB_RELEASES_API: &str =
+    "https://api.cnb.cool/xddcode/markverse/-/releases?page=1&page_size=20";
+pub const CNB_RELEASES_WEB: &str = "https://cnb.cool/xddcode/markverse/-/releases";
+const CNB_ORIGIN: &str = "https://cnb.cool";
+
+/// Current compiled package version (e.g. `"0.1.0"`).
+pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Update source channel selectable by the user in Settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UpdateSource {
+    /// Official GitHub Releases.
+    #[default]
+    GitHub,
+    /// CNB.cool China mirror (`cnb.cool/xddcode/markverse`).
+    Cnb,
+}
+
+impl UpdateSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::GitHub => "github",
+            Self::Cnb => "cnb",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "github" | "official" => Some(Self::GitHub),
+            "cnb" | "mirror" => Some(Self::Cnb),
+            _ => None,
+        }
+    }
+
+    pub fn releases_api_url(self) -> &'static str {
+        match self {
+            Self::GitHub => GITHUB_RELEASES_API,
+            Self::Cnb => CNB_RELEASES_API,
+        }
+    }
+
+    pub fn releases_web_url(self) -> &'static str {
+        match self {
+            Self::GitHub => GITHUB_RELEASES_WEB,
+            Self::Cnb => CNB_RELEASES_WEB,
+        }
+    }
+
+    pub fn host_label(self) -> &'static str {
+        match self {
+            Self::GitHub => "github.com/markverse-app/markverse",
+            Self::Cnb => "cnb.cool/xddcode/markverse",
+        }
+    }
+}
+
+/// Downloadable release attachment (installer, archive, or checksum file).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseAsset {
+    pub name: String,
+    pub download_url: String,
+    pub size: u64,
+}
+
+/// Normalized release entry parsed from either GitHub or CNB Releases API.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseInfo {
+    pub tag_name: String,
+    pub name: String,
+    pub body: String,
+    pub prerelease: bool,
+    pub published_at: String,
+    pub html_url: String,
+    pub assets: Vec<ReleaseAsset>,
+}
+
+impl ReleaseInfo {
+    /// Short `YYYY-MM-DD` publication date extracted from ISO-8601 timestamp.
+    pub fn short_date(&self) -> &str {
+        if self.published_at.len() >= 10 {
+            &self.published_at[..10]
+        } else {
+            &self.published_at
+        }
+    }
+
+    /// SemVer parsed from `tag_name`.
+    pub fn version(&self) -> Option<SemVer> {
+        SemVer::parse(&self.tag_name)
+    }
+
+    /// Best matching installer/archive asset for the current OS & architecture.
+    pub fn current_platform_asset(&self) -> Option<&ReleaseAsset> {
+        select_platform_asset(&self.assets, std::env::consts::OS, std::env::consts::ARCH)
+    }
+
+    /// Optional `SHA256SUMS.txt` asset for download integrity verification.
+    pub fn sha256sums_asset(&self) -> Option<&ReleaseAsset> {
+        self.assets
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case("SHA256SUMS.txt"))
+    }
+}
+
+/// Semantic version with SemVer 2.0 pre-release precedence (`0.1.0-beta.1 < 0.1.0`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SemVer {
+    pub major: u64,
+    pub minor: u64,
+    pub patch: u64,
+    pub pre: Vec<PreIdent>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreIdent {
+    Num(u64),
+    Alpha(String),
+}
+
+impl Ord for PreIdent {
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (Self::Num(a), Self::Num(b)) => a.cmp(b),
+            (Self::Num(_), Self::Alpha(_)) => Ordering::Less,
+            (Self::Alpha(_), Self::Num(_)) => Ordering::Greater,
+            (Self::Alpha(a), Self::Alpha(b)) => a.cmp(b),
+        }
+    }
+}
+
+impl PartialOrd for PreIdent {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl SemVer {
+    pub fn parse(raw: &str) -> Option<Self> {
+        let s = raw.trim().trim_start_matches(['v', 'V']);
+        let without_build = s.split('+').next()?;
+        let (core, pre_part) = match without_build.split_once('-') {
+            Some((c, p)) => (c, Some(p)),
+            None => (without_build, None),
+        };
+        let mut nums = core.split('.');
+        let major = nums.next()?.parse::<u64>().ok()?;
+        let minor = nums.next()?.parse::<u64>().ok()?;
+        let patch = nums.next().unwrap_or("0").parse::<u64>().ok()?;
+        let pre = match pre_part {
+            Some(p) if !p.is_empty() => p
+                .split('.')
+                .map(|seg| match seg.parse::<u64>() {
+                    Ok(n) => PreIdent::Num(n),
+                    Err(_) => PreIdent::Alpha(seg.to_ascii_lowercase()),
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        Some(Self {
+            major,
+            minor,
+            patch,
+            pre,
+        })
+    }
+
+    pub fn current() -> Self {
+        Self::parse(CURRENT_VERSION).unwrap_or(Self {
+            major: 0,
+            minor: 1,
+            patch: 0,
+            pre: Vec::new(),
+        })
+    }
+}
+
+impl Ord for SemVer {
+    fn cmp(&self, other: &Self) -> Ordering {
+        (self.major, self.minor, self.patch)
+            .cmp(&(other.major, other.minor, other.patch))
+            .then_with(|| match (self.pre.is_empty(), other.pre.is_empty()) {
+                (true, true) => Ordering::Equal,
+                // Stable release has higher precedence than any pre-release of the same core version.
+                (true, false) => Ordering::Greater,
+                (false, true) => Ordering::Less,
+                (false, false) => self.pre.cmp(&other.pre),
+            })
+    }
+}
+
+impl PartialOrd for SemVer {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Parse a GitHub or CNB Releases JSON payload into normalized `ReleaseInfo` items.
+pub fn parse_releases_json(source: UpdateSource, raw: &str) -> Result<Vec<ReleaseInfo>, String> {
+    let val: Value = serde_json::from_str(raw).map_err(|e| format!("Invalid release JSON: {e}"))?;
+    let arr = if let Some(a) = val.as_array() {
+        a
+    } else if let Some(a) = val.get("data").and_then(Value::as_array) {
+        a
+    } else if let Some(a) = val.get("releases").and_then(Value::as_array) {
+        a
+    } else {
+        return Err("Unexpected releases response format".into());
+    };
+
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let is_draft = item
+            .get("draft")
+            .or_else(|| item.get("is_draft"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if is_draft {
+            continue;
+        }
+        let tag_name = item
+            .get("tag_name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        if tag_name.is_empty() {
+            continue;
+        }
+        let name = item
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&tag_name)
+            .to_owned();
+        let body = item
+            .get("body")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .replace("\r\n", "\n");
+        let prerelease = item
+            .get("prerelease")
+            .or_else(|| item.get("is_prerelease"))
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| tag_name.contains('-'));
+        let published_at = item
+            .get("published_at")
+            .or_else(|| item.get("created_at"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let html_url = item
+            .get("html_url")
+            .and_then(Value::as_str)
+            .filter(|s| s.starts_with("https://"))
+            .map(str::to_owned)
+            .unwrap_or_else(|| match source {
+                UpdateSource::GitHub => format!("{GITHUB_RELEASES_WEB}/tag/{tag_name}"),
+                UpdateSource::Cnb => format!("{CNB_RELEASES_WEB}/tag/{tag_name}"),
+            });
+
+        let mut assets = Vec::new();
+        if let Some(raw_assets) = item.get("assets").and_then(Value::as_array) {
+            for a in raw_assets {
+                let aname = a
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_owned();
+                if aname.is_empty() {
+                    continue;
+                }
+                let raw_url = a
+                    .get("browser_download_url")
+                    .or_else(|| a.get("url"))
+                    .or_else(|| a.get("path"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let download_url = if raw_url.starts_with("https://") {
+                    raw_url.to_owned()
+                } else if raw_url.starts_with('/') && source == UpdateSource::Cnb {
+                    format!("{CNB_ORIGIN}{raw_url}")
+                } else {
+                    continue;
+                };
+                let size = a
+                    .get("size")
+                    .or_else(|| a.get("size_in_byte"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                assets.push(ReleaseAsset {
+                    name: aname,
+                    download_url,
+                    size,
+                });
+            }
+        }
+
+        out.push(ReleaseInfo {
+            tag_name,
+            name,
+            body,
+            prerelease,
+            published_at,
+            html_url,
+            assets,
+        });
+    }
+    Ok(out)
+}
+
+/// Select the best candidate release that is strictly newer than `current`
+/// (respecting `include_prerelease`).
+pub fn find_latest_update<'a>(
+    releases: &'a [ReleaseInfo],
+    current: &SemVer,
+    include_prerelease: bool,
+) -> Option<&'a ReleaseInfo> {
+    releases
+        .iter()
+        .filter(|r| include_prerelease || !r.prerelease)
+        .filter_map(|r| r.version().map(|v| (v, r)))
+        .filter(|(v, _)| v > current)
+        .max_by(|(va, _), (vb, _)| va.cmp(vb))
+        .map(|(_, r)| r)
+}
+
+/// Pick the preferred installer or archive asset for `(os, arch)`.
+pub fn select_platform_asset<'a>(
+    assets: &'a [ReleaseAsset],
+    os: &str,
+    arch: &str,
+) -> Option<&'a ReleaseAsset> {
+    let find_suffix = |suffix: &str| {
+        assets
+            .iter()
+            .find(|a| a.name.to_ascii_lowercase().ends_with(suffix))
+    };
+    match os {
+        "windows" => find_suffix("windows-x64-setup.exe")
+            .or_else(|| find_suffix("windows-x64.zip"))
+            .or_else(|| find_suffix(".exe"))
+            .or_else(|| find_suffix(".zip")),
+        "macos" => {
+            if arch == "aarch64" {
+                find_suffix("macos-arm64.dmg")
+                    .or_else(|| find_suffix("macos-arm64.zip"))
+                    .or_else(|| find_suffix(".dmg"))
+            } else {
+                find_suffix("macos-x64.dmg")
+                    .or_else(|| find_suffix("macos-arm64.dmg"))
+                    .or_else(|| find_suffix(".dmg"))
+            }
+        }
+        "linux" => find_suffix("linux-x64.tar.gz").or_else(|| find_suffix(".tar.gz")),
+        _ => None,
+    }
+}
+
+/// Lookup an expected SHA-256 hex digest for `filename` inside a `SHA256SUMS.txt` file.
+pub fn lookup_sha256sum(sums_text: &str, filename: &str) -> Option<String> {
+    for line in sums_text.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(hash) = parts.next() else { continue };
+        let Some(name) = parts.next() else { continue };
+        let clean_name = name.trim_start_matches('*');
+        if hash.len() == 64
+            && hash.bytes().all(|b| b.is_ascii_hexdigit())
+            && clean_name.eq_ignore_ascii_case(filename)
+        {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+/// Format a byte count into a human-readable MB/KB label.
+pub fn format_bytes(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{:.0} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// Fetch release list from the selected update source (blocking — run on worker thread).
+#[cfg(feature = "desktop")]
+pub fn fetch_releases_blocking(source: UpdateSource) -> Result<Vec<ReleaseInfo>, String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(15)))
+        .http_status_as_error(false)
+        .build()
+        .into();
+
+    let mut resp = agent
+        .get(source.releases_api_url())
+        .header("Accept", "application/json")
+        .header(
+            "User-Agent",
+            concat!("MarkVerse/", env!("CARGO_PKG_VERSION")),
+        )
+        .call()
+        .map_err(|e| format!("Network error: {e}"))?;
+
+    let status = resp.status().as_u16();
+    let body = resp
+        .body_mut()
+        .with_config()
+        .limit(2 * 1024 * 1024)
+        .read_to_string()
+        .map_err(|e| format!("Failed reading response: {e}"))?;
+
+    if !(200..300).contains(&status) {
+        return Err(format!("HTTP {status}"));
+    }
+
+    parse_releases_json(source, &body)
+}
+
+/// Local cache directory for downloaded update installers/archives.
+#[cfg(feature = "desktop")]
+pub fn updates_cache_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    let base = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|p| p.join("Library/Caches/MarkVerse/updates"));
+    #[cfg(target_os = "windows")]
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .map(|p| p.join("MarkVerse/updates"));
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+        .map(|p| p.join("markverse/updates"));
+    base.unwrap_or_else(|| std::env::temp_dir().join("markverse-updates"))
+}
+
+/// Stream-download a release asset to disk with live progress reporting and
+/// optional `SHA256SUMS.txt` integrity verification (blocking — run on worker).
+#[cfg(feature = "desktop")]
+pub fn download_release_asset_blocking<F>(
+    tag: &str,
+    asset: &ReleaseAsset,
+    sha256sums_url: Option<&str>,
+    mut on_progress: F,
+) -> Result<PathBuf, String>
+where
+    F: FnMut(u64, u64),
+{
+    use sha2::{Digest, Sha256};
+
+    if !asset.download_url.starts_with("https://") {
+        return Err("Only HTTPS download URLs are permitted".into());
+    }
+
+    let safe_tag: String = tag
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let safe_name = std::path::Path::new(&asset.name)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| "Invalid asset filename".to_owned())?;
+
+    let dir = updates_cache_dir().join(safe_tag);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Failed creating update directory: {e}"))?;
+    let final_path = dir.join(safe_name);
+    let tmp_path = dir.join(format!("{safe_name}.part"));
+
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(300)))
+        .http_status_as_error(false)
+        .build()
+        .into();
+
+    let expected_sha = if let Some(sums_url) = sha256sums_url
+        && sums_url.starts_with("https://")
+    {
+        agent
+            .get(sums_url)
+            .header(
+                "User-Agent",
+                concat!("MarkVerse/", env!("CARGO_PKG_VERSION")),
+            )
+            .call()
+            .ok()
+            .filter(|r| (200..300).contains(&r.status().as_u16()))
+            .and_then(|mut r| {
+                r.body_mut()
+                    .with_config()
+                    .limit(128 * 1024)
+                    .read_to_string()
+                    .ok()
+            })
+            .and_then(|txt| lookup_sha256sum(&txt, safe_name))
+    } else {
+        None
+    };
+
+    // Reuse an already-downloaded file if its SHA-256 matches.
+    if final_path.is_file()
+        && let Some(ref want) = expected_sha
+        && let Ok(bytes) = std::fs::read(&final_path)
+    {
+        let got = hex::encode(Sha256::digest(&bytes));
+        if got.eq_ignore_ascii_case(want) {
+            let len = bytes.len() as u64;
+            on_progress(len, len);
+            return Ok(final_path);
+        }
+    }
+
+    let mut resp = agent
+        .get(&asset.download_url)
+        .header(
+            "User-Agent",
+            concat!("MarkVerse/", env!("CARGO_PKG_VERSION")),
+        )
+        .call()
+        .map_err(|e| format!("Download request failed: {e}"))?;
+
+    let status = resp.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err(format!("Download failed: HTTP {status}"));
+    }
+
+    let total = resp
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(asset.size);
+
+    let mut reader = resp.body_mut().as_reader();
+    let mut file =
+        std::fs::File::create(&tmp_path).map_err(|e| format!("Failed creating temp file: {e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 32 * 1024];
+    let mut downloaded = 0u64;
+    const MAX_UPDATE_BYTES: u64 = 512 * 1024 * 1024;
+
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| format!("Download read error: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        downloaded = downloaded.saturating_add(n as u64);
+        if downloaded > MAX_UPDATE_BYTES {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err("Update package exceeds 512 MB safety limit".into());
+        }
+        file.write_all(&buf[..n])
+            .map_err(|e| format!("Write error: {e}"))?;
+        hasher.update(&buf[..n]);
+        on_progress(downloaded, total.max(downloaded));
+    }
+    file.flush().map_err(|e| format!("Flush error: {e}"))?;
+    drop(file);
+
+    if let Some(ref want) = expected_sha {
+        let got = hex::encode(hasher.finalize());
+        if !got.eq_ignore_ascii_case(want) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(format!(
+                "SHA-256 verification failed (expected {}, got {})",
+                &want[..12],
+                &got[..12]
+            ));
+        }
+    }
+
+    if final_path.exists() {
+        let _ = std::fs::remove_file(&final_path);
+    }
+    std::fs::rename(&tmp_path, &final_path)
+        .map_err(|e| format!("Failed finalizing update file: {e}"))?;
+
+    Ok(final_path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn semver_ordering_handles_prereleases() {
+        let b1 = SemVer::parse("v0.1.0-beta.1").unwrap();
+        let b2 = SemVer::parse("v0.1.0-beta.2").unwrap();
+        let rc1 = SemVer::parse("v0.1.0-rc.1").unwrap();
+        let stable = SemVer::parse("v0.1.0").unwrap();
+        let next = SemVer::parse("0.2.0-beta.1").unwrap();
+        assert!(b1 < b2);
+        assert!(b2 < rc1);
+        assert!(rc1 < stable);
+        assert!(stable < next);
+    }
+
+    #[test]
+    fn parses_github_and_cnb_release_payloads() {
+        let gh = r###"[
+            {
+                "tag_name": "v0.2.0-beta.1",
+                "name": "MarkVerse v0.2.0-beta.1",
+                "body": "## Highlights\n- 2D LaTeX math",
+                "prerelease": true,
+                "draft": false,
+                "published_at": "2026-12-07T10:00:00Z",
+                "html_url": "https://github.com/markverse-app/markverse/releases/tag/v0.2.0-beta.1",
+                "assets": [
+                    {
+                        "name": "MarkVerse-v0.2.0-beta.1-windows-x64-setup.exe",
+                        "browser_download_url": "https://github.com/markverse-app/markverse/releases/download/v0.2.0-beta.1/MarkVerse-v0.2.0-beta.1-windows-x64-setup.exe",
+                        "size": 12345678
+                    },
+                    {
+                        "name": "SHA256SUMS.txt",
+                        "browser_download_url": "https://github.com/markverse-app/markverse/releases/download/v0.2.0-beta.1/SHA256SUMS.txt",
+                        "size": 256
+                    }
+                ]
+            },
+            {
+                "tag_name": "v0.3.0",
+                "draft": true,
+                "assets": []
+            }
+        ]"###;
+        let parsed = parse_releases_json(UpdateSource::GitHub, gh).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].short_date(), "2026-12-07");
+        assert!(parsed[0].prerelease);
+        let win = select_platform_asset(&parsed[0].assets, "windows", "x86_64").unwrap();
+        assert!(win.name.ends_with("-setup.exe"));
+
+        let cnb = r#"[
+            {
+                "tag_name": "v0.2.0",
+                "name": "MarkVerse v0.2.0",
+                "body": "CNB release notes",
+                "is_prerelease": false,
+                "is_draft": false,
+                "created_at": "2026-12-08T08:00:00Z",
+                "assets": [
+                    {
+                        "name": "MarkVerse-v0.2.0-macos-arm64.dmg",
+                        "path": "/xddcode/markverse/-/releases/download/v0.2.0/MarkVerse-v0.2.0-macos-arm64.dmg",
+                        "size_in_byte": 9876543
+                    }
+                ]
+            }
+        ]"#;
+        let parsed_cnb = parse_releases_json(UpdateSource::Cnb, cnb).unwrap();
+        assert_eq!(parsed_cnb.len(), 1);
+        assert_eq!(
+            parsed_cnb[0].assets[0].download_url,
+            "https://cnb.cool/xddcode/markverse/-/releases/download/v0.2.0/MarkVerse-v0.2.0-macos-arm64.dmg"
+        );
+        assert_eq!(
+            parsed_cnb[0].html_url,
+            "https://cnb.cool/xddcode/markverse/-/releases/tag/v0.2.0"
+        );
+    }
+
+    #[test]
+    fn sha256sums_lookup_matches_case_insensitively() {
+        let sums = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  MarkVerse-v0.1.0-windows-x64-setup.exe\n";
+        assert_eq!(
+            lookup_sha256sum(sums, "markverse-v0.1.0-windows-x64-setup.exe").as_deref(),
+            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        );
+    }
+}

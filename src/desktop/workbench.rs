@@ -131,6 +131,33 @@ impl FontPickerTarget {
     }
 }
 
+/// Live state of an in-flight or completed software update download.
+#[derive(Clone, Debug, Default)]
+pub(super) enum UpdateDownloadState {
+    #[default]
+    Idle,
+    Downloading {
+        tag: String,
+        downloaded: u64,
+        total: u64,
+    },
+    Ready(PathBuf),
+    Error(String),
+}
+
+/// UI-thread state for Settings → Software Updates (network I/O runs on workers
+/// and publishes only when `generation` still matches).
+#[derive(Default)]
+pub(super) struct UpdateUiState {
+    pub generation: u64,
+    pub checking: bool,
+    pub fetched_source: Option<crate::updater::UpdateSource>,
+    pub releases: Vec<crate::updater::ReleaseInfo>,
+    pub expanded_tag: Option<String>,
+    pub error: Option<String>,
+    pub download: UpdateDownloadState,
+}
+
 pub struct Workbench {
     pub(super) tabs: Vec<TabState>,
     pub(super) active: usize,
@@ -144,6 +171,7 @@ pub struct Workbench {
     pub(super) serif: bool,
     pub(super) follow_system: bool,
     pub(super) prefs: Preferences,
+    pub(super) update: UpdateUiState,
     pub(super) settings_tab: usize,
     pub(super) settings_scroll: ScrollHandle,
     pub(super) font_picker: Option<FontPickerTarget>,
@@ -628,6 +656,7 @@ impl Workbench {
             serif: false,
             follow_system: false,
             prefs: Preferences::default(),
+            update: UpdateUiState::default(),
             settings_tab: 0,
             settings_scroll: ScrollHandle::new(),
             font_picker: None,
@@ -4203,4 +4232,199 @@ fn render_html_to_pdf(html: &str, dest: &std::path::Path, lang: UiLanguage) -> R
             t.export_pdf_failed(&e.to_string())
         }
     })
+}
+
+impl Workbench {
+    /// Switch update source (`GitHub` <-> `Cnb`), persist, and immediately refresh
+    /// release metadata and changelogs from the newly selected source.
+    pub(super) fn set_update_source(
+        &mut self,
+        source: crate::updater::UpdateSource,
+        cx: &mut Context<Self>,
+    ) {
+        if self.prefs.update_source == source && self.update.fetched_source == Some(source) {
+            return;
+        }
+        self.prefs.update_source = source;
+        self.persist_preferences(cx);
+        self.update.generation = self.update.generation.wrapping_add(1);
+        self.update.releases.clear();
+        self.update.expanded_tag = None;
+        self.update.error = None;
+        self.update.fetched_source = None;
+        self.update.download = UpdateDownloadState::Idle;
+        self.check_for_updates(cx);
+    }
+
+    pub(super) fn toggle_update_prerelease(&mut self, cx: &mut Context<Self>) {
+        self.prefs.update_include_prerelease = !self.prefs.update_include_prerelease;
+        self.persist_preferences(cx);
+        cx.notify();
+    }
+
+    /// Fetch the release list and changelogs from the currently configured update
+    /// source on a background worker thread.
+    pub(super) fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        let source = self.prefs.update_source;
+        self.update.generation = self.update.generation.wrapping_add(1);
+        let generation = self.update.generation;
+        self.update.checking = true;
+        self.update.error = None;
+        cx.notify();
+
+        let worker = cx
+            .background_executor()
+            .spawn(async move { crate::updater::fetch_releases_blocking(source) });
+        cx.spawn(async move |this, cx| {
+            let res = worker.await;
+            let _ = this.update(cx, |s, cx| {
+                if s.update.generation != generation {
+                    return;
+                }
+                s.update.checking = false;
+                s.update.fetched_source = Some(source);
+                match res {
+                    Ok(releases) => {
+                        s.update.expanded_tag = releases.first().map(|r| r.tag_name.clone());
+                        s.update.releases = releases;
+                        s.update.error = None;
+                    }
+                    Err(err) => {
+                        s.update.error = Some(err);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Download the platform installer/archive for the latest available update
+    /// with live progress polling and SHA-256 verification.
+    pub(super) fn download_latest_update(&mut self, cx: &mut Context<Self>) {
+        let current = crate::updater::SemVer::current();
+        let Some(latest) = crate::updater::find_latest_update(
+            &self.update.releases,
+            &current,
+            self.prefs.update_include_prerelease,
+        ) else {
+            return;
+        };
+        let Some(asset) = latest.current_platform_asset().cloned() else {
+            let url = latest.html_url.clone();
+            cx.open_url(&url);
+            return;
+        };
+        let tag = latest.tag_name.clone();
+        let sha_url = latest.sha256sums_asset().map(|a| a.download_url.clone());
+        let generation = self.update.generation;
+
+        self.update.download = UpdateDownloadState::Downloading {
+            tag: tag.clone(),
+            downloaded: 0,
+            total: asset.size,
+        };
+        cx.notify();
+
+        let progress = std::sync::Arc::new((
+            std::sync::atomic::AtomicU64::new(0),
+            std::sync::atomic::AtomicU64::new(asset.size),
+        ));
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let prog_w = progress.clone();
+        let done_w = done.clone();
+        let tag_w = tag.clone();
+
+        let worker = cx.background_executor().spawn(async move {
+            let res = crate::updater::download_release_asset_blocking(
+                &tag_w,
+                &asset,
+                sha_url.as_deref(),
+                |got, tot| {
+                    prog_w.0.store(got, std::sync::atomic::Ordering::Relaxed);
+                    prog_w.1.store(tot, std::sync::atomic::Ordering::Relaxed);
+                },
+            );
+            done_w.store(true, std::sync::atomic::Ordering::Release);
+            res
+        });
+
+        // Poll progress atomics every 120ms on the UI executor for smooth Progress bar updates.
+        let prog_ui = progress.clone();
+        let done_ui = done.clone();
+        let tag_ui = tag.clone();
+        cx.spawn(async move |this, cx| {
+            while !done_ui.load(std::sync::atomic::Ordering::Acquire) {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(120))
+                    .await;
+                let got = prog_ui.0.load(std::sync::atomic::Ordering::Relaxed);
+                let tot = prog_ui.1.load(std::sync::atomic::Ordering::Relaxed);
+                let keep_going = this
+                    .update(cx, |s, cx| {
+                        if s.update.generation != generation {
+                            return false;
+                        }
+                        if matches!(s.update.download, UpdateDownloadState::Downloading { .. }) {
+                            s.update.download = UpdateDownloadState::Downloading {
+                                tag: tag_ui.clone(),
+                                downloaded: got,
+                                total: tot,
+                            };
+                            cx.notify();
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        cx.spawn(async move |this, cx| {
+            let res = worker.await;
+            let _ = this.update(cx, |s, cx| {
+                if s.update.generation != generation {
+                    return;
+                }
+                s.update.download = match res {
+                    Ok(path) => UpdateDownloadState::Ready(path),
+                    Err(err) => UpdateDownloadState::Error(err),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Launch a downloaded installer (Windows `.exe` / macOS `.dmg`) or reveal
+    /// portable archives (`.zip` / `.tar.gz`) in the OS file manager.
+    pub(super) fn install_downloaded_update(&mut self, cx: &mut Context<Self>) {
+        let UpdateDownloadState::Ready(ref path) = self.update.download else {
+            return;
+        };
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let path = path.clone();
+        #[cfg(target_os = "windows")]
+        if ext == "exe" || ext == "msi" {
+            let _ = std::process::Command::new(&path).spawn();
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if ext == "dmg" {
+            let _ = std::process::Command::new("open").arg(&path).spawn();
+            return;
+        }
+        let _ = ext;
+        self.reveal_in_file_manager(&path);
+        cx.notify();
+    }
 }

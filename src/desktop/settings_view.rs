@@ -9,19 +9,23 @@ use super::ui::{
     UiSegmented, UiSelectPopover, UiSelectTrigger, UiStepper, UiSwitch, UiTextArea, UiTextField,
 };
 use super::views::button;
-use super::workbench::{FontPickerTarget, Workbench};
+use super::workbench::{FontPickerTarget, UpdateDownloadState, Workbench};
 use crate::ai::{AI_PRESETS, AiProtocol, ai_preset};
 use crate::media::{S3_PRESETS, preview_local_markdown_path, s3_preset};
 use crate::preferences::{
     AiProviderPresetId, AppearanceMode, ImageNamingRule, ImageStorageMode, LineEndingPref,
     LocalImageLayout, ProseFont, S3PresetId, UiLanguage,
 };
+use crate::updater::{CURRENT_VERSION, SemVer, UpdateSource, find_latest_update, format_bytes};
 use gpui_kit::{
     component::{
         Sizable,
         button::{Button, ButtonVariants},
+        collapsible::Collapsible,
         group_box::{GroupBox, GroupBoxVariants},
+        progress::Progress,
         scroll::ScrollableElement,
+        tag::Tag,
     },
     prelude::*,
     *,
@@ -583,7 +587,7 @@ impl Workbench {
             (1. - progress) * if interactive { -5. } else { -2. }
         };
 
-        let tabs: [(&str, &str, &str); 7] = [
+        let tabs: [(&str, &str, &str); 8] = [
             ("appearance", t.set_tab_appearance, t.set_tab_appearance_sub),
             ("paragraph", t.set_tab_typography, t.set_tab_typography_sub),
             ("read", t.set_tab_reading, t.set_tab_reading_sub),
@@ -591,6 +595,7 @@ impl Workbench {
             ("image", t.set_tab_media, t.set_tab_media_sub),
             ("sparkles", t.set_tab_ai, t.set_tab_ai_sub),
             ("folder", t.set_tab_files, t.set_tab_files_sub),
+            ("refresh", t.set_tab_updates, t.set_tab_updates_sub),
         ];
 
         let active_tab = self.settings_tab.min(tabs.len() - 1);
@@ -688,6 +693,13 @@ impl Workbench {
                         s.settings_tab = idx;
                         s.font_picker = None;
                         s.settings_scroll.set_offset(point(px(0.), px(0.)));
+                        if idx == 7
+                            && s.update.fetched_source.is_none()
+                            && !s.update.checking
+                            && !s.ephemeral
+                        {
+                            s.check_for_updates(c);
+                        }
                         c.notify();
                     })),
             );
@@ -1927,7 +1939,7 @@ impl Workbench {
                         );
                 }
             }
-            _ => {
+            6 => {
                 // ── Tab 6: 文件与快捷键 ──────────────────────────────────────
                 let mod_key = if cfg!(target_os = "macos") {
                     "⌘"
@@ -2074,6 +2086,426 @@ impl Workbench {
                 body = body
                     .child(section_heading(t.set_sec_shortcuts, fp))
                     .child(grid);
+            }
+            _ => {
+                // ── Tab 7: 软件更新（更新源切换、下载校验与版本更新日志）────────
+                let source = self.prefs.update_source;
+                let current_ver = SemVer::current();
+                let latest_update = find_latest_update(
+                    &self.update.releases,
+                    &current_ver,
+                    self.prefs.update_include_prerelease,
+                );
+                let latest_tag = latest_update.map(|r| r.tag_name.clone());
+                let is_downloading = matches!(
+                    self.update.download,
+                    UpdateDownloadState::Downloading { .. }
+                );
+
+                let status_badge: AnyElement = if self.update.checking {
+                    Tag::info().small().child(t.upd_checking).into_any_element()
+                } else if let Some(ref tag) = latest_tag {
+                    Tag::primary()
+                        .small()
+                        .child(format!("{} {tag}", t.upd_new_available))
+                        .into_any_element()
+                } else if self.update.fetched_source.is_some() && self.update.error.is_none() {
+                    Tag::success()
+                        .small()
+                        .child(t.upd_up_to_date)
+                        .into_any_element()
+                } else {
+                    div().into_any_element()
+                };
+
+                let mut action_row = div().flex().items_center().gap(px(8.));
+                action_row = action_row.child(
+                    UiButton::new("upd-check-btn", t.upd_check_now, fp)
+                        .scale(ButtonScale::Sm)
+                        .tone(ButtonTone::Secondary)
+                        .icon("refresh")
+                        .disabled(self.update.checking || is_downloading)
+                        .on_click(cx.listener(|s, _, _, c| s.check_for_updates(c))),
+                );
+
+                match &self.update.download {
+                    UpdateDownloadState::Ready(path) => {
+                        let reveal_path = path.clone();
+                        action_row = action_row
+                            .child(
+                                UiButton::new("upd-install-btn", t.upd_ready_install, fp)
+                                    .scale(ButtonScale::Sm)
+                                    .tone(ButtonTone::Primary)
+                                    .on_click(
+                                        cx.listener(|s, _, _, c| s.install_downloaded_update(c)),
+                                    ),
+                            )
+                            .child(
+                                UiButton::new("upd-reveal-btn", t.upd_open_folder, fp)
+                                    .scale(ButtonScale::Sm)
+                                    .tone(ButtonTone::Ghost)
+                                    .icon("folder")
+                                    .on_click(cx.listener(move |s, _, _, _| {
+                                        s.reveal_in_file_manager(&reveal_path);
+                                    })),
+                            );
+                    }
+                    UpdateDownloadState::Idle | UpdateDownloadState::Error(_)
+                        if latest_update.is_some() =>
+                    {
+                        action_row = action_row.child(
+                            UiButton::new("upd-download-btn", t.upd_download_install, fp)
+                                .scale(ButtonScale::Sm)
+                                .tone(ButtonTone::Primary)
+                                .on_click(cx.listener(|s, _, _, c| s.download_latest_update(c))),
+                        );
+                    }
+                    _ => {}
+                }
+
+                let mut status_group = setting_group(
+                    "set-grp-update-status",
+                    Some(t.set_sec_update_status.into()),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .py(px(10.))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(fp.ink))
+                                        .child(format!("MarkVerse v{CURRENT_VERSION}")),
+                                )
+                                .child(status_badge),
+                        )
+                        .child(action_row),
+                );
+
+                if let UpdateDownloadState::Downloading {
+                    tag,
+                    downloaded,
+                    total,
+                } = &self.update.download
+                {
+                    let pct = if *total > 0 {
+                        ((*downloaded as f64 / *total as f64) * 100.0).clamp(0.0, 100.0) as f32
+                    } else {
+                        0.0
+                    };
+                    let detail = if *total > 0 {
+                        format!(
+                            "{} {tag} — {} / {} ({:.0}%)",
+                            t.upd_downloading,
+                            format_bytes(*downloaded),
+                            format_bytes(*total),
+                            pct
+                        )
+                    } else {
+                        format!(
+                            "{} {tag} — {}",
+                            t.upd_downloading,
+                            format_bytes(*downloaded)
+                        )
+                    };
+                    status_group = status_group.child(
+                        div()
+                            .w_full()
+                            .pb(px(10.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(fp.muted))
+                                    .child(detail),
+                            )
+                            .child(
+                                Progress::new("upd-download-progress")
+                                    .small()
+                                    .value(pct)
+                                    .loading(*total == 0),
+                            ),
+                    );
+                }
+
+                if let Some(err) = self.update.error.as_deref() {
+                    status_group = status_group.child(div().pb(px(8.)).child(UiInlineNotice::new(
+                        "upd-fetch-error",
+                        FeedbackTone::Error,
+                        err.to_owned(),
+                        fp,
+                    )));
+                } else if let UpdateDownloadState::Error(ref err) = self.update.download {
+                    status_group = status_group.child(div().pb(px(8.)).child(UiInlineNotice::new(
+                        "upd-download-error",
+                        FeedbackTone::Error,
+                        err.clone(),
+                        fp,
+                    )));
+                } else if let Some(rel) = latest_update
+                    && rel.current_platform_asset().is_none()
+                {
+                    status_group = status_group.child(div().pb(px(8.)).child(UiInlineNotice::new(
+                        "upd-no-asset-info",
+                        FeedbackTone::Info,
+                        t.upd_no_platform_asset,
+                        fp,
+                    )));
+                }
+
+                // ── Update Source & Channel ─────────────────────────────────
+                let source_desc = format!("{} · {}", t.upd_source_desc, source.host_label());
+                let config_group = setting_group(
+                    "set-grp-update-config",
+                    Some(t.set_sec_update_config.into()),
+                )
+                .child(setting_row(
+                    t.upd_source_label,
+                    source_desc,
+                    fp,
+                    UiSegmented::render(
+                        "update-source",
+                        &[
+                            (t.upd_source_github, UpdateSource::GitHub),
+                            (t.upd_source_cnb, UpdateSource::Cnb),
+                        ],
+                        source,
+                        fp,
+                        |s: &mut Self, src, _, c| s.set_update_source(src, c),
+                        window,
+                        cx,
+                    ),
+                ))
+                .child(
+                    setting_row(
+                        t.upd_prerelease_label,
+                        t.upd_prerelease_desc,
+                        fp,
+                        UiSwitch::new(
+                            "upd-prerelease-switch",
+                            self.prefs.update_include_prerelease,
+                            t.upd_prerelease_label,
+                            fp,
+                        )
+                        .on_click(cx.listener(|s, _, _, c| s.toggle_update_prerelease(c))),
+                    )
+                    .border_b_0(),
+                );
+
+                // ── Release Changelog List (follows selected UpdateSource) ──
+                let web_url = source.releases_web_url();
+                let changelog_header = div()
+                    .w_full()
+                    .pt(px(14.))
+                    .pb(px(6.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(fp.muted))
+                                    .child(t.set_sec_changelog),
+                            )
+                            .child(Tag::secondary().xsmall().child(source.host_label())),
+                    )
+                    .child(
+                        UiButton::new("upd-open-releases-web", t.upd_open_release_page, fp)
+                            .scale(ButtonScale::Sm)
+                            .tone(ButtonTone::Ghost)
+                            .on_click(cx.listener(move |_, _, _, c| {
+                                c.open_url(web_url);
+                            })),
+                    );
+
+                let mut changelog_group = setting_group("set-grp-update-changelog", None);
+                if self.update.releases.is_empty() {
+                    changelog_group = changelog_group.child(
+                        div()
+                            .w_full()
+                            .py(px(18.))
+                            .text_size(px(12.5))
+                            .text_color(rgb(fp.muted))
+                            .text_center()
+                            .child(if self.update.checking {
+                                t.upd_checking
+                            } else {
+                                t.upd_empty_releases
+                            }),
+                    );
+                } else {
+                    let visible_releases: Vec<_> = self
+                        .update
+                        .releases
+                        .iter()
+                        .filter(|r| self.prefs.update_include_prerelease || !r.prerelease)
+                        .take(12)
+                        .cloned()
+                        .collect();
+                    let rel_count = visible_releases.len();
+                    for (idx, rel) in visible_releases.into_iter().enumerate() {
+                        let is_open = self.update.expanded_tag.as_deref() == Some(&rel.tag_name);
+                        let is_current = rel.version().is_some_and(|v| v == current_ver);
+                        let is_latest = idx == 0;
+                        let tag_toggle = rel.tag_name.clone();
+                        let rel_url = rel.html_url.clone();
+                        let body_md = if rel.body.trim().is_empty() {
+                            t.upd_no_notes.to_owned()
+                        } else {
+                            rel.body.clone()
+                        };
+                        let rendered_notes: AnyElement = if is_open {
+                            let engine = crate::prose_engine::ProseEngine::from_markdown(&body_md);
+                            let doc_node = engine.doc().clone();
+                            div()
+                                .w_full()
+                                .pt(px(6.))
+                                .pb(px(10.))
+                                .px(px(6.))
+                                .child(super::prose_view::render_markdown_preview_blocks(
+                                    &doc_node, fp, 12.5, 1.56, cx,
+                                ))
+                                .into_any_element()
+                        } else {
+                            div().into_any_element()
+                        };
+
+                        let row_header = div()
+                            .w_full()
+                            .py(px(9.))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                Button::new(("upd-rel-toggle", idx))
+                                    .ghost()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h(px(28.))
+                                    .px(px(4.))
+                                    .justify_start()
+                                    .on_click(cx.listener(move |s, _, _, c| {
+                                        if s.update.expanded_tag.as_deref() == Some(&tag_toggle) {
+                                            s.update.expanded_tag = None;
+                                        } else {
+                                            s.update.expanded_tag = Some(tag_toggle.clone());
+                                        }
+                                        c.notify();
+                                    }))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(7.))
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.))
+                                                    .text_color(rgb(fp.muted))
+                                                    .child(if is_open { "▾" } else { "▸" }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(13.))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(rgb(fp.ink))
+                                                    .child(rel.tag_name.clone()),
+                                            )
+                                            .when(is_latest, |d| {
+                                                d.child(
+                                                    Tag::primary()
+                                                        .xsmall()
+                                                        .child(t.upd_badge_latest),
+                                                )
+                                            })
+                                            .when(is_current, |d| {
+                                                d.child(
+                                                    Tag::success()
+                                                        .xsmall()
+                                                        .child(t.upd_badge_current),
+                                                )
+                                            })
+                                            .when(rel.prerelease, |d| {
+                                                d.child(
+                                                    Tag::warning().xsmall().child(t.upd_badge_beta),
+                                                )
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .when(!rel.short_date().is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .text_color(rgb(fp.muted))
+                                                .child(rel.short_date().to_owned()),
+                                        )
+                                    })
+                                    .child(
+                                        UiButton::new(
+                                            ("upd-rel-open", idx),
+                                            t.upd_open_release_page,
+                                            fp,
+                                        )
+                                        .scale(ButtonScale::Sm)
+                                        .tone(ButtonTone::Ghost)
+                                        .on_click(
+                                            cx.listener(move |_, _, _, c| {
+                                                c.open_url(&rel_url);
+                                            }),
+                                        ),
+                                    ),
+                            );
+
+                        changelog_group = changelog_group.child(
+                            div()
+                                .w_full()
+                                .when(idx + 1 < rel_count, |d| {
+                                    d.border_b_1().border_color(Hsla {
+                                        a: 0.45,
+                                        ..rgb(fp.edge).into()
+                                    })
+                                })
+                                .child(
+                                    Collapsible::new()
+                                        .w_full()
+                                        .open(is_open)
+                                        .motion_id(("upd-rel-collapse", idx))
+                                        .child(row_header)
+                                        .content(rendered_notes),
+                                ),
+                        );
+                    }
+                }
+
+                body = body
+                    .child(status_group)
+                    .child(div().h(px(12.)))
+                    .child(config_group)
+                    .child(changelog_header)
+                    .child(changelog_group);
             }
         }
 

@@ -443,6 +443,10 @@ pub struct Preferences {
 
     // ── AI Writing Assistant ────────────────────────────────────────────────
     pub ai: AiPreferences,
+
+    // ── Software Updates ────────────────────────────────────────────────────
+    pub update_source: crate::updater::UpdateSource,
+    pub update_include_prerelease: bool,
 }
 
 impl Default for Preferences {
@@ -478,6 +482,8 @@ impl Default for Preferences {
             autosave: false,
             media: MediaPreferences::default(),
             ai: AiPreferences::default(),
+            update_source: crate::updater::UpdateSource::GitHub,
+            update_include_prerelease: true,
         }
     }
 }
@@ -760,6 +766,13 @@ impl Preferences {
                     result.ai.system_prompt = decode_multiline_setting(value)
                         .ok_or_else(|| io::Error::other("AI 风格提示词无效"))?;
                 }
+                "update_source" => {
+                    result.update_source = crate::updater::UpdateSource::parse(value)
+                        .ok_or_else(|| io::Error::other("未知软件更新源"))?;
+                }
+                "update_include_prerelease" => {
+                    result.update_include_prerelease = value.parse().map_err(io::Error::other)?;
+                }
                 _ => {
                     log::warn!("ignoring unknown preference key: {key}");
                 }
@@ -829,7 +842,9 @@ ai_base_url={}\n\
 ai_model={}\n\
 ai_fast_model={}\n\
 ai_temperature={}\n\
-ai_system_prompt={}\n",
+ai_system_prompt={}\n\
+update_source={}\n\
+update_include_prerelease={}\n",
             self.theme,
             self.appearance.as_str(),
             system,
@@ -880,6 +895,8 @@ ai_system_prompt={}\n",
             sanitize_setting_str(&self.ai.fast_model),
             self.ai.temperature_x100.min(200),
             encode_multiline_setting(&self.ai.system_prompt),
+            self.update_source.as_str(),
+            self.update_include_prerelease,
         )
         .into()
     }
@@ -1169,6 +1186,8 @@ mod tests {
                 system_prompt:
                     "保持克制简洁的中文技术写作风格\n- 优先使用短句\n- 路径用 C:\\Docs 示例".into(),
             },
+            update_source: crate::updater::UpdateSource::Cnb,
+            update_include_prerelease: false,
         };
         let encoded = full.encode();
         assert_eq!(Preferences::parse(&encoded).unwrap(), full);
