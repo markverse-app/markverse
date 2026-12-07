@@ -1545,7 +1545,11 @@ impl Writer {
         if self.scroll_anim.is_some() {
             return self.prose.selection().head();
         }
-        if self.read_only && self.uses_prose_canvas() {
+        let sel = self.prose.selection();
+        let doc_size = self.prose.doc().content().size();
+        let is_all_selected =
+            !sel.empty() && sel.from() <= 1 && sel.to() >= doc_size.saturating_sub(1);
+        if (self.read_only || is_all_selected) && self.uses_prose_canvas() {
             let scrolled = f32::from(-self.scroll.offset().y);
             if scrolled > 2.0 {
                 let viewport_top = self.scroll.bounds().top() + px(96.);
@@ -1559,8 +1563,11 @@ impl Writer {
                     return block.content_start;
                 }
             }
+            if is_all_selected {
+                return 0;
+            }
         }
-        self.prose.selection().head()
+        sel.head()
     }
     pub(super) fn start_smooth_scroll(&mut self, target_y: f32, cx: &mut Context<Self>) {
         let max_y = f32::from(self.scroll.max_offset().y).abs();
