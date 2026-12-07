@@ -1452,11 +1452,11 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
             .now()
             .saturating_duration_since(started)
             .as_secs_f32();
-        if elapsed >= 0.48 {
+        if elapsed >= 0.68 {
             None
         } else {
-            let t = 1.0 - (elapsed / 0.48);
-            Some((b_idx, t * t * if p.dark { 0.16 } else { 0.095 }))
+            let t = 1.0 - (elapsed / 0.68);
+            Some((b_idx, elapsed, t * t * if p.dark { 0.16 } else { 0.095 }))
         }
     });
     let ai_target_state = writer.inline_ai.as_ref().map(|s| {
@@ -1468,16 +1468,11 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
             _ => None,
         };
         let is_prompting = matches!(s.phase, InlineAiPhase::Prompting);
-        let dim_original = !s.is_draft()
-            && matches!(
-                s.phase,
-                InlineAiPhase::Streaming { .. } | InlineAiPhase::Reviewing
-            );
         (
             s.start_block_index,
             s.block_index,
+            s.target_unit_index,
             thinking_t,
-            dim_original,
             is_prompting,
         )
     });
@@ -1498,6 +1493,7 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
     #[allow(clippy::too_many_arguments)]
     let wrap_unit = |unit_idx: usize,
                      block_index: usize,
+                     list_item_index: Option<usize>,
                      unit_pos: usize,
                      outer_mt: Pixels,
                      outer_mb: Pixels,
@@ -1614,12 +1610,22 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
                                             MouseButton::Left,
                                             cx.listener(move |s, _, w, c| {
                                                 c.stop_propagation();
-                                                s.open_inline_ai_mode(
-                                                    Some(block_index),
-                                                    false,
-                                                    w,
-                                                    c,
-                                                );
+                                                if let Some(item_idx) = list_item_index {
+                                                    s.open_inline_ai_for_list_item(
+                                                        block_index,
+                                                        item_idx,
+                                                        unit_idx,
+                                                        w,
+                                                        c,
+                                                    );
+                                                } else {
+                                                    s.open_inline_ai_mode(
+                                                        Some(block_index),
+                                                        false,
+                                                        w,
+                                                        c,
+                                                    );
+                                                }
                                             }),
                                         ),
                                 )
@@ -1739,11 +1745,11 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
                         },
                     )
                     .when_some(
-                        ai_settle_flash.and_then(|(b_idx, alpha)| {
-                            (b_idx == block_index && alpha > 0.002).then_some(alpha)
+                        ai_settle_flash.and_then(|(b_idx, elapsed, alpha)| {
+                            (b_idx == block_index && alpha > 0.002).then_some((elapsed, alpha))
                         }),
-                        |d, alpha| {
-                            d.child(
+                        |d, (elapsed, alpha)| {
+                            let mut d = d.child(
                                 div()
                                     .absolute()
                                     .top(px(-3.))
@@ -1752,13 +1758,25 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
                                     .right(px(-8.))
                                     .rounded(px(8.))
                                     .bg(p.accent_soft(alpha)),
-                            )
+                            );
+                            if let Some(sweep) =
+                                render_settle_sweep_once(p, elapsed, 0.68, reduced_motion)
+                            {
+                                d = d.child(sweep);
+                            }
+                            d
                         },
                     )
                     .when_some(
-                        ai_target_state.and_then(|(start_b, end_b, _, _, prompting)| {
-                            (prompting && block_index >= start_b && block_index <= end_b)
-                                .then_some((block_index > start_b, block_index < end_b))
+                        ai_target_state.and_then(|(start_b, end_b, target_u, _, prompting)| {
+                            if !prompting {
+                                return None;
+                            }
+                            match target_u {
+                                Some(u) => (unit_idx == u).then_some((false, false)),
+                                None => (block_index >= start_b && block_index <= end_b)
+                                    .then_some((block_index > start_b, block_index < end_b)),
+                            }
                         }),
                         |d, (has_prev, has_next)| {
                             d.child(
@@ -1785,32 +1803,15 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
                     )
                     .when_some(
                         ai_target_state
-                            .and_then(|(start_b, end_b, thinking_t, _, _)| {
-                                (block_index >= start_b && block_index <= end_b)
-                                    .then_some(thinking_t)
+                            .and_then(|(start_b, end_b, target_u, thinking_t, _)| {
+                                let matched = match target_u {
+                                    Some(u) => unit_idx == u,
+                                    None => block_index >= start_b && block_index <= end_b,
+                                };
+                                matched.then_some(thinking_t)
                             })
                             .flatten(),
                         |d, elapsed| d.child(render_soft_paper_shimmer(p, elapsed, reduced_motion)),
-                    )
-                    .when(
-                        ai_target_state.is_some_and(|(start_b, end_b, _, dim, _)| {
-                            dim && block_index >= start_b && block_index <= end_b
-                        }),
-                        |d| {
-                            d.child(
-                                div()
-                                    .absolute()
-                                    .top(px(-2.))
-                                    .bottom(px(-2.))
-                                    .left(px(-6.))
-                                    .right(px(-6.))
-                                    .rounded(px(6.))
-                                    .bg(Hsla {
-                                        a: if p.dark { 0.11 } else { 0.055 },
-                                        ..rgb(p.danger()).into()
-                                    }),
-                            )
-                        },
                     )
                     .when(is_grabbed, |d| {
                         d.child(
@@ -1839,10 +1840,16 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
                         div()
                             .w_full()
                             .when(
-                                ai_target_state.is_some_and(|(start_b, end_b, _, dim, _)| {
-                                    dim && block_index >= start_b && block_index <= end_b
-                                }),
-                                |d| d.opacity(0.42),
+                                ai_target_state.is_some_and(
+                                    |(start_b, end_b, target_u, thinking_t, _)| {
+                                        let matched = match target_u {
+                                            Some(u) => unit_idx == u,
+                                            None => block_index >= start_b && block_index <= end_b,
+                                        };
+                                        thinking_t.is_some() && matched
+                                    },
+                                ),
+                                |d| d.opacity(0.62),
                             )
                             .child(content_el),
                     ),
@@ -2010,6 +2017,27 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
             pos += node_size;
             continue;
         }
+        // In-place AI transformation: once streaming tokens arrive (or in Reviewing),
+        // seamlessly transform the targeted block range directly on the paper instead
+        // of stacking a dimmed original block above a duplicate preview card.
+        if let Some(session) = writer.inline_ai.as_ref().filter(|s| {
+            !s.is_draft()
+                && s.target_unit_index.is_none()
+                && matches!(
+                    s.phase,
+                    InlineAiPhase::Streaming { .. } | InlineAiPhase::Reviewing
+                )
+                && !s.proposal.trim().is_empty()
+                && child_index >= s.start_block_index
+                && child_index <= s.block_index
+        }) {
+            if child_index == session.block_index {
+                column = column.child(render_inline_ai_panel(writer, session, p, cx));
+            }
+            unit_idx += drag_units_for_block(&child);
+            pos += node_size;
+            continue;
+        }
         let dimmed =
             writer.paragraph_focus && writer.caret_placed && !is_empty && child_index != active_top;
         let name = child.ty().name();
@@ -2095,26 +2123,47 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
                     .into_any_element();
                 let mt = if i == 0 { px(3.) } else { px(0.) };
                 let mb = if i + 1 == item_count { px(3.) } else { px(0.) };
-                let row = wrap_unit(
-                    unit_idx,
-                    child_index,
-                    item_pos,
-                    mt,
-                    mb,
-                    px(1.5),
-                    px(0.),
-                    px((prose_size * 1.68 + 2.).max(28.)),
-                    item_el,
-                    cx,
-                );
-                column = column.child(row);
+                let item_ai_replacing = writer.inline_ai.as_ref().filter(|s| {
+                    s.target_unit_index == Some(unit_idx)
+                        && !s.is_draft()
+                        && matches!(
+                            s.phase,
+                            InlineAiPhase::Streaming { .. } | InlineAiPhase::Reviewing
+                        )
+                        && !s.proposal.trim().is_empty()
+                });
+                if let Some(session) = item_ai_replacing {
+                    column = column.child(render_inline_ai_panel(writer, session, p, cx));
+                } else {
+                    let row = wrap_unit(
+                        unit_idx,
+                        child_index,
+                        Some(i),
+                        item_pos,
+                        mt,
+                        mb,
+                        px(1.5),
+                        px(0.),
+                        px((prose_size * 1.68 + 2.).max(28.)),
+                        item_el,
+                        cx,
+                    );
+                    column = column.child(row);
+                    if let Some(session) = writer
+                        .inline_ai
+                        .as_ref()
+                        .filter(|s| s.target_unit_index == Some(unit_idx))
+                    {
+                        column = column.child(render_inline_ai_panel(writer, session, p, cx));
+                    }
+                }
                 unit_idx += 1;
                 item_pos += item_sz;
             }
             if let Some(session) = writer
                 .inline_ai
                 .as_ref()
-                .filter(|s| s.block_index == child_index)
+                .filter(|s| s.target_unit_index.is_none() && s.block_index == child_index)
             {
                 column = column.child(render_inline_ai_panel(writer, session, p, cx));
             }
@@ -2228,26 +2277,47 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
                     .into_any_element();
                 let mt = if i == 0 { px(3.) } else { px(0.) };
                 let mb = if i + 1 == item_count { px(3.) } else { px(0.) };
-                let row = wrap_unit(
-                    unit_idx,
-                    child_index,
-                    item_pos,
-                    mt,
-                    mb,
-                    px(1.5),
-                    px(0.),
-                    px((prose_size * 1.68 + 2.).max(28.)),
-                    item_el,
-                    cx,
-                );
-                column = column.child(row);
+                let item_ai_replacing = writer.inline_ai.as_ref().filter(|s| {
+                    s.target_unit_index == Some(unit_idx)
+                        && !s.is_draft()
+                        && matches!(
+                            s.phase,
+                            InlineAiPhase::Streaming { .. } | InlineAiPhase::Reviewing
+                        )
+                        && !s.proposal.trim().is_empty()
+                });
+                if let Some(session) = item_ai_replacing {
+                    column = column.child(render_inline_ai_panel(writer, session, p, cx));
+                } else {
+                    let row = wrap_unit(
+                        unit_idx,
+                        child_index,
+                        Some(i),
+                        item_pos,
+                        mt,
+                        mb,
+                        px(1.5),
+                        px(0.),
+                        px((prose_size * 1.68 + 2.).max(28.)),
+                        item_el,
+                        cx,
+                    );
+                    column = column.child(row);
+                    if let Some(session) = writer
+                        .inline_ai
+                        .as_ref()
+                        .filter(|s| s.target_unit_index == Some(unit_idx))
+                    {
+                        column = column.child(render_inline_ai_panel(writer, session, p, cx));
+                    }
+                }
                 unit_idx += 1;
                 item_pos += item_sz;
             }
             if let Some(session) = writer
                 .inline_ai
                 .as_ref()
-                .filter(|s| s.block_index == child_index)
+                .filter(|s| s.target_unit_index.is_none() && s.block_index == child_index)
             {
                 column = column.child(render_inline_ai_panel(writer, session, p, cx));
             }
@@ -2347,6 +2417,7 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
         let row = wrap_unit(
             unit_idx,
             child_index,
+            None,
             node_pos,
             outer_mt,
             px(0.),
@@ -4860,36 +4931,64 @@ pub(super) fn render_slash_preview_card(
         .into_any_element()
 }
 
-/// Stage 1 · Soft Paper Shimmer: restrained GPU-painted soft accent ribbon sweeping
-/// calmly across the target block while waiting for the first AI token.
+/// Stage 1 · Thinking Veil + Soft Paper Shimmer: overlays a calm frosted paper
+/// veil over the original block while a luminous GPU accent wave sweeps across it.
 fn render_soft_paper_shimmer(p: Palette, elapsed_secs: f32, reduced_motion: bool) -> AnyElement {
+    let veil_a = if p.dark { 0.34 } else { 0.42 };
     if reduced_motion {
         return div()
             .absolute()
-            .top(px(-2.))
-            .bottom(px(-2.))
-            .left(px(-6.))
-            .right(px(-6.))
-            .rounded(px(6.))
-            .bg(p.accent_soft(if p.dark { 0.10 } else { 0.05 }))
+            .top(px(-3.))
+            .bottom(px(-3.))
+            .left(px(-8.))
+            .right(px(-8.))
+            .rounded(px(8.))
+            .bg(Hsla {
+                a: veil_a,
+                ..rgb(p.paper).into()
+            })
             .border_1()
-            .border_color(p.accent_soft(0.24))
+            .border_color(p.accent_soft(0.28))
             .into_any_element();
     }
-    let phase = (elapsed_secs % 1.8) / 1.8;
+    let phase = (elapsed_secs % 1.45) / 1.45;
+    let breath = 0.55 + 0.45 * (elapsed_secs * std::f32::consts::TAU / 1.45).sin();
     let accent = p.accent;
-    let peak = if p.dark { 0.11 } else { 0.075 };
+    let paper = p.paper;
+    let peak = if p.dark { 0.18 } else { 0.12 };
+    let rail_a = (if p.dark { 0.78 } else { 0.65 }) * (0.45 + 0.55 * breath);
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
+            // Soft frosted paper veil so the original text recedes calmly while AI reads it.
+            window.paint_quad(fill(
+                bounds,
+                Hsla {
+                    a: veil_a,
+                    ..rgb(paper).into()
+                },
+            ));
+            // Subtle breathing accent filament along the left edge.
+            let rail = Bounds::new(
+                point(bounds.origin.x, bounds.origin.y + px(3.)),
+                size(px(2.5), (bounds.size.height - px(6.)).max(px(4.))),
+            );
+            window.paint_quad(fill(
+                rail,
+                Hsla {
+                    a: rail_a,
+                    ..rgb(accent).into()
+                },
+            ));
+            // Smooth 14-slice luminous scanning wave.
             let w = f32::from(bounds.size.width).max(1.0);
-            let band_w = 132.0_f32.min(w * 0.65);
+            let band_w = 180.0_f32.min(w * 0.72);
             let center = -band_w * 0.5 + (w + band_w) * phase;
-            let slices = 9usize;
+            let slices = 14usize;
             let slice_w = band_w / (slices as f32);
             for i in 0..slices {
                 let u = ((i as f32 + 0.5) / (slices as f32)) * std::f32::consts::PI;
-                let a = peak * u.sin() * u.sin();
+                let a = peak * u.sin().powi(2);
                 let x0 = (center - band_w * 0.5 + (i as f32) * slice_w).max(0.0);
                 let x1 = (x0 + slice_w + 0.5).min(w);
                 if x1 > x0 {
@@ -4909,12 +5008,386 @@ fn render_soft_paper_shimmer(p: Palette, elapsed_secs: f32, reduced_motion: bool
         },
     )
     .absolute()
-    .top(px(-2.))
-    .bottom(px(-2.))
-    .left(px(-6.))
-    .right(px(-6.))
-    .rounded(px(6.))
+    .top(px(-3.))
+    .bottom(px(-3.))
+    .left(px(-8.))
+    .right(px(-8.))
+    .rounded(px(8.))
     .into_any_element()
+}
+
+/// One-shot GPU luminous sweep that glides left-to-right across newly rewritten
+/// text as it settles onto the paper (`duration` seconds, then fully transparent).
+fn render_settle_sweep_once(
+    p: Palette,
+    elapsed_secs: f32,
+    duration_secs: f32,
+    reduced_motion: bool,
+) -> Option<AnyElement> {
+    if reduced_motion || elapsed_secs >= duration_secs {
+        return None;
+    }
+    let t = (elapsed_secs / duration_secs).clamp(0.0, 1.0);
+    // Ease-out cubic travel + smooth fade-out tail.
+    let progress = 1.0 - (1.0 - t).powi(3);
+    let fade = (1.0 - t).powf(0.8);
+    let accent = p.accent;
+    let peak = (if p.dark { 0.16 } else { 0.11 }) * fade;
+    Some(
+        canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                let w = f32::from(bounds.size.width).max(1.0);
+                let band_w = 160.0_f32.min(w * 0.65);
+                let center = -band_w * 0.4 + (w + band_w * 0.8) * progress;
+                let slices = 12usize;
+                let slice_w = band_w / (slices as f32);
+                for i in 0..slices {
+                    let u = ((i as f32 + 0.5) / (slices as f32)) * std::f32::consts::PI;
+                    let a = peak * u.sin().powi(2);
+                    let x0 = (center - band_w * 0.5 + (i as f32) * slice_w).max(0.0);
+                    let x1 = (x0 + slice_w + 0.5).min(w);
+                    if x1 > x0 {
+                        let rect = Bounds::new(
+                            point(bounds.origin.x + px(x0), bounds.origin.y),
+                            size(px(x1 - x0), bounds.size.height),
+                        );
+                        window.paint_quad(fill(
+                            rect,
+                            Hsla {
+                                a,
+                                ..rgb(accent).into()
+                            },
+                        ));
+                    }
+                }
+            },
+        )
+        .absolute()
+        .top(px(-2.))
+        .bottom(px(-2.))
+        .left(px(-6.))
+        .right(px(-6.))
+        .rounded(px(6.))
+        .into_any_element(),
+    )
+}
+
+/// GPU-painted 3-dot ink pulse (Thinking) / 3-bar ink equalizer (Streaming)
+/// indicator inside the floating AI loading capsule.
+fn render_ink_pulse_indicator(
+    p: Palette,
+    elapsed_secs: f32,
+    streaming: bool,
+    reduced_motion: bool,
+) -> AnyElement {
+    let accent = p.accent;
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+            let start_x = f32::from(bounds.origin.x) + 1.0;
+            for i in 0..3 {
+                let phase = if reduced_motion {
+                    0.5
+                } else {
+                    let freq = if streaming { 2.4 } else { 1.35 };
+                    let t = elapsed_secs * std::f32::consts::TAU * freq - (i as f32) * 1.15;
+                    0.5 + 0.5 * t.sin()
+                };
+                if streaming {
+                    // 3 ultra-fine dancing ink equalizer bars.
+                    let bar_h = 4.5 + 7.5 * phase;
+                    let x = start_x + (i as f32) * 5.0;
+                    let rect =
+                        Bounds::new(point(px(x), px(cy - bar_h * 0.5)), size(px(2.4), px(bar_h)));
+                    window.paint_quad(fill(
+                        rect,
+                        Hsla {
+                            a: 0.45 + 0.55 * phase,
+                            ..rgb(accent).into()
+                        },
+                    ));
+                } else {
+                    // 3 soft breathing ink dots rising smoothly in phase.
+                    let dot_sz = 3.2 + 1.1 * phase;
+                    let lift = -2.2 * phase;
+                    let x = start_x + (i as f32) * 5.2;
+                    let rect = Bounds::new(
+                        point(px(x), px(cy - dot_sz * 0.5 + lift)),
+                        size(px(dot_sz), px(dot_sz)),
+                    );
+                    window.paint_quad(fill(
+                        rect,
+                        Hsla {
+                            a: 0.34 + 0.66 * phase,
+                            ..rgb(accent).into()
+                        },
+                    ));
+                }
+            }
+        },
+    )
+    .w(px(16.))
+    .h(px(16.))
+    .flex_shrink_0()
+    .into_any_element()
+}
+
+/// Per-character luminous shimmer wave sweeping smoothly across the loading
+/// status text (Apple Intelligence / Linear style, 100% native GPUI).
+fn render_shimmer_text(
+    text: String,
+    p: Palette,
+    elapsed_secs: f32,
+    reduced_motion: bool,
+) -> AnyElement {
+    if reduced_motion || text.is_empty() {
+        return div()
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(p.ink))
+            .child(text)
+            .into_any_element();
+    }
+    let char_count = text.chars().count().max(1) as f32;
+    let phase = (elapsed_secs % 1.65) / 1.65;
+    // Wave crest travels from -0.25 to +1.25 across the normalized string width.
+    let crest = -0.25 + 1.50 * phase;
+    let ink: Hsla = rgb(p.ink).into();
+    let muted: Hsla = rgb(p.muted).into();
+    let accent: Hsla = rgb(p.accent).into();
+
+    let mut highlights: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
+    for (idx, (byte_start, ch)) in text.char_indices().enumerate() {
+        let byte_end = byte_start + ch.len_utf8();
+        let u = (idx as f32 + 0.5) / char_count;
+        let dist = (u - crest).abs();
+        let glow = if dist < 0.24 {
+            let x = (1.0 - dist / 0.24) * std::f32::consts::FRAC_PI_2;
+            x.sin().powi(2)
+        } else {
+            0.0
+        };
+        let color = if glow > 0.45 {
+            // Blend ink -> accent at the crest of the shimmer wave.
+            let k = ((glow - 0.45) / 0.55).clamp(0.0, 1.0);
+            Hsla {
+                h: ink.h + (accent.h - ink.h) * k,
+                s: ink.s + (accent.s - ink.s) * k,
+                l: ink.l + (accent.l - ink.l) * k,
+                a: 0.92 + 0.08 * k,
+            }
+        } else {
+            // Subtle muted -> ink lift approaching the crest.
+            let k = (glow / 0.45).clamp(0.0, 1.0);
+            Hsla {
+                h: muted.h + (ink.h - muted.h) * k,
+                s: muted.s + (ink.s - muted.s) * k,
+                l: muted.l + (ink.l - muted.l) * k,
+                a: 0.78 + 0.18 * k,
+            }
+        };
+        highlights.push((
+            byte_start..byte_end,
+            HighlightStyle {
+                color: Some(color),
+                ..Default::default()
+            },
+        ));
+    }
+
+    div()
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(p.ink))
+        .child(StyledText::new(text).with_highlights(highlights))
+        .into_any_element()
+}
+
+/// Hairline 1.5px GPU luminous progress streak gliding smoothly along the
+/// bottom edge of the floating AI loading capsule.
+fn render_capsule_edge_shimmer(p: Palette, elapsed_secs: f32) -> AnyElement {
+    let phase = (elapsed_secs % 1.5) / 1.5;
+    let accent = p.accent;
+    let peak = if p.dark { 0.85 } else { 0.72 };
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let w = f32::from(bounds.size.width).max(1.0);
+            let band_w = (w * 0.42).clamp(36.0, 96.0);
+            let center = -band_w * 0.4 + (w + band_w * 0.8) * phase;
+            let slices = 12usize;
+            let slice_w = band_w / (slices as f32);
+            for i in 0..slices {
+                let u = ((i as f32 + 0.5) / (slices as f32)) * std::f32::consts::PI;
+                let a = peak * u.sin().powi(2);
+                let x0 = (center - band_w * 0.5 + (i as f32) * slice_w).max(0.0);
+                let x1 = (x0 + slice_w + 0.5).min(w);
+                if x1 > x0 {
+                    let rect = Bounds::new(
+                        point(bounds.origin.x + px(x0), bounds.origin.y),
+                        size(px(x1 - x0), bounds.size.height),
+                    );
+                    window.paint_quad(fill(
+                        rect,
+                        Hsla {
+                            a,
+                            ..rgb(accent).into()
+                        },
+                    ));
+                }
+            }
+        },
+    )
+    .absolute()
+    .left(px(14.))
+    .right(px(14.))
+    .bottom(px(0.))
+    .h(px(1.5))
+    .into_any_element()
+}
+
+/// Build a streaming [`StyledText`] with lightweight inline `**bold**` & `` `code` ``
+/// parsing (auto-closing unclosed trailing delimiters so raw `**` never flashes)
+/// plus an 8-character ink-feathering opacity gradient at the writing tip.
+fn build_feathered_streaming_text(
+    prefix: &str,
+    revealed: &str,
+    suffix: &str,
+    p: Palette,
+    caret_alpha: f32,
+    reduced_motion: bool,
+) -> StyledText {
+    let mut full_text = String::new();
+    let mut highlights: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
+    if !prefix.is_empty() {
+        full_text.push_str(prefix);
+    }
+
+    // Parse inline `**bold**` and `` `code` `` cleanly, tolerating an unclosed delimiter at EOF,
+    // recording per-character `(byte_start, byte_end, bold, code)` so highlights are ALWAYS
+    // strictly sorted and non-overlapping (safe for GPUI StyledText).
+    let bytes = revealed.as_bytes();
+    let mut i = 0usize;
+    let mut in_bold = false;
+    let mut in_code = false;
+    let mut char_styles: Vec<(usize, usize, bool, bool)> = Vec::new();
+    let code_bg = Hsla {
+        a: if p.dark { 0.22 } else { 0.10 },
+        ..rgb(p.muted).into()
+    };
+
+    while i < bytes.len() {
+        if !in_code && bytes[i..].starts_with(b"**") {
+            in_bold = !in_bold;
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b'`' {
+            in_code = !in_code;
+            i += 1;
+            continue;
+        }
+        if let Some(ch) = revealed[i..].chars().next() {
+            let b0 = full_text.len();
+            full_text.push(ch);
+            let b1 = full_text.len();
+            char_styles.push((b0, b1, in_bold, in_code));
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+
+    let ink: Hsla = rgb(p.ink).into();
+    let accent: Hsla = rgb(p.accent).into();
+    let total_chars = char_styles.len();
+    let tail_n = if reduced_motion {
+        0
+    } else {
+        total_chars.min(8)
+    };
+    let tail_start_idx = total_chars - tail_n;
+
+    // 1. Coalesce non-tail body runs with matching `(bold, code)`.
+    let mut run_start: Option<(usize, usize, bool, bool)> = None;
+    for &(b0, b1, bold, code) in &char_styles[..tail_start_idx] {
+        match run_start {
+            Some((rs, _, rb, rc)) if rb == bold && rc == code => {
+                run_start = Some((rs, b1, rb, rc));
+            }
+            Some((rs, re, rb, rc)) => {
+                if rb || rc {
+                    highlights.push((
+                        rs..re,
+                        HighlightStyle {
+                            font_weight: rb.then_some(FontWeight::BOLD),
+                            background_color: rc.then_some(code_bg),
+                            ..Default::default()
+                        },
+                    ));
+                }
+                run_start = Some((b0, b1, bold, code));
+            }
+            None => run_start = Some((b0, b1, bold, code)),
+        }
+    }
+    if let Some((rs, re, rb, rc)) = run_start
+        && (rb || rc)
+    {
+        highlights.push((
+            rs..re,
+            HighlightStyle {
+                font_weight: rb.then_some(FontWeight::BOLD),
+                background_color: rc.then_some(code_bg),
+                ..Default::default()
+            },
+        ));
+    }
+
+    // 2. Apple-Intelligence-style 8-character tail ink feathering: newest characters
+    //    emerge softly from accent-tinted wet ink into solid paper ink, preserving bold/code!
+    for (step, &(b0, b1, bold, code)) in char_styles[tail_start_idx..].iter().enumerate() {
+        let u = (step as f32 + 1.0) / (tail_n as f32);
+        let alpha = (1.0 - 0.80 * u.powf(1.35)).clamp(0.16, 1.0);
+        let tint = (u.powi(2) * 0.65).clamp(0.0, 0.65);
+        let color = Hsla {
+            h: ink.h + (accent.h - ink.h) * tint,
+            s: ink.s + (accent.s - ink.s) * tint,
+            l: ink.l + (accent.l - ink.l) * tint,
+            a: alpha,
+        };
+        highlights.push((
+            b0..b1,
+            HighlightStyle {
+                color: Some(color),
+                font_weight: bold.then_some(FontWeight::BOLD),
+                background_color: code.then_some(code_bg),
+                ..Default::default()
+            },
+        ));
+    }
+
+    // Live pulsing accent ink caret glyph right at the exact writing tip.
+    let caret_start = full_text.len();
+    full_text.push('▍');
+    highlights.push((
+        caret_start..full_text.len(),
+        HighlightStyle {
+            color: Some(Hsla {
+                a: caret_alpha,
+                ..accent
+            }),
+            ..Default::default()
+        },
+    ));
+
+    if !suffix.is_empty() {
+        full_text.push_str(suffix);
+    }
+
+    StyledText::new(full_text).with_highlights(highlights)
 }
 
 /// Anchored Inline AI Panel (Stages 1–3): Prompting / Thinking / Live Rich-Block Diff
@@ -4948,33 +5421,77 @@ fn render_inline_ai_panel(
         .flex_col()
         .gap(px(8.));
 
-    // Stage 2 & 3 · Detached Live Rich-Block Proposal Card (never touches `Document`)
+    // Stage 2 & 3 · In-Place Paper Transformation (never mutates `Document` until Accept)
     if matches!(
         session.phase,
         InlineAiPhase::Streaming { .. } | InlineAiPhase::Reviewing
     ) && !session.proposal.trim().is_empty()
     {
-        let filament_alpha = match session.phase {
-            InlineAiPhase::Streaming { started_at } => breath(started_at),
-            _ => 0.88,
+        let is_streaming = matches!(session.phase, InlineAiPhase::Streaming { .. });
+        let (revealed_text, still_dripping) = session.revealed_proposal();
+        let is_revealing = is_streaming || still_dripping;
+        let stream_elapsed = match session.phase {
+            InlineAiPhase::Streaming { started_at } => {
+                Some(now.saturating_duration_since(started_at).as_secs_f32())
+            }
+            InlineAiPhase::Reviewing if still_dripping => session
+                .finished_at
+                .map(|t| now.saturating_duration_since(t).as_secs_f32()),
+            _ => None,
         };
+        let settle_elapsed = session
+            .finished_at
+            .map(|t| now.saturating_duration_since(t).as_secs_f32());
+        let filament_alpha = match session.phase {
+            InlineAiPhase::Streaming { started_at } => 0.35 + 0.65 * breath(started_at),
+            InlineAiPhase::Reviewing => {
+                let fade = settle_elapsed
+                    .map(|e| (1.0 - (e / 1.35).clamp(0.0, 1.0)).powi(2))
+                    .unwrap_or(0.0);
+                0.38 + 0.52 * fade
+            }
+            _ => 0.55,
+        };
+
+        // If rewriting a partial inline selection, keep the untouched prefix & suffix
+        // of the sentence completely still on paper while only the selected span morphs.
+        let (inline_prefix, inline_suffix) = session
+            .selection_range
+            .and_then(|(from, to)| writer.prose.selection_prefix_suffix(from, to))
+            .unwrap_or_default();
+
+        let commit_text = session.commit_markdown();
+        let has_complex_blocks = commit_text.contains("\n#")
+            || commit_text.starts_with('#')
+            || commit_text.contains("\n```")
+            || commit_text.starts_with("```")
+            || commit_text.contains("\n| ")
+            || commit_text.starts_with("| ")
+            || commit_text.contains("\n- ")
+            || commit_text.starts_with("- ")
+            || commit_text.contains("\n> ")
+            || commit_text.starts_with("> ");
+
         let preview_content = if writer.inline_ai_diff_open
             && !session.is_draft()
             && matches!(session.phase, InlineAiPhase::Reviewing)
         {
-            let segs =
-                crate::ai::compute_inline_diff(&session.original_text, &session.commit_markdown());
+            // On-demand Compare mode: in-place inline red-strike / green-add diff.
+            let segs = crate::ai::compute_inline_diff(&session.original_text, &commit_text);
             let mut full_text = String::new();
             let mut highlights: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
+            if !inline_prefix.is_empty() {
+                full_text.push_str(&inline_prefix);
+            }
             let del_fg: Hsla = rgb(p.danger()).into();
             let del_bg = Hsla {
-                a: if p.dark { 0.20 } else { 0.11 },
+                a: if p.dark { 0.22 } else { 0.11 },
                 ..del_fg
             };
             let add_hex = if p.dark { 0x56d364 } else { 0x1a7f37 };
             let add_fg: Hsla = rgb(add_hex).into();
             let add_bg = Hsla {
-                a: if p.dark { 0.20 } else { 0.12 },
+                a: if p.dark { 0.22 } else { 0.13 },
                 ..add_fg
             };
             for seg in segs {
@@ -5010,6 +5527,100 @@ fn render_inline_ai_panel(
                     }
                 }
             }
+            if !inline_suffix.is_empty() {
+                full_text.push_str(&inline_suffix);
+            }
+            div()
+                .w_full()
+                .text_size(px(writer.prose_size))
+                .line_height(relative(writer.line_height_ratio))
+                .text_color(rgb(p.ink))
+                .child(StyledText::new(full_text).with_highlights(highlights))
+                .into_any_element()
+        } else if is_revealing && !has_complex_blocks {
+            // Stage 2 · Smooth Ink-Drip streaming with live inline **bold** / `code`
+            // tolerance + Apple-Intelligence-style 8-char tail ink feathering + pulsing caret!
+            let caret_a = stream_elapsed
+                .map(|e| {
+                    if reduced {
+                        0.85
+                    } else {
+                        0.28 + 0.72 * (0.5 + 0.5 * (e * std::f32::consts::TAU * 1.8).sin())
+                    }
+                })
+                .unwrap_or(0.85);
+            let styled = build_feathered_streaming_text(
+                &inline_prefix,
+                &revealed_text,
+                &inline_suffix,
+                p,
+                caret_a,
+                reduced,
+            );
+            div()
+                .w_full()
+                .text_size(px(writer.prose_size))
+                .line_height(relative(writer.line_height_ratio))
+                .text_color(rgb(p.ink))
+                .child(styled)
+                .into_any_element()
+        } else if matches!(session.phase, InlineAiPhase::Reviewing)
+            && !session.is_draft()
+            && !has_complex_blocks
+        {
+            // Stage 3 · In-place final prose: show ONLY the new text (no red deletions),
+            // with luminous bloom-to-calm highlight strictly on the changed words!
+            let segs = crate::ai::compute_inline_diff(&session.original_text, &commit_text);
+            let mut full_text = String::new();
+            let mut highlights: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
+            if !inline_prefix.is_empty() {
+                full_text.push_str(&inline_prefix);
+            }
+            let bloom = if reduced {
+                0.0
+            } else {
+                settle_elapsed
+                    .map(|e| (1.0 - (e / 1.35).clamp(0.0, 1.0)).powi(2))
+                    .unwrap_or(0.0)
+            };
+            let accent_hsla: Hsla = rgb(p.accent).into();
+            let add_bg = Hsla {
+                a: if p.dark {
+                    0.15 + 0.20 * bloom
+                } else {
+                    0.09 + 0.16 * bloom
+                },
+                ..accent_hsla
+            };
+            let underline_color = Hsla {
+                a: 0.28 + 0.38 * bloom,
+                ..accent_hsla
+            };
+            for seg in segs {
+                match seg {
+                    crate::ai::DiffSegment::Equal(s) => full_text.push_str(&s),
+                    crate::ai::DiffSegment::Removed(_) => {}
+                    crate::ai::DiffSegment::Added(s) => {
+                        let start = full_text.len();
+                        full_text.push_str(&s);
+                        highlights.push((
+                            start..full_text.len(),
+                            HighlightStyle {
+                                background_color: Some(add_bg),
+                                underline: Some(UnderlineStyle {
+                                    thickness: px(1.5),
+                                    color: Some(underline_color),
+                                    wavy: false,
+                                }),
+                                ..Default::default()
+                            },
+                        ));
+                    }
+                }
+            }
+            if !inline_suffix.is_empty() {
+                full_text.push_str(&inline_suffix);
+            }
             div()
                 .w_full()
                 .text_size(px(writer.prose_size))
@@ -5018,7 +5629,14 @@ fn render_inline_ai_panel(
                 .child(StyledText::new(full_text).with_highlights(highlights))
                 .into_any_element()
         } else {
-            match writer.prose.parse_markdown_preview(&session.proposal) {
+            // Complex multi-block Markdown or fresh Draft: render rich blocks directly on paper
+            // using the smooth revealed buffer so multi-block output also flows cleanly!
+            let live_md = if is_revealing {
+                &revealed_text
+            } else {
+                &session.proposal
+            };
+            match writer.prose.parse_markdown_preview(live_md) {
                 Some(node) => render_markdown_preview_blocks(
                     &node,
                     p,
@@ -5030,26 +5648,49 @@ fn render_inline_ai_panel(
                     .text_size(px(writer.prose_size))
                     .line_height(relative(writer.line_height_ratio))
                     .text_color(rgb(p.ink))
-                    .child(session.proposal.clone())
+                    .child(live_md.to_owned())
                     .into_any_element(),
             }
         };
-        wrapper = wrapper.child(
-            div()
-                .w_full()
-                .flex()
-                .items_stretch()
-                .gap(px(12.))
-                .py(px(6.))
-                .pr(px(10.))
-                .rounded(px(8.))
-                .bg(p.accent_soft(if p.dark { 0.08 } else { 0.04 }))
-                .child(div().w(px(2.5)).flex_shrink_0().rounded_full().bg(Hsla {
-                    a: filament_alpha,
-                    ..rgb(p.accent).into()
-                }))
-                .child(div().flex_1().min_w_0().child(preview_content)),
-        );
+
+        // Seamless paper container: zero grey card box, zero heavy black border —
+        // locked to original block height while revealing so paragraphs below NEVER jump!
+        let mut stage_surface = div()
+            .relative()
+            .w_full()
+            .when(session.locked_min_height > 1.0 && is_revealing, |d| {
+                d.min_h(px(session.locked_min_height))
+            })
+            .py(px(6.5))
+            .child(
+                div()
+                    .absolute()
+                    .top(px(4.))
+                    .bottom(px(4.))
+                    .left(px(-12.))
+                    .w(px(2.))
+                    .rounded_full()
+                    .bg(Hsla {
+                        a: filament_alpha,
+                        ..rgb(p.accent).into()
+                    }),
+            )
+            .child(preview_content);
+
+        if let Some(elapsed) = stream_elapsed
+            && !reduced
+            && let Some(sweep) = render_settle_sweep_once(p, elapsed % 1.6, 1.6, reduced)
+        {
+            // Gentle continuous luminous sweep while AI is actively writing.
+            stage_surface = stage_surface.child(sweep);
+        } else if let Some(elapsed) = settle_elapsed
+            && let Some(sweep) = render_settle_sweep_once(p, elapsed, 1.05, reduced)
+        {
+            // One-shot luminous settle sweep when AI finishes writing.
+            stage_surface = stage_surface.child(sweep);
+        }
+
+        wrapper = wrapper.child(stage_surface);
     }
 
     // Bottom Anchored Magic Wand Capsule (single-row, zero nested borders)
@@ -5084,263 +5725,18 @@ fn render_inline_ai_panel(
 
     let capsule: AnyElement = match &session.phase {
         InlineAiPhase::Prompting => {
-            let t = writer.inline_ai_morph_t(cx);
-            let pulse = (t * std::f32::consts::PI).sin();
-            let border_a = if fp.dark {
-                0.42 + 0.16 * t + 0.10 * pulse
+            // Unified Agent Command Bar: ONE always-ready input bar on top +
+            // one quiet row of context-aware smart chips directly underneath.
+            // No awkward `< 快捷` / `自定义` two-mode toggle!
+            let border_a = if fp.dark { 0.46 } else { 0.30 };
+            let primary_btn_label = if session.is_draft() {
+                "生成"
             } else {
-                0.28 + 0.14 * t + 0.08 * pulse
-            };
-            let is_morphing = t > 0.001 && t < 0.999;
-            // Compact, balanced capsule: exact width at every frame (t=0..=1) => zero two-stage jump.
-            let preset_w: f32 = if session.is_draft() { 336.0 } else { 408.0 };
-            let input_w: f32 = 456.0;
-            let capsule_w = preset_w + (input_w - preset_w) * t;
-            let preset_stage_w = preset_w - 44.0;
-            let input_stage_w = input_w - 44.0;
-            let preset_alpha = (1.0 - t * 1.55).clamp(0.0, 1.0);
-            let input_alpha = ((t - 0.12) / 0.88).clamp(0.0, 1.0);
-
-            let build_presets = |cx: &mut Context<Writer>| {
-                let mut chips = div().flex().items_center().gap(px(2.));
-                if session.is_draft() {
-                    for (idx, (label, prompt)) in [
-                        ("起草段落", "根据上下文起草一段清晰自然的 Markdown 正文"),
-                        ("生成大纲", "根据当前主题生成结构清晰的二级/三级标题大纲"),
-                        ("对比表格", "根据上下文整理一张简洁的 Markdown 对比表格"),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        let cmd = prompt.to_owned();
-                        chips = chips.child(
-                            div()
-                                .id(("ai-draft-preset", idx))
-                                .h(px(26.))
-                                .px(px(10.))
-                                .flex_shrink_0()
-                                .rounded_full()
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(fp.ink))
-                                .hover(move |s| {
-                                    s.bg(fp.accent_soft(if fp.dark { 0.22 } else { 0.12 }))
-                                        .text_color(rgb(fp.accent))
-                                })
-                                .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
-                                .on_click(cx.listener(move |s, _, w, c| {
-                                    s.submit_inline_ai(cmd.clone(), w, c);
-                                }))
-                                .child(label),
-                        );
-                    }
-                } else {
-                    const SHORT_LABELS: [&str; 6] =
-                        ["润色", "精简", "扩写", "排版", "翻译", "纠错"];
-                    for (idx, act) in InlineAiAction::presets_for_selection().iter().enumerate() {
-                        let directive = act.directive();
-                        let short_lbl = SHORT_LABELS
-                            .get(idx)
-                            .copied()
-                            .unwrap_or_else(|| act.label_zh());
-                        let full_tip = act.label_zh().to_owned();
-                        chips = chips.child(
-                            div()
-                                .id(("ai-sel-preset", idx))
-                                .h(px(26.))
-                                .px(px(9.))
-                                .flex_shrink_0()
-                                .rounded_full()
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(fp.ink))
-                                .hover(move |s| {
-                                    s.bg(fp.accent_soft(if fp.dark { 0.22 } else { 0.12 }))
-                                        .text_color(rgb(fp.accent))
-                                })
-                                .tooltip(move |w, c| {
-                                    gpui_kit::component::tooltip::Tooltip::new(full_tip.clone())
-                                        .build(w, c)
-                                })
-                                .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
-                                .on_click(cx.listener(move |s, _, w, c| {
-                                    s.submit_inline_ai(directive.clone(), w, c);
-                                }))
-                                .child(short_lbl),
-                        );
-                    }
-                }
-
-                div()
-                    .w(px(preset_stage_w))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(2.))
-                            .child(hairline())
-                            .child(chips),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(2.))
-                            .flex_shrink_0()
-                            .child(hairline())
-                            .child(
-                                div()
-                                    .id("inline-ai-expand-input")
-                                    .h(px(26.))
-                                    .px(px(9.))
-                                    .flex_shrink_0()
-                                    .rounded_full()
-                                    .bg(rgb(fp.rail))
-                                    .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.))
-                                    .text_size(px(11.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(fp.muted))
-                                    .hover(move |s| s.bg(rgb(fp.hover)).text_color(rgb(fp.ink)))
-                                    .tooltip(|w, c| {
-                                        gpui_kit::component::tooltip::Tooltip::new(
-                                            "自由输入指令（或直接打字）",
-                                        )
-                                        .build(w, c)
-                                    })
-                                    .on_mouse_down(MouseButton::Left, |_, _, c| {
-                                        c.stop_propagation()
-                                    })
-                                    .on_click(cx.listener(|s, _, w, c| {
-                                        s.set_inline_ai_input_open(true, w, c);
-                                    }))
-                                    .child(icon("edit").with_size(px(11.)))
-                                    .child("自定义"),
-                            )
-                            .child(
-                                div()
-                                    .id("inline-ai-cancel")
-                                    .size(px(24.))
-                                    .flex_shrink_0()
-                                    .rounded_full()
-                                    .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_color(rgb(fp.muted))
-                                    .hover(move |s| s.bg(rgb(fp.hover)).text_color(rgb(fp.ink)))
-                                    .tooltip(|w, c| {
-                                        gpui_kit::component::tooltip::Tooltip::new("关闭 (Esc)")
-                                            .build(w, c)
-                                    })
-                                    .on_mouse_down(MouseButton::Left, |_, _, c| {
-                                        c.stop_propagation()
-                                    })
-                                    .on_click(cx.listener(|s, _, w, c| s.dismiss_inline_ai(w, c)))
-                                    .child(icon("close").with_size(px(11.))),
-                            ),
-                    )
+                "优化"
             };
 
-            let build_input_row = |fixed_w: Option<f32>, cx: &mut Context<Writer>| {
-                div()
-                    .when_some(fixed_w, |d, w| d.w(px(w)).flex_shrink_0())
-                    .when(fixed_w.is_none(), |d| d.w_full())
-                    .flex()
-                    .items_end()
-                    .gap(px(5.))
-                    .when_some(writer.inline_ai_prompt.as_ref(), |d, input| {
-                        d.child(
-                            div()
-                                .id("inline-ai-prompt-wrap")
-                                .flex_1()
-                                .min_w_0()
-                                .aria_label("魔法棒指令")
-                                .child(
-                                    gpui_kit::component::input::Textarea::new(input)
-                                        .appearance(false)
-                                        .bordered(false)
-                                        .text_size(px(13.)),
-                                ),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .flex_shrink_0()
-                            .pb(px(1.))
-                            .child(
-                                div()
-                                    .id("inline-ai-back-presets")
-                                    .h(px(26.))
-                                    .px(px(8.))
-                                    .flex_shrink_0()
-                                    .rounded_full()
-                                    .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .text_size(px(11.5))
-                                    .text_color(rgb(fp.muted))
-                                    .hover(move |s| s.bg(rgb(fp.hover)).text_color(rgb(fp.ink)))
-                                    .on_mouse_down(MouseButton::Left, |_, _, c| {
-                                        c.stop_propagation()
-                                    })
-                                    .on_click(cx.listener(|s, _, w, c| {
-                                        s.set_inline_ai_input_open(false, w, c);
-                                    }))
-                                    .child("‹ 快捷"),
-                            )
-                            .child(
-                                div()
-                                    .id("inline-ai-send")
-                                    .h(px(28.))
-                                    .px(px(12.))
-                                    .flex_shrink_0()
-                                    .rounded_full()
-                                    .bg(rgb(fp.accent))
-                                    .text_color(rgb(fp.on_accent()))
-                                    .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.))
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .hover(move |s| s.bg(rgb(fp.accent_hover())))
-                                    .active(move |s| s.bg(rgb(fp.accent_pressed())))
-                                    .tooltip(|w, c| {
-                                        gpui_kit::component::tooltip::Tooltip::new(
-                                            "Enter 施法 · Shift+Enter 换行",
-                                        )
-                                        .build(w, c)
-                                    })
-                                    .on_mouse_down(MouseButton::Left, |_, _, c| {
-                                        c.stop_propagation()
-                                    })
-                                    .on_click(
-                                        cx.listener(|s, _, w, c| s.submit_inline_ai_input(w, c)),
-                                    )
-                                    .child(icon("sparkles").with_size(px(11.5)))
-                                    .child("施法"),
-                            ),
-                    )
-            };
-
-            let mut shell = div()
-                .w(px(capsule_w))
+            let input_bar = div()
+                .w(px(468.))
                 .max_w_full()
                 .min_h(px(40.))
                 .pl(px(6.))
@@ -5351,91 +5747,296 @@ fn render_inline_ai_panel(
                 .border_1()
                 .border_color(fp.accent_soft(border_a))
                 .shadow_md()
-                .overflow_hidden()
                 .flex()
-                .items_start()
-                .gap(px(4.))
+                .items_end()
+                .gap(px(6.))
+                .child(div().pb(px(2.)).child(wand_badge(0.24, 0.13)))
+                .when_some(writer.inline_ai_prompt.as_ref(), |d, input| {
+                    d.child(
+                        div()
+                            .id("inline-ai-prompt-wrap")
+                            .flex_1()
+                            .min_w_0()
+                            .aria_label("AI 写作指令")
+                            .child(
+                                gpui_kit::component::input::Textarea::new(input)
+                                    .appearance(false)
+                                    .bordered(false)
+                                    .text_size(px(13.)),
+                            ),
+                    )
+                })
                 .child(
                     div()
-                        .mt(px(2.))
-                        .child(wand_badge(0.24 + 0.14 * pulse, 0.13 + 0.12 * pulse)),
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .flex_shrink_0()
+                        .pb(px(1.))
+                        .child(
+                            div()
+                                .id("inline-ai-send")
+                                .h(px(28.))
+                                .px(px(12.))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .bg(rgb(fp.accent))
+                                .text_color(rgb(fp.on_accent()))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .hover(move |s| s.bg(rgb(fp.accent_hover())))
+                                .active(move |s| s.bg(rgb(fp.accent_pressed())))
+                                .tooltip(|w, c| {
+                                    gpui_kit::component::tooltip::Tooltip::new(
+                                        "Enter 执行（留空则智能优化）· Shift+Enter 换行",
+                                    )
+                                    .build(w, c)
+                                })
+                                .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                                .on_click(cx.listener(|s, _, w, c| s.submit_inline_ai_input(w, c)))
+                                .child(icon("sparkles").with_size(px(11.5)))
+                                .child(primary_btn_label),
+                        )
+                        .child(
+                            div()
+                                .id("inline-ai-cancel")
+                                .size(px(24.))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_color(rgb(fp.muted))
+                                .hover(move |s| s.bg(rgb(fp.hover)).text_color(rgb(fp.ink)))
+                                .tooltip(|w, c| {
+                                    gpui_kit::component::tooltip::Tooltip::new("关闭 (Esc)")
+                                        .build(w, c)
+                                })
+                                .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                                .on_click(cx.listener(|s, _, w, c| s.dismiss_inline_ai(w, c)))
+                                .child(icon("close").with_size(px(11.))),
+                        ),
                 );
 
-            if !is_morphing && t <= 0.001 {
-                shell = shell.child(div().mt(px(2.)).child(build_presets(cx)));
-            } else if !is_morphing {
-                shell = shell.child(div().flex_1().min_w_0().child(build_input_row(None, cx)));
+            let mut quick_row = div()
+                .flex()
+                .items_center()
+                .flex_wrap()
+                .gap(px(6.))
+                .pl(px(6.));
+            if session.is_draft() {
+                for (idx, (label, prompt)) in [
+                    ("智能起草", "根据上下文起草一段清晰自然的 Markdown 正文"),
+                    ("生成大纲", "根据当前主题生成结构清晰的二级/三级标题大纲"),
+                    ("对比表格", "根据上下文整理一张简洁的 Markdown 对比表格"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let cmd = prompt.to_owned();
+                    let is_primary = idx == 0;
+                    quick_row = quick_row.child(
+                        div()
+                            .id(("ai-draft-preset", idx))
+                            .h(px(25.))
+                            .px(px(10.))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .bg(if is_primary {
+                                fp.accent_soft(if fp.dark { 0.22 } else { 0.11 })
+                            } else {
+                                rgb(fp.rail).into()
+                            })
+                            .border_1()
+                            .border_color(if is_primary {
+                                fp.accent_soft(0.35)
+                            } else {
+                                Hsla {
+                                    a: 0.55,
+                                    ..rgb(fp.edge).into()
+                                }
+                            })
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(if is_primary { fp.accent } else { fp.ink }))
+                            .hover(move |s| {
+                                s.bg(fp.accent_soft(if fp.dark { 0.28 } else { 0.16 }))
+                                    .text_color(rgb(fp.accent))
+                            })
+                            .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                            .on_click(cx.listener(move |s, _, w, c| {
+                                s.submit_inline_ai(cmd.clone(), w, c);
+                            }))
+                            .when(is_primary, |d| {
+                                d.child(icon("sparkles").with_size(px(10.5)))
+                            })
+                            .child(label),
+                    );
+                }
             } else {
-                // Zero-jitter overlay cross-slide: neither layer ever squeezes or reflows the other.
-                let mut stage = div()
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h(px(30.))
-                    .overflow_hidden();
-
-                if input_alpha > 0.01 {
-                    stage = stage.child(
+                for (idx, (act, short_lbl)) in
+                    InlineAiAction::smart_chips_for(&session.original_text)
+                        .into_iter()
+                        .enumerate()
+                {
+                    let is_primary = act == InlineAiAction::AutoOptimize;
+                    let action = act.clone();
+                    let tip = if is_primary {
+                        "交给 Agent 自主诊断脏缩进、错别字、术语与表达并一次性优化".to_owned()
+                    } else {
+                        act.label_zh().to_owned()
+                    };
+                    quick_row = quick_row.child(
                         div()
-                            .opacity(input_alpha)
-                            .ml(px(24.0 * (1.0 - t)))
-                            .child(build_input_row(Some(input_stage_w), cx)),
+                            .id(("ai-sel-preset", idx))
+                            .h(px(25.))
+                            .px(px(10.))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .bg(if is_primary {
+                                fp.accent_soft(if fp.dark { 0.22 } else { 0.11 })
+                            } else {
+                                rgb(fp.rail).into()
+                            })
+                            .border_1()
+                            .border_color(if is_primary {
+                                fp.accent_soft(0.35)
+                            } else {
+                                Hsla {
+                                    a: 0.55,
+                                    ..rgb(fp.edge).into()
+                                }
+                            })
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(if is_primary { fp.accent } else { fp.ink }))
+                            .hover(move |s| {
+                                s.bg(fp.accent_soft(if fp.dark { 0.28 } else { 0.16 }))
+                                    .text_color(rgb(fp.accent))
+                            })
+                            .tooltip(move |w, c| {
+                                gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, c)
+                            })
+                            .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                            .on_click(cx.listener(move |s, _, w, c| {
+                                s.submit_inline_ai_action(action.clone(), w, c);
+                            }))
+                            .when(is_primary, |d| {
+                                d.child(icon("sparkles").with_size(px(10.5)))
+                            })
+                            .child(short_lbl),
                     );
                 }
-                if preset_alpha > 0.01 {
-                    stage = stage.child(
-                        div()
-                            .absolute()
-                            .top(px(2.))
-                            .left(px(-34.0 * t))
-                            .opacity(preset_alpha)
-                            .child(build_presets(cx)),
-                    );
-                }
-                shell = shell.child(stage);
             }
 
-            div().flex().items_center().child(shell).into_any_element()
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(input_bar)
+                .child(quick_row)
+                .into_any_element()
         }
         InlineAiPhase::Thinking { started_at } | InlineAiPhase::Streaming { started_at } => {
+            let elapsed = now.saturating_duration_since(*started_at).as_secs_f32();
             let dot_alpha = breath(*started_at);
             let is_thinking = matches!(session.phase, InlineAiPhase::Thinking { .. });
-            let short_inst: String = session.instruction.chars().take(22).collect();
-            let status_text = if is_thinking {
-                format!("正在施法「{short_inst}」…")
+            let label = if session.display_label.trim().is_empty() {
+                "AI 写作"
             } else {
-                "正在落笔…".into()
+                session.display_label.trim()
             };
+
+            // Live reasoning single-line preview when a thinking model (e.g. DeepSeek-R1)
+            // streams reasoning tokens before the final answer.
+            let reasoning_snippet: Option<String> =
+                if is_thinking && !session.reasoning.trim().is_empty() {
+                    let last_line = session
+                        .reasoning
+                        .lines()
+                        .rev()
+                        .find(|l| !l.trim().is_empty())
+                        .unwrap_or("")
+                        .trim();
+                    let char_count = last_line.chars().count();
+                    let tail: String = if char_count > 22 {
+                        format!(
+                            "…{}",
+                            last_line.chars().skip(char_count - 22).collect::<String>()
+                        )
+                    } else {
+                        last_line.to_owned()
+                    };
+                    (!tail.is_empty()).then(|| format!("思考 · {tail}"))
+                } else {
+                    None
+                };
+
+            // Stage-evolving editorial copy + live tabular char counter during streaming.
+            let status_text = if let Some(snippet) = reasoning_snippet {
+                snippet
+            } else if is_thinking {
+                if elapsed < 1.2 {
+                    format!("通读语境 · {label}")
+                } else if elapsed < 3.2 {
+                    format!("推敲措辞 · {label}")
+                } else {
+                    format!("正在{label}…")
+                }
+            } else {
+                let chars = session.proposal.chars().count();
+                format!("正在落笔 · {label} · {chars} 字")
+            };
+
+            let timer_text = format!("{elapsed:.1}s");
+
             div()
                 .flex()
                 .items_center()
                 .child(
                     div()
+                        .relative()
+                        .overflow_hidden()
                         .flex()
                         .items_center()
                         .gap(px(8.))
                         .h(px(34.))
-                        .pl(px(10.))
+                        .pl(px(11.))
                         .pr(px(6.))
                         .rounded_full()
                         .bg(rgb(fp.paper))
                         .border_1()
-                        .border_color(fp.accent_soft(dot_alpha * 0.65))
+                        .border_color(fp.accent_soft(0.26 + 0.36 * dot_alpha))
                         .shadow_md()
+                        .child(render_ink_pulse_indicator(
+                            fp,
+                            elapsed,
+                            !is_thinking,
+                            reduced,
+                        ))
+                        .child(render_shimmer_text(status_text, fp, elapsed, reduced))
                         .child(
                             div()
+                                .min_w(px(28.))
+                                .text_size(px(11.))
                                 .text_color(Hsla {
-                                    a: dot_alpha,
-                                    ..rgb(fp.accent).into()
+                                    a: 0.72,
+                                    ..rgb(fp.muted).into()
                                 })
-                                .child(icon("wand").with_size(px(13.))),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(fp.ink))
-                                .child(status_text),
+                                .child(timer_text),
                         )
                         .child(hairline())
                         .child(
@@ -5447,13 +6048,17 @@ fn render_inline_ai_panel(
                                 .cursor_pointer()
                                 .flex()
                                 .items_center()
+                                .gap(px(4.))
                                 .text_size(px(11.5))
                                 .text_color(rgb(fp.muted))
                                 .hover(move |s| s.bg(rgb(fp.hover)).text_color(rgb(fp.ink)))
                                 .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
                                 .on_click(cx.listener(|s, _, w, c| s.dismiss_inline_ai(w, c)))
                                 .child("停止"),
-                        ),
+                        )
+                        .when(!reduced, |d| {
+                            d.child(render_capsule_edge_shimmer(fp, elapsed))
+                        }),
                 )
                 .into_any_element()
         }
@@ -5831,6 +6436,26 @@ fn render_inline_ai_panel(
             )
             .into_any_element(),
     };
+
+    if matches!(session.phase, InlineAiPhase::Reviewing)
+        && let Some(note) = session.rationale.as_deref()
+    {
+        wrapper = wrapper.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .pl(px(4.))
+                .text_size(px(11.5))
+                .text_color(rgb(fp.muted))
+                .child(
+                    div()
+                        .text_color(rgb(fp.accent))
+                        .child(icon("sparkles").with_size(px(11.))),
+                )
+                .child(format!("已自动诊断：{note}")),
+        );
+    }
 
     wrapper.child(capsule).into_any_element()
 }

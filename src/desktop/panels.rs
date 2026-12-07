@@ -6,7 +6,6 @@ use super::views::button;
 use super::workbench::Panel;
 use super::*;
 use assets::icon;
-use gpui_kit::base::Selectable;
 use gpui_kit::{
     component::{
         Sizable,
@@ -24,7 +23,10 @@ impl Workbench {
         match panel {
             Panel::View => (0..13).collect(),
             Panel::Format => {
-                let extra = if self.writer().read(cx).table_context() {
+                let extra = if self
+                    .active_writer()
+                    .is_some_and(|w| w.read(cx).table_context())
+                {
                     writer::TABLE_OPS.len()
                 } else {
                     0
@@ -49,7 +51,7 @@ impl Workbench {
                 indices
             }
             Panel::ContextMenu => {
-                let readonly = self.writer().read(cx).read_only;
+                let readonly = self.active_writer().is_none_or(|w| w.read(cx).read_only);
                 if readonly {
                     (7..11).collect()
                 } else {
@@ -164,14 +166,19 @@ impl Workbench {
                     return;
                 };
                 let max = writer::BLOCKS.len()
-                    + if self.writer().read(c).table_context() {
+                    + if self
+                        .active_writer()
+                        .is_some_and(|w| w.read(c).table_context())
+                    {
                         writer::TABLE_OPS.len()
                     } else {
                         0
                     };
                 if idx < max {
                     self.panel = None;
-                    self.writer().update(c, |writer, c| writer.block(idx, w, c));
+                    if let Some(writer) = self.active_writer() {
+                        writer.update(c, |writer, c| writer.block(idx, w, c));
+                    }
                     c.notify();
                 }
             }
@@ -217,43 +224,43 @@ impl Workbench {
                 let Some(idx) = self.panel_highlight else {
                     return;
                 };
-                let readonly = self.writer().read(c).read_only;
+                let Some(writer) = self.active_writer() else {
+                    return;
+                };
+                let readonly = writer.read(c).read_only;
                 if readonly && idx < 7 {
                     return;
                 }
                 match idx {
                     0 => {
                         self.panel = None;
-                        self.writer()
-                            .update(c, |writer, c| writer.format("**", w, c));
+                        writer.update(c, |writer, c| writer.format("**", w, c));
                         c.notify();
                     }
                     1 => {
                         self.panel = None;
-                        self.writer()
-                            .update(c, |writer, c| writer.format("*", w, c));
+                        writer.update(c, |writer, c| writer.format("*", w, c));
                         c.notify();
                     }
                     2 => {
                         self.panel = None;
-                        self.writer()
-                            .update(c, |writer, c| writer.format("`", w, c));
+                        writer.update(c, |writer, c| writer.format("`", w, c));
                         c.notify();
                     }
                     3 => self.open_link(w, c),
                     4 => {
                         self.panel = None;
-                        self.writer().update(c, |writer, c| writer.block(10, w, c));
+                        writer.update(c, |writer, c| writer.block(10, w, c));
                         c.notify();
                     }
                     5 => {
                         self.panel = None;
-                        self.writer().update(c, |writer, c| writer.block(7, w, c));
+                        writer.update(c, |writer, c| writer.block(7, w, c));
                         c.notify();
                     }
                     6 => {
                         self.panel = None;
-                        self.writer().update(c, |writer, c| writer.block(9, w, c));
+                        writer.update(c, |writer, c| writer.block(9, w, c));
                         c.notify();
                     }
                     7 => {
@@ -503,10 +510,12 @@ impl Workbench {
                     false,
                 );
                 let anchor = point(px(left_x), px(44.));
-                let writer = self.writer();
-                let writer = writer.read(cx);
-                let source = writer.editor.source_mode();
-                let reading = writer.read_only;
+                let (source, reading) = if let Some(writer) = self.active_writer() {
+                    let w = writer.read(cx);
+                    (w.editor.source_mode(), w.read_only)
+                } else {
+                    (false, false)
+                };
 
                 let mut menu = UiMenu::new(
                     "视图与文件",
@@ -673,12 +682,17 @@ impl Workbench {
                             .on_hover(hover_sync(index))
                             .on_click(cx.listener(move |s, _, w, c| {
                                 s.panel = None;
-                                s.writer().update(c, |writer, c| writer.block(index, w, c));
+                                if let Some(writer) = s.active_writer() {
+                                    writer.update(c, |writer, c| writer.block(index, w, c));
+                                }
                                 c.notify();
                             })),
                     );
                 }
-                if self.writer().read(cx).table_context() {
+                if self
+                    .active_writer()
+                    .is_some_and(|w| w.read(cx).table_context())
+                {
                     menu = menu.separator(p);
                     for (op, b) in writer::TABLE_OPS.iter().enumerate() {
                         let full_idx = writer::BLOCKS.len() + op;
@@ -689,8 +703,9 @@ impl Workbench {
                                 .on_hover(hover_sync(full_idx))
                                 .on_click(cx.listener(move |s, _, w, c| {
                                     s.panel = None;
-                                    s.writer()
-                                        .update(c, |writer, c| writer.block(full_idx, w, c));
+                                    if let Some(writer) = s.active_writer() {
+                                        writer.update(c, |writer, c| writer.block(full_idx, w, c));
+                                    }
                                     c.notify();
                                 })),
                         );
@@ -700,7 +715,7 @@ impl Workbench {
             }
 
             Panel::Tabs => {
-                let width = 360.0;
+                let width = 304.0;
                 let anchor = point(
                     viewport.width
                         - px(if platform::has_right_window_controls(window, cx) {
@@ -711,8 +726,9 @@ impl Workbench {
                         - px(80. + width),
                     px(48.),
                 );
+                let title = format!("已打开文档 · {}", self.tabs.len());
                 let mut menu = UiMenu::new(
-                    "打开的文档",
+                    title,
                     p,
                     anchor,
                     width,
@@ -725,28 +741,45 @@ impl Workbench {
 
                 let mut tab_rows = div()
                     .id("tabs-popover-list")
-                    .max_h(px(360.))
+                    .max_h(px(340.))
                     .overflow_y_scroll()
                     .flex()
-                    .flex_col();
+                    .flex_col()
+                    .gap(px(2.));
 
                 for (index, tab) in self.tabs.iter().enumerate() {
-                    let detail = tab
+                    let dirty = tab.dirty(cx);
+                    let display_name =
+                        super::views::display_note_name(&tab.name, self.prefs.hide_md_ext);
+                    let parent_hint = tab
+                        .path
+                        .as_ref()
+                        .and_then(|path| path.parent())
+                        .and_then(|dir| dir.file_name())
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| {
+                            if dirty {
+                                "未保存".into()
+                            } else {
+                                String::new()
+                            }
+                        });
+                    let full_tooltip = tab
                         .path
                         .as_ref()
                         .map(|path| crate::storage::display_path(path))
-                        .unwrap_or_else(|| "尚未保存".into());
+                        .unwrap_or_else(|| tab.name.clone());
                     let active = index == self.active;
                     let is_hl = highlighted == Some(index);
                     let row_bg: Hsla = if active {
-                        p.accent_soft(if p.dark { 0.16 } else { 0.09 })
+                        p.accent_soft(if p.dark { 0.14 } else { 0.08 })
                     } else if is_hl {
                         rgb(p.hover).into()
                     } else {
                         transparent_black()
                     };
                     let hover_bg: Hsla = if active {
-                        p.accent_soft(if p.dark { 0.24 } else { 0.14 })
+                        p.accent_soft(if p.dark { 0.20 } else { 0.12 })
                     } else {
                         rgb(p.hover).into()
                     };
@@ -755,116 +788,147 @@ impl Workbench {
                         div()
                             .id(("all-tab-wrap", tab.id))
                             .w_full()
+                            .h(px(36.))
+                            .px(px(8.))
+                            .rounded(px(7.))
+                            .bg(row_bg)
+                            .hover(move |s| s.bg(hover_bg))
+                            .active(move |s| s.bg(rgb(p.pressed)))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
                             .on_hover(move |h, w, c| hover_cb(h, w, c))
+                            .on_click(cx.listener(move |s, _, w, c| {
+                                s.panel = None;
+                                s.activate(index, w, c);
+                            }))
+                            .tooltip(move |w, c| {
+                                gpui_kit::component::tooltip::Tooltip::new(full_tooltip.clone())
+                                    .build(w, c)
+                            })
                             .child(
-                                Button::new(("all-tab", tab.id))
-                                    .selected(active)
-                                    .h(px(52.))
-                                    .w_full()
-                                    .px(px(10.))
-                                    .rounded(px(7.))
-                                    .custom(
-                                        ButtonCustomVariant::new(cx)
-                                            .color(row_bg)
-                                            .foreground(rgb(p.ink).into())
-                                            .hover(hover_bg)
-                                            .active(rgb(p.pressed).into()),
-                                    )
-                                    .bg(row_bg)
-                                    .accessibility_label(format!("{}，{}", tab.name, detail))
-                                    .tooltip(detail.clone())
-                                    .justify_start()
+                                div()
+                                    .size(px(14.))
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_color(rgb(if active { p.accent } else { p.muted }))
+                                    .child(icon("file").with_size(px(14.))),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
                                     .child(
                                         div()
-                                            .w_full()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(10.))
                                             .min_w_0()
-                                            .child(
-                                                div()
-                                                    .size(px(16.))
-                                                    .flex_shrink_0()
-                                                    .text_color(rgb(if active || is_hl {
-                                                        p.accent
-                                                    } else {
-                                                        p.muted
-                                                    }))
-                                                    .child(icon("file").with_size(px(16.))),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .gap(px(2.))
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(13.))
-                                                            .font_weight(FontWeight::NORMAL)
-                                                            .text_ellipsis()
-                                                            .child(tab.name.clone()),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(11.))
-                                                            .text_color(rgb(p.muted))
-                                                            .text_ellipsis()
-                                                            .child(detail),
-                                                    ),
-                                            )
-                                            .child(div().size(px(16.)).flex_shrink_0().when(
-                                                active,
-                                                |d| {
-                                                    d.text_color(rgb(p.accent))
-                                                        .child(icon("check").with_size(px(15.)))
-                                                },
-                                            )),
+                                            .truncate()
+                                            .text_size(px(12.5))
+                                            .font_weight(if active {
+                                                FontWeight::MEDIUM
+                                            } else {
+                                                FontWeight::NORMAL
+                                            })
+                                            .text_color(rgb(p.ink))
+                                            .child(display_name),
                                     )
+                                    .when(dirty, |d| {
+                                        d.child(
+                                            div()
+                                                .size(px(5.))
+                                                .flex_shrink_0()
+                                                .rounded_full()
+                                                .bg(rgb(p.accent)),
+                                        )
+                                    }),
+                            )
+                            .when(!parent_hint.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .max_w(px(72.))
+                                        .flex_shrink_0()
+                                        .truncate()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(p.muted))
+                                        .child(parent_hint),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id(("all-tab-close", tab.id))
+                                    .size(px(22.))
+                                    .flex_shrink_0()
+                                    .rounded(px(5.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_color(rgb(if is_hl { p.ink } else { p.muted }))
+                                    .hover(move |s| s.bg(rgb(p.pressed)).text_color(rgb(p.ink)))
+                                    .on_mouse_down(MouseButton::Left, |_, _, c| {
+                                        c.stop_propagation()
+                                    })
                                     .on_click(cx.listener(move |s, _, w, c| {
-                                        s.panel = None;
-                                        s.activate(index, w, c);
-                                    })),
+                                        c.stop_propagation();
+                                        s.request_close(index, w, c);
+                                        if s.tabs.is_empty() {
+                                            s.panel = None;
+                                        }
+                                    }))
+                                    .child(if active && !is_hl {
+                                        icon("check")
+                                            .with_size(px(13.))
+                                            .text_color(rgb(p.accent))
+                                            .into_any_element()
+                                    } else {
+                                        icon("close").with_size(px(12.)).into_any_element()
+                                    }),
                             ),
                     );
                 }
                 let active_idx = self.active;
                 let has_multi = self.tabs.len() > 1;
+                let footer_action = |id: &'static str, label: &'static str| {
+                    div()
+                        .id(id)
+                        .px(px(8.))
+                        .py(px(4.))
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .text_size(px(11.5))
+                        .text_color(rgb(p.muted))
+                        .hover(move |s| s.bg(rgb(p.hover)).text_color(rgb(p.ink)))
+                        .active(move |s| s.bg(rgb(p.pressed)))
+                        .child(label)
+                };
                 menu = menu.child(tab_rows).when(has_multi, |m| {
                     m.separator(p).child(
                         div()
                             .w_full()
-                            .px(px(4.))
-                            .py(px(2.))
+                            .pt(px(2.))
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap(px(4.))
-                            .child(
-                                UiButton::new("tabs-close-others", "关闭其他", p)
-                                    .tone(ButtonTone::Ghost)
-                                    .scale(ButtonScale::Sm)
-                                    .on_click(cx.listener(move |s, _, w, c| {
-                                        s.close_other_tabs(active_idx, w, c);
-                                    })),
-                            )
-                            .child(
-                                UiButton::new("tabs-close-right", "关闭右侧", p)
-                                    .tone(ButtonTone::Ghost)
-                                    .scale(ButtonScale::Sm)
-                                    .on_click(cx.listener(move |s, _, w, c| {
-                                        s.close_tabs_right(active_idx, w, c);
-                                    })),
-                            )
-                            .child(
-                                UiButton::new("tabs-close-clean", "关闭未修改", p)
-                                    .tone(ButtonTone::Ghost)
-                                    .scale(ButtonScale::Sm)
-                                    .on_click(cx.listener(|s, _, w, c| {
-                                        s.close_clean_tabs(w, c);
-                                    })),
-                            ),
+                            .gap(px(2.))
+                            .child(footer_action("tabs-close-others", "关闭其他").on_click(
+                                cx.listener(move |s, _, w, c| {
+                                    s.close_other_tabs(active_idx, w, c);
+                                }),
+                            ))
+                            .child(footer_action("tabs-close-right", "关闭右侧").on_click(
+                                cx.listener(move |s, _, w, c| {
+                                    s.close_tabs_right(active_idx, w, c);
+                                }),
+                            ))
+                            .child(footer_action("tabs-close-clean", "关闭未修改").on_click(
+                                cx.listener(|s, _, w, c| {
+                                    s.close_clean_tabs(w, c);
+                                }),
+                            )),
                     )
                 });
                 menu.into_any_element()
@@ -1090,7 +1154,7 @@ impl Workbench {
             }
 
             Panel::ContextMenu => {
-                let readonly = self.writer().read(cx).read_only;
+                let readonly = self.active_writer().is_none_or(|w| w.read(cx).read_only);
                 UiMenu::new(
                     "编辑操作",
                     p,
@@ -1105,7 +1169,10 @@ impl Workbench {
                 .compact()
                 .on_key_down(make_menu_keys(true))
                 .on_right_click_outside(cx.listener(|s, ev: &MouseDownEvent, w, c| {
-                    let editor_bounds = s.writer().read(c).scroll.bounds();
+                    let Some(writer) = s.active_writer() else {
+                        return;
+                    };
+                    let editor_bounds = writer.read(c).scroll.bounds();
                     if editor_bounds.contains(&ev.position) {
                         s.panel_anchor = ev.position;
                         s.panel_epoch = s.panel_epoch.wrapping_add(1);
@@ -1127,7 +1194,9 @@ impl Workbench {
                         .on_hover(hover_sync(0))
                         .on_click(cx.listener(|s, _, w, c| {
                             s.panel = None;
-                            s.writer().update(c, |writer, c| writer.format("**", w, c));
+                            if let Some(writer) = s.active_writer() {
+                                writer.update(c, |writer, c| writer.format("**", w, c));
+                            }
                             c.notify();
                         })),
                 )
@@ -1141,7 +1210,9 @@ impl Workbench {
                         .on_hover(hover_sync(1))
                         .on_click(cx.listener(|s, _, w, c| {
                             s.panel = None;
-                            s.writer().update(c, |writer, c| writer.format("*", w, c));
+                            if let Some(writer) = s.active_writer() {
+                                writer.update(c, |writer, c| writer.format("*", w, c));
+                            }
                             c.notify();
                         })),
                 )
@@ -1155,7 +1226,9 @@ impl Workbench {
                         .on_hover(hover_sync(2))
                         .on_click(cx.listener(|s, _, w, c| {
                             s.panel = None;
-                            s.writer().update(c, |writer, c| writer.format("`", w, c));
+                            if let Some(writer) = s.active_writer() {
+                                writer.update(c, |writer, c| writer.format("`", w, c));
+                            }
                             c.notify();
                         })),
                 )
@@ -1179,7 +1252,9 @@ impl Workbench {
                         .on_hover(hover_sync(4))
                         .on_click(cx.listener(|s, _, w, c| {
                             s.panel = None;
-                            s.writer().update(c, |writer, c| writer.block(10, w, c));
+                            if let Some(writer) = s.active_writer() {
+                                writer.update(c, |writer, c| writer.block(10, w, c));
+                            }
                             c.notify();
                         })),
                 )
@@ -1192,7 +1267,9 @@ impl Workbench {
                         .on_hover(hover_sync(5))
                         .on_click(cx.listener(|s, _, w, c| {
                             s.panel = None;
-                            s.writer().update(c, |writer, c| writer.block(7, w, c));
+                            if let Some(writer) = s.active_writer() {
+                                writer.update(c, |writer, c| writer.block(7, w, c));
+                            }
                             c.notify();
                         })),
                 )
@@ -1206,7 +1283,9 @@ impl Workbench {
                         .on_hover(hover_sync(6))
                         .on_click(cx.listener(|s, _, w, c| {
                             s.panel = None;
-                            s.writer().update(c, |writer, c| writer.block(9, w, c));
+                            if let Some(writer) = s.active_writer() {
+                                writer.update(c, |writer, c| writer.block(9, w, c));
+                            }
                             c.notify();
                         })),
                 )

@@ -245,7 +245,7 @@ pub(super) fn sync_os_jump_list(recent: &[String], cx: &App) {
 
 pub fn options(cx: &App) -> WindowOptions {
     WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+        window_bounds: Some(WindowBounds::Maximized(Bounds::centered(
             None,
             size(px(1320.), px(840.)),
             cx,

@@ -439,3 +439,138 @@ fn cjk_bold_input_rule_triggers_immediately_after_hanzi() {
     }
     assert_eq!(engine.to_markdown(), "中文**粗**\n");
 }
+
+#[test]
+fn ai_structural_context_extracts_breadcrumb_target_kind_and_fim_split() {
+    use markverse::ai::TargetKind;
+
+    let doc = "# 产品设计\n\n## 存储层\n\n### 缓存策略\n\n这是一段正文，包含重点句子。\n\n> [!TIP]\n> 提示内容\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n";
+    let mut engine = ProseEngine::from_markdown(doc);
+    assert_eq!(engine.document_title().as_deref(), Some("产品设计"));
+    assert_eq!(
+        engine.heading_breadcrumb(3),
+        vec!["产品设计", "存储层", "缓存策略"]
+    );
+
+    // Partial selection inside paragraph -> InlineSelection
+    assert!(engine.select_text_match("重点句子", 0));
+    let sel = engine.selection();
+    assert_eq!(
+        engine.target_kind_for(3, 3, Some((sel.from(), sel.to())), "重点句子"),
+        TargetKind::InlineSelection
+    );
+
+    // Callout and Table detection
+    assert_eq!(
+        engine.target_kind_for(4, 4, None, "> [!TIP]\n> 提示内容"),
+        TargetKind::Callout
+    );
+    assert_eq!(
+        engine.target_kind_for(5, 5, None, "| A | B |"),
+        TargetKind::Table
+    );
+
+    // FIM cursor split inside a paragraph
+    let (before, after) = engine.cursor_split_in_block(sel.from());
+    assert_eq!(before, "这是一段正文，包含");
+    assert_eq!(after, "重点句子。");
+}
+
+#[test]
+fn multi_block_ai_replace_from_heading_leaves_no_empty_ghost_heading() {
+    let src = "上文一段。\n\n## 二、技术栈与工程实践。\n\n\u{3000}\u{3000}今年我们在Java上做了实践。\n\n下文一段。\n";
+    let mut engine = ProseEngine::from_markdown(src);
+    assert!(engine.select_text_match("二、技术栈与工程实践。", 0));
+    let from = engine.selection().from();
+    assert!(engine.select_text_match("今年我们在Java上做了实践。", 0));
+    let to = engine.selection().to();
+
+    let replacement = "## 二、技术栈与工程实践\n\n今年我们在 Java 上做了实践。";
+    assert!(engine.replace_range_with_markdown(from, to, replacement));
+    let out = engine.to_markdown();
+    assert!(
+        !out.contains("## \n") && !out.contains("\n##\n"),
+        "must not leave an empty ghost heading before the replacement: {out:?}"
+    );
+    assert!(out.contains(
+        "上文一段。\n\n## 二、技术栈与工程实践\n\n今年我们在 Java 上做了实践。\n\n下文一段。"
+    ));
+}
+
+#[test]
+fn mve1_multi_op_surgical_edit_keeps_untouched_blocks_byte_identical_and_undoes_in_one_step() {
+    use markverse::ai::{
+        AiManager, DefaultTarget, TargetKind,
+        protocol::{encode_document_envelope, parse_edit_stream},
+    };
+    use markverse::preferences::AiPreferences;
+    use markverse::secrets::MemorySecretStore;
+    use std::sync::Arc;
+
+    let src = "---\ntitle: 年度复盘\n---\n\n\
+               ## 二、技术栈。\n\n\
+               * star untouched one\n* star untouched two\n\n\
+               \u{3000}\u{3000}Python做AI很强\n\n\
+               \u{3000}\u{3000}Java适合高并发\n\n\
+               ~~~rust\nfn keep_me() {}\n~~~\n";
+    let mut engine = ProseEngine::from_markdown(src);
+
+    // Verify structured envelope generation with block IDs.
+    let specs = engine.build_block_specs(1, 4);
+    let env = encode_document_envelope(
+        Some("年度复盘"),
+        &["二、技术栈。".into()],
+        &specs,
+        None,
+        "zh-CN",
+    );
+    assert!(env.contains("id=\"b1\" type=\"heading\" level=\"2\" target=\"true\""));
+    assert!(env.contains("id=\"b2\" type=\"list\" target=\"true\""));
+    assert!(env.contains("id=\"b5\" type=\"code_block\""));
+
+    // AI chooses surgical edits on b1 and b3..b4 + inserts a Callout after b4,
+    // leaving b0 (front matter), b2 (`* star` list), and b5 (`~~~rust` code) untouched!
+    let ai_reply = "<meta>去标题句号 · 合并要点 · 补充建议</meta>\n\
+                    <replace blocks=\"b1\">\n## 二、技术栈\n</replace>\n\
+                    <replace blocks=\"b3..b4\">\n- **Python**：AI 与数据处理\n- **Java**：高并发企业应用\n</replace>\n\
+                    <insert after=\"b4\">\n> [!TIP]\n> 按团队基因选型。\n</insert>";
+    let plan = parse_edit_stream(
+        ai_reply,
+        DefaultTarget::Blocks { start: 1, end: 4 },
+        TargetKind::MultiBlock,
+        "",
+    );
+    assert!(!plan.fallback_raw);
+    assert_eq!(
+        plan.rationale.as_deref(),
+        Some("去标题句号 · 合并要点 · 补充建议")
+    );
+    assert_eq!(plan.ops.len(), 3);
+
+    assert!(engine.apply_edit_ops(&plan.ops, None).is_some());
+    let out = engine.to_markdown();
+    assert!(!out.contains("## \n"), "no empty ghost heading: {out:?}");
+    // Untouched blocks stay 100% byte-identical!
+    assert!(out.starts_with("---\ntitle: 年度复盘\n---\n\n"));
+    assert!(out.contains("* star untouched one\n* star untouched two"));
+    assert!(out.contains("~~~rust\nfn keep_me() {}\n~~~"));
+    // Surgical edits applied cleanly!
+    assert!(out.contains("## 二、技术栈\n"));
+    assert!(out.contains("- **Python**：AI 与数据处理\n- **Java**：高并发企业应用"));
+    assert!(out.contains("> [!TIP]\n> 按团队基因选型。"));
+
+    // ONE single undo restores the entire document byte-for-byte!
+    assert!(engine.undo());
+    assert_eq!(engine.to_markdown(), src);
+
+    // User's custom Settings system_prompt is preserved and framed with priority.
+    let prefs = AiPreferences {
+        system_prompt: "我是资深后端架构师，行文严谨克制，专有名词保持英文。".into(),
+        ..AiPreferences::default()
+    };
+    let mgr = AiManager::new(prefs, Arc::new(MemorySecretStore::new()));
+    let sys = mgr.effective_system_prompt(Some("Mode: IN-PLACE MARKDOWN EDIT (MVE-1)."));
+    assert!(sys.contains("<user_custom_instructions>"));
+    assert!(sys.contains("资深后端架构师"));
+    assert!(sys.contains("Mode: IN-PLACE MARKDOWN EDIT (MVE-1)."));
+}

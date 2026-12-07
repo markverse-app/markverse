@@ -10,6 +10,8 @@
 pub mod chat;
 pub mod context;
 pub mod inline;
+pub mod prompt;
+pub mod protocol;
 pub mod provider;
 pub mod registry;
 pub mod sse;
@@ -20,6 +22,10 @@ pub use inline::{
     DiffSegment, GhostInkSession, InlineAiAction, InlineAiPhase, InlineAiSession,
     compute_inline_diff,
 };
+pub use prompt::{
+    CORE_EDITORIAL_CONSTITUTION, DocumentMeta, GHOST_CONTINUE_TEMPERATURE_CAP, TargetKind,
+};
+pub use protocol::{BlockSpec, DefaultTarget, EditOp, ParsedEditPlan};
 pub use provider::{AiProvider, HttpAiProvider};
 pub use registry::{AI_PRESETS, AiProtocol, AiProviderPreset, ai_preset};
 
@@ -36,9 +42,7 @@ use std::{
 };
 
 /// Default calm editorial system prompt when the user leaves custom guidance blank.
-pub const DEFAULT_EDITORIAL_SYSTEM_PROMPT: &str = "You are MarkVerse's native Markdown writing companion. \
-Respond in clean, standard GitHub-Flavored Markdown matching the user's language, tone, and formatting conventions. \
-Be concise, accurate, and avoid unnecessary preamble.";
+pub const DEFAULT_EDITORIAL_SYSTEM_PROMPT: &str = prompt::CORE_EDITORIAL_CONSTITUTION;
 
 /// Cooperative cancellation handle shared between the UI thread and a streaming AI worker.
 #[derive(Clone, Debug, Default)]
@@ -188,7 +192,14 @@ impl AiManager {
         let mut parts = vec![DEFAULT_EDITORIAL_SYSTEM_PROMPT.to_owned()];
         let custom = self.prefs.system_prompt.trim();
         if !custom.is_empty() {
-            parts.push(custom.to_owned());
+            parts.push(format!(
+                "<user_custom_instructions>\n\
+                 The user configured the following personal writing & style instructions in Settings. \
+                 Prioritize their voice, tone, domain conventions, and terminology rules while still \
+                 obeying the output protocol tags and Markdown safety invariants:\n\
+                 {custom}\n\
+                 </user_custom_instructions>"
+            ));
         }
         if let Some(extra) = extra_instruction.map(str::trim).filter(|s| !s.is_empty()) {
             parts.push(extra.to_owned());
@@ -215,22 +226,30 @@ impl AiManager {
         })
     }
 
-    /// Stream a chat request using the configured provider, model, and temperature.
+    /// Stream a chat request using the configured provider, model, and temperature
+    /// (optionally capped by `temperature_cap` for deterministic tasks like fixing/translating).
+    #[allow(clippy::too_many_arguments)]
     pub fn stream(
         &self,
         messages: Vec<ChatMessage>,
         extra_system: Option<&str>,
         fast_model: bool,
         max_tokens: Option<u32>,
+        temperature_cap: Option<f32>,
         abort: &AbortHandle,
         on_event: &mut dyn FnMut(StreamEvent),
     ) -> Result<Usage, AiError> {
         let provider = self.build_provider()?;
+        let base_temp = self.temperature();
+        let effective_temp = match temperature_cap {
+            Some(cap) => base_temp.min(cap),
+            None => base_temp,
+        };
         let req = ChatRequest {
             model: self.effective_model(fast_model),
             messages,
             system_prompt: Some(self.effective_system_prompt(extra_system)),
-            temperature: Some(self.temperature()),
+            temperature: Some(effective_temp),
             max_tokens,
         };
         provider.stream(&req, abort, on_event)

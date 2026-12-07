@@ -48,7 +48,7 @@ pub(super) fn button(
     super::controls::IconButton::new(id, name, label, p)
 }
 
-fn display_note_name(name: &str, hide_ext: bool) -> String {
+pub(super) fn display_note_name(name: &str, hide_ext: bool) -> String {
     if !hide_ext {
         return name.to_owned();
     }
@@ -63,56 +63,6 @@ fn display_note_name(name: &str, hide_ext: bool) -> String {
 }
 
 impl Workbench {
-    /// Builds a calm, editorial breadcrumb path for the optically centered titlebar:
-    /// shows up to the last 2 meaningful parent folders + the active filename.
-    fn breadcrumb_parts(&self) -> (Vec<String>, String, String) {
-        let tab = &self.tabs[self.active];
-        let Some(path) = &tab.path else {
-            return (vec![], tab.name.clone(), tab.name.clone());
-        };
-        let full = crate::storage::display_path(path);
-        let rel = self
-            .folder
-            .as_ref()
-            .and_then(|root| path.strip_prefix(root).ok())
-            .map(|r| {
-                let mut parts: Vec<String> = Vec::new();
-                if let Some(root_name) = self
-                    .folder
-                    .as_ref()
-                    .and_then(|f| f.file_name())
-                    .map(|n| n.to_string_lossy().into_owned())
-                {
-                    parts.push(root_name);
-                }
-                for comp in r.components() {
-                    parts.push(comp.as_os_str().to_string_lossy().into_owned());
-                }
-                parts
-            })
-            .unwrap_or_else(|| {
-                full.split(['/', '\\'])
-                    .filter(|s| !s.is_empty() && !s.ends_with(':'))
-                    .map(str::to_owned)
-                    .collect()
-            });
-        if rel.len() <= 1 {
-            return (vec![], tab.name.clone(), full);
-        }
-        let filename = rel.last().cloned().unwrap_or_else(|| tab.name.clone());
-        let parents = &rel[..rel.len() - 1];
-        let shown: Vec<String> = parents
-            .iter()
-            .rev()
-            .take(2)
-            .cloned()
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        (shown, filename, full)
-    }
-
     fn titlebar(
         &self,
         sidebar_w: f32,
@@ -123,12 +73,8 @@ impl Workbench {
     ) -> impl IntoElement {
         let p = self.p();
         let ui = f32::from(self.prefs.ui_scale);
-        let multi_tab = self.tabs.len() > 1;
-        let is_preview = self.writer().read(cx).read_only;
-        let active_tab = &self.tabs[self.active];
-        let active_id = active_tab.id;
-        let active_dirty = active_tab.dirty(cx);
-        let (ancestors, filename, full_tooltip) = self.breadcrumb_parts();
+        let has_tab = !self.tabs.is_empty();
+        let is_preview = self.active_writer().is_some_and(|w| w.read(cx).read_only);
 
         // Single sleek contextual mode toggle: soft accent pill ("写作") in Preview,
         // whisper-quiet ghost ("预览") while writing — zero heavy gray box clutter.
@@ -196,55 +142,6 @@ impl Workbench {
             )
             .on_click(cx.listener(move |s, _, w, c| s.set_mode(false, !is_preview, w, c)));
 
-        // Centered smart breadcrumb path (ancestors in soft muted ink, filename in crisp ink)
-        let mut crumb_inner = div()
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .min_w_0()
-            .text_size(px(ui - 0.5))
-            .font_weight(FontWeight::NORMAL);
-        for seg in ancestors {
-            crumb_inner = crumb_inner
-                .child(
-                    div()
-                        .max_w(px(110.))
-                        .text_ellipsis()
-                        .text_color(Hsla {
-                            a: 0.72,
-                            ..rgb(p.muted).into()
-                        })
-                        .child(seg),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_color(Hsla {
-                            a: 0.45,
-                            ..rgb(p.muted).into()
-                        })
-                        .child(icon("chevron-right").with_size(px(11.))),
-                );
-        }
-        crumb_inner = crumb_inner
-            .child(
-                div()
-                    .max_w(px(260.))
-                    .text_ellipsis()
-                    .text_color(rgb(p.ink))
-                    .child(filename),
-            )
-            .when(active_dirty, |d| {
-                d.child(
-                    div()
-                        .size(px(5.5))
-                        .ml(px(2.))
-                        .flex_shrink_0()
-                        .rounded_full()
-                        .bg(rgb(p.accent)),
-                )
-            });
-
         let is_macos = cfg!(target_os = "macos");
         let is_fullscreen = window.is_fullscreen();
         let has_right_controls = platform::has_right_window_controls(window, cx);
@@ -254,7 +151,7 @@ impl Workbench {
         let focus_left_spacer = platform::titlebar_left_inset(is_macos, is_fullscreen, false, true);
         let actions_right_pad = platform::titlebar_right_padding(has_right_controls);
 
-        let show_inline_tabs = multi_tab && !self.focus_mode;
+        let show_inline_tabs = has_tab && !self.focus_mode;
         let viewport_w = f32::from(window.viewport_size().width);
         let bar_w = if has_right_controls {
             (viewport_w - 102.0).max(320.0)
@@ -357,6 +254,30 @@ impl Workbench {
                                 ),
                         )
                     })
+                    .when(sidebar_w > 0.5 && !has_tab && !self.focus_mode, |d| {
+                        d.child(
+                            div()
+                                .id("titlebar-new-tab")
+                                .occlude()
+                                .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                                .pl(px(8.))
+                                .pr(px(4.))
+                                .flex()
+                                .items_center()
+                                .child(
+                                    button(
+                                        "new-tab-open-sidebar",
+                                        "plus",
+                                        platform::labeled_shortcut("新建文档", "N"),
+                                        p,
+                                        cx,
+                                    )
+                                    .compact()
+                                    .quiet()
+                                    .on_click(cx.listener(|s, _, w, c| s.new_document(w, c))),
+                                ),
+                        )
+                    })
                     .when(sidebar_w <= 0.5 && !self.focus_mode, |d| {
                         d.child(
                             div()
@@ -403,7 +324,7 @@ impl Workbench {
                                         },
                                     )),
                                 )
-                                .when(!multi_tab, |d| {
+                                .when(!has_tab, |d| {
                                     d.child(
                                         button(
                                             "new-tab",
@@ -429,40 +350,6 @@ impl Workbench {
                     })
                     .when(!show_inline_tabs, |d| {
                         d.child(div().flex_1().min_w(px(12.)))
-                            .child(
-                                div()
-                                    .id("doc-breadcrumb")
-                                    .occlude()
-                                    .on_mouse_down(MouseButton::Left, |_, _, c| {
-                                        c.stop_propagation()
-                                    })
-                                    .on_mouse_down(
-                                        MouseButton::Right,
-                                        cx.listener(move |s, _, w, c| {
-                                            s.show_panel(Panel::Document(active_id), w, c)
-                                        }),
-                                    )
-                                    .min_w_0()
-                                    .child(
-                                        Button::new("breadcrumb-trigger")
-                                            .custom(
-                                                ButtonCustomVariant::new(cx)
-                                                    .color(transparent_black())
-                                                    .foreground(rgb(p.ink).into())
-                                                    .hover(rgb(p.hover).into())
-                                                    .active(rgb(p.pressed).into()),
-                                            )
-                                            .h(px(26.))
-                                            .px(px(10.))
-                                            .rounded(px(6.))
-                                            .tooltip(full_tooltip)
-                                            .child(crumb_inner)
-                                            .on_click(cx.listener(move |s, _, w, c| {
-                                                s.show_panel(Panel::Document(active_id), w, c)
-                                            })),
-                                    ),
-                            )
-                            .child(div().flex_1().min_w(px(12.)))
                     })
                     .child(
                         div()
@@ -474,7 +361,7 @@ impl Workbench {
                             .gap(px(2.))
                             .pr(px(actions_right_pad))
                             .flex_shrink_0()
-                            .child(mode_button)
+                            .when(has_tab, |d| d.child(mode_button))
                             .when(self.prefs.ai.enabled, |d| {
                                 d.child(
                                     button(
@@ -490,19 +377,21 @@ impl Workbench {
                                     .on_click(cx.listener(|s, _, w, c| s.toggle_ai_drawer(w, c))),
                                 )
                             })
-                            .child(
-                                button(
-                                    "search",
-                                    "search",
-                                    platform::labeled_shortcut("查找与替换", "F"),
-                                    p,
-                                    cx,
+                            .when(has_tab, |d| {
+                                d.child(
+                                    button(
+                                        "search",
+                                        "search",
+                                        platform::labeled_shortcut("查找与替换", "F"),
+                                        p,
+                                        cx,
+                                    )
+                                    .compact()
+                                    .quiet()
+                                    .active(self.search_open)
+                                    .on_click(cx.listener(|s, _, w, c| s.open_search(w, c))),
                                 )
-                                .compact()
-                                .quiet()
-                                .active(self.search_open)
-                                .on_click(cx.listener(|s, _, w, c| s.open_search(w, c))),
-                            )
+                            })
                             .child({
                                 use crate::preferences::AppearanceMode;
                                 let (mode_icon, mode_tip, next_mode) = match self.prefs.appearance {
@@ -564,8 +453,8 @@ impl Workbench {
             )
     }
 
-    /// Inline multi-tab strip embedded directly inside the unified TitleBar when
-    /// 2+ documents are open (Obsidian / Chrome folder-tab silhouette).
+    /// Inline tab strip embedded directly inside the unified TitleBar whenever
+    /// 1+ documents are open (Obsidian / Chrome folder-tab silhouette).
     fn inline_tab_strip(
         &self,
         chrome_opacity: f32,
@@ -806,7 +695,9 @@ impl Workbench {
     }
 
     fn toc_headings(&self, cx: &App) -> (Vec<(usize, u8, String)>, Option<usize>) {
-        let writer = self.writer();
+        let Some(writer) = self.active_writer() else {
+            return (Vec::new(), None);
+        };
         let writer_ref = writer.read(cx);
         let is_prose = writer_ref.uses_prose_canvas();
         let headings: Vec<(usize, u8, String)> = if is_prose {
@@ -971,8 +862,9 @@ impl Workbench {
                                     .child(title),
                             )
                             .on_click(cx.listener(move |s, _, w, c| {
-                                s.writer()
-                                    .update(c, |writer, c| writer.jump_to_heading(pos, w, c));
+                                if let Some(writer) = s.active_writer() {
+                                    writer.update(c, |writer, c| writer.jump_to_heading(pos, w, c));
+                                }
                                 if close_overlay {
                                     s.toc_narrow_open = false;
                                     s.toc_hover = false;
@@ -994,9 +886,9 @@ impl Workbench {
     fn sidebar_view(&self, sidebar_inner_w: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.p();
         let ui = f32::from(self.prefs.ui_scale);
-        let active_path_key = self.tabs[self.active]
-            .path
-            .as_ref()
+        let active_path_key = self
+            .active_tab()
+            .and_then(|t| t.path.as_ref())
             .map(|ap| recent_path_key(&ap.to_string_lossy()));
         let query = self.folder_filter.read(cx).value().to_lowercase();
         let inactive_label_fg = theme::mix_rgb(p.ink, p.muted, 0.24);
@@ -1448,7 +1340,8 @@ impl Workbench {
                                     }
                                     c.notify();
                                 } else {
-                                    let keep_write = !s.writer().read(c).read_only;
+                                    let keep_write =
+                                        s.active_writer().is_some_and(|w| !w.read(c).read_only);
                                     s.open_path_with_mode(path.clone(), !keep_write, w, c);
                                 }
                             })),
@@ -1639,7 +1532,7 @@ impl Workbench {
 
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.p();
-        let readonly = self.writer().read(cx).read_only;
+        let readonly = self.active_writer().is_none_or(|w| w.read(cx).read_only);
         div()
             .h(px(40.))
             .flex_shrink_0()
@@ -1661,7 +1554,9 @@ impl Workbench {
                 .quiet()
                 .disabled(readonly)
                 .on_click(cx.listener(|s, _, w, c| {
-                    s.writer().update(c, |writer, c| writer.format("**", w, c))
+                    if let Some(writer) = s.active_writer() {
+                        writer.update(c, |writer, c| writer.format("**", w, c));
+                    }
                 })),
             )
             .child(
@@ -1675,7 +1570,9 @@ impl Workbench {
                 .quiet()
                 .disabled(readonly)
                 .on_click(cx.listener(|s, _, w, c| {
-                    s.writer().update(c, |writer, c| writer.format("*", w, c))
+                    if let Some(writer) = s.active_writer() {
+                        writer.update(c, |writer, c| writer.format("*", w, c));
+                    }
                 })),
             )
             .child(
@@ -1689,7 +1586,9 @@ impl Workbench {
                 .quiet()
                 .disabled(readonly)
                 .on_click(cx.listener(|s, _, w, c| {
-                    s.writer().update(c, |writer, c| writer.format("~~", w, c))
+                    if let Some(writer) = s.active_writer() {
+                        writer.update(c, |writer, c| writer.format("~~", w, c));
+                    }
                 })),
             )
             .child(
@@ -1703,7 +1602,9 @@ impl Workbench {
                 .quiet()
                 .disabled(readonly)
                 .on_click(cx.listener(|s, _, w, c| {
-                    s.writer().update(c, |writer, c| writer.format("`", w, c))
+                    if let Some(writer) = s.active_writer() {
+                        writer.update(c, |writer, c| writer.format("`", w, c));
+                    }
                 })),
             )
             .child(div().w(px(1.)).h(px(16.)).mx(px(6.)).bg(rgb(p.edge)))
@@ -1745,9 +1646,31 @@ impl Workbench {
         wide_canvas: bool,
         has_headings: bool,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> AnyElement {
         let p = self.p();
-        let tab = &self.tabs[self.active];
+        let Some(tab) = self.active_tab() else {
+            let status = self
+                .session_error
+                .clone()
+                .or(self.notice.clone())
+                .unwrap_or_else(|| "MarkVerse · 暂无打开的文档".into());
+            return div()
+                .id("footer")
+                .h(px(26.))
+                .w_full()
+                .flex_shrink_0()
+                .bg(rgb(p.paper))
+                .border_t_1()
+                .border_color(rgb(p.edge))
+                .px(px(14.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_size(px(11.5))
+                .text_color(rgb(p.muted))
+                .child(status)
+                .into_any_element();
+        };
         let writer = tab.writer.read(cx);
         let source = writer.editor.document.source();
         let head = writer.editor.document.selection().head;
@@ -1951,8 +1874,10 @@ impl Workbench {
                                         .child("源码"),
                                 )
                                 .on_click(cx.listener(|s, _, w, c| {
-                                    let next = !s.writer().read(c).editor.source_mode();
-                                    s.set_mode(next, false, w, c);
+                                    if let Some(writer) = s.active_writer() {
+                                        let next = !writer.read(c).editor.source_mode();
+                                        s.set_mode(next, false, w, c);
+                                    }
                                 })),
                         )
                     })
@@ -1974,12 +1899,264 @@ impl Workbench {
                         d.child(div().w(px(58.)).text_right().child(format!("第 {line} 行")))
                     }),
             )
+            .into_any_element()
+    }
+
+    /// Quiet, Zed-inspired Blank Page rendered in the main canvas when all tabs are closed.
+    fn empty_workspace_view(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let section_header = |title: &'static str| {
+            div()
+                .w_full()
+                .px(px(8.))
+                .pb(px(6.))
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(p.muted))
+                        .child(title),
+                )
+                .child(div().flex_1().h(px(1.)).bg(Hsla {
+                    a: 0.72,
+                    ..rgb(p.edge).into()
+                }))
+        };
+
+        let action_row =
+            |id: &'static str, icon_name: &'static str, label: &'static str, shortcut: String| {
+                div()
+                    .id(id)
+                    .w_full()
+                    .h(px(34.))
+                    .px(px(8.))
+                    .rounded(px(7.))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .hover(move |s| s.bg(rgb(p.hover)))
+                    .active(move |s| s.bg(rgb(p.pressed)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .min_w_0()
+                            .text_size(px(13.5))
+                            .text_color(rgb(p.ink))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_color(rgb(p.muted))
+                                    .child(icon(icon_name).with_size(px(15.))),
+                            )
+                            .child(div().truncate().child(label)),
+                    )
+                    .when(!shortcut.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(12.))
+                                .text_color(rgb(p.muted))
+                                .child(shortcut),
+                        )
+                    })
+            };
+
+        let mut col = div()
+            .w_full()
+            .max_w(px(460.))
+            .px(px(24.))
+            .pb(px(36.))
+            .flex()
+            .flex_col()
+            .gap(px(28.))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(14.))
+                    .child(
+                        div().flex_shrink_0().child(
+                            gpui_kit::img(if p.dark {
+                                "markverse/brand-icon-light.png"
+                            } else {
+                                "markverse/brand-icon.png"
+                            })
+                            .size(px(44.)),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(19.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.ink))
+                                    .child("MarkVerse"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .italic()
+                                    .text_color(rgb(p.muted))
+                                    .child("落笔如诗，存稿如初"),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(section_header("开始写作"))
+                    .child(
+                        action_row("empty-new-doc", "plus", "新建文档", platform::shortcut("N"))
+                            .on_click(cx.listener(|s, _, w, c| s.new_document(w, c))),
+                    )
+                    .child(
+                        action_row(
+                            "empty-open-doc",
+                            "file",
+                            "打开文件…",
+                            platform::shortcut("O"),
+                        )
+                        .on_click(cx.listener(|s, _, w, c| s.prompt_open(false, w, c))),
+                    )
+                    .child(
+                        action_row("empty-open-folder", "folder", "打开文件夹…", String::new())
+                            .on_click(cx.listener(|s, _, w, c| s.prompt_open(true, w, c))),
+                    )
+                    .child(
+                        action_row(
+                            "empty-palette",
+                            "menu",
+                            "打开命令面板",
+                            platform::shortcut("P"),
+                        )
+                        .on_click(cx.listener(|s, _, w, c| s.open_command_palette(w, c))),
+                    )
+                    .child(
+                        action_row(
+                            "empty-search",
+                            "search",
+                            "全文搜索",
+                            platform::shortcut("Shift+F"),
+                        )
+                        .on_click(cx.listener(|s, _, w, c| s.open_folder_search(w, c))),
+                    ),
+            );
+
+        if !self.recent.is_empty() {
+            let mut recent_list = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(section_header("最近打开"));
+            for (idx, raw) in self.recent.iter().take(5).enumerate() {
+                let path = std::path::PathBuf::from(raw);
+                let name = path
+                    .file_name()
+                    .map(|n| display_note_name(&n.to_string_lossy(), self.prefs.hide_md_ext))
+                    .unwrap_or_else(|| raw.clone());
+                let parent_hint = path
+                    .parent()
+                    .and_then(|d| d.file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let open_path = path.clone();
+                recent_list = recent_list.child(
+                    div()
+                        .id(("empty-recent", idx))
+                        .w_full()
+                        .h(px(34.))
+                        .px(px(8.))
+                        .rounded(px(7.))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .hover(move |s| s.bg(rgb(p.hover)))
+                        .active(move |s| s.bg(rgb(p.pressed)))
+                        .on_click(cx.listener(move |s, _, w, c| {
+                            s.open_path(open_path.clone(), w, c);
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .min_w_0()
+                                .text_size(px(13.5))
+                                .text_color(rgb(p.ink))
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_color(rgb(p.muted))
+                                        .child(icon("file").with_size(px(15.))),
+                                )
+                                .child(div().truncate().child(name)),
+                        )
+                        .when(!parent_hint.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(p.muted))
+                                    .child(parent_hint),
+                            )
+                        }),
+                );
+            }
+            col = col.child(recent_list);
+        }
+
+        div()
+            .id("empty-workspace-page")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .bg(rgb(p.paper))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(col)
+            .into_any_element()
     }
 
     fn sync_window_title(&mut self, window: &mut Window, cx: &App) {
-        let tab = &self.tabs[self.active];
+        let Some(tab) = self.active_tab() else {
+            let title = "MarkVerse".to_owned();
+            if self.last_window_title != title {
+                self.last_window_title = title.clone();
+                window.set_window_title(&title);
+            }
+            if self.last_window_edited != Some(false) {
+                self.last_window_edited = Some(false);
+                window.set_window_edited(false);
+            }
+            if self.last_document_path.as_ref() != Some(&None) {
+                self.last_document_path = Some(None);
+                window.set_document_path(None);
+            }
+            return;
+        };
         let dirty = tab.dirty(cx);
         let name = display_note_name(&tab.name, self.prefs.hide_md_ext);
+        let doc_path = tab.path.clone();
         let title = if dirty {
             format!("• {name} — MarkVerse")
         } else {
@@ -1993,9 +2170,9 @@ impl Workbench {
             self.last_window_edited = Some(dirty);
             window.set_window_edited(dirty);
         }
-        if self.last_document_path.as_ref() != Some(&tab.path) {
-            self.last_document_path = Some(tab.path.clone());
-            window.set_document_path(tab.path.as_deref());
+        if self.last_document_path.as_ref() != Some(&doc_path) {
+            self.last_document_path = Some(doc_path.clone());
+            window.set_document_path(doc_path.as_deref());
         }
     }
 }
@@ -2007,7 +2184,7 @@ impl Render for Workbench {
             window.focus(&self.panel_focus, cx);
         }
         let p = self.p();
-        let writer = self.writer();
+        let writer = self.active_writer();
         let has_panel = self.panel.is_some();
         if has_panel {
             self.presented_panel = self.panel.clone();
@@ -2059,7 +2236,7 @@ impl Render for Workbench {
                 cx,
             )
         };
-        let is_preview = writer.read(cx).read_only;
+        let is_preview = writer.as_ref().is_some_and(|w| w.read(cx).read_only);
         let (toc_headings, active_heading) = self.toc_headings(cx);
         let has_headings = !toc_headings.is_empty();
         let ai_drawer_max_w = (f32::from(viewport.width) - sidebar_w - 420.0).clamp(
@@ -2219,13 +2396,15 @@ impl Render for Workbench {
                 MouseButton::Left,
                 cx.listener(|s, _, w, c| {
                     // Clicking blank chrome outside the editor collapses any open raw HTML/YAML/Math block.
-                    s.writer().update(c, |writer, c| {
-                        if writer.caret_placed && writer.prose.in_raw_block() {
-                            writer.caret_placed = false;
-                            writer.prose_overlay_dirty = true;
-                            writer.changed(w, c);
-                        }
-                    });
+                    if let Some(writer) = s.active_writer() {
+                        writer.update(c, |writer, c| {
+                            if writer.caret_placed && writer.prose.in_raw_block() {
+                                writer.caret_placed = false;
+                                writer.prose_overlay_dirty = true;
+                                writer.changed(w, c);
+                            }
+                        });
+                    }
                 }),
             )
             .on_mouse_up(
@@ -2263,8 +2442,10 @@ impl Render for Workbench {
             .on_action(cx.listener(|s, _: &Appearance, w, c| s.show_panel(Panel::Appearance, w, c)))
             .on_action(cx.listener(|s, _: &EditLink, w, c| s.open_link(w, c)))
             .on_action(cx.listener(|s, _: &ToggleSource, w, c| {
-                let source = !s.writer().read(c).editor.source_mode();
-                s.set_mode(source, false, w, c);
+                if let Some(writer) = s.active_writer() {
+                    let source = !writer.read(c).editor.source_mode();
+                    s.set_mode(source, false, w, c);
+                }
             }))
             .on_action(cx.listener(|s, _: &ToggleToolbar, _, c| {
                 s.show_toolbar = !s.show_toolbar;
@@ -2358,11 +2539,14 @@ impl Render for Workbench {
                                                 .on_mouse_down(
                                                     MouseButton::Left,
                                                     cx.listener(|s, _, _, c| {
-                                                        s.writer().update(c, |w, c| {
-                                                            if w.selected_image.take().is_some() {
-                                                                c.notify();
-                                                            }
-                                                        });
+                                                        if let Some(writer) = s.active_writer() {
+                                                            writer.update(c, |w, c| {
+                                                                if w.selected_image.take().is_some()
+                                                                {
+                                                                    c.notify();
+                                                                }
+                                                            });
+                                                        }
                                                     }),
                                                 )
                                                 .child(
@@ -2409,7 +2593,16 @@ impl Render for Workbench {
                                                 ),
                                         )
                                     })
-                                    .child(div().flex_1().min_w_0().h_full().child(writer))
+                                    .child(if let Some(writer) = writer {
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .h_full()
+                                            .child(writer)
+                                            .into_any_element()
+                                    } else {
+                                        self.empty_workspace_view(p, cx)
+                                    })
                                     .when(
                                         has_headings
                                             && !self.focus_mode

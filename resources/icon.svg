@@ -1,0 +1,131 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" fill="none">
+  <defs>
+    <!-- Deep satin-matte charcoal squircle surface -->
+    <linearGradient id="bg-surface" x1="512" y1="48" x2="512" y2="976" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#272A30" />
+      <stop offset="50%" stop-color="#1E2025" />
+      <stop offset="100%" stop-color="#17191D" />
+    </linearGradient>
+
+    <!-- Subtle top bevel highlight on squircle -->
+    <linearGradient id="bg-rim" x1="512" y1="48" x2="512" y2="976" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.16" />
+      <stop offset="22%" stop-color="#FFFFFF" stop-opacity="0.05" />
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.35" />
+    </linearGradient>
+
+    <!-- Warm alabaster folded-paper planes -->
+    <linearGradient id="paper-stem-left" x1="252" y1="276" x2="356" y2="748" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F7F5EE" />
+      <stop offset="100%" stop-color="#EFEBE0" />
+    </linearGradient>
+
+    <linearGradient id="paper-stem-right" x1="628" y1="276" x2="732" y2="748" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F8F6F0" />
+      <stop offset="100%" stop-color="#EFEBE0" />
+    </linearGradient>
+
+    <linearGradient id="paper-v-left" x1="356" y1="400" x2="492" y2="748" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F5F2E9" />
+      <stop offset="100%" stop-color="#FAF8F2" />
+    </linearGradient>
+
+    <linearGradient id="paper-v-right" x1="492" y1="400" x2="628" y2="748" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E2DDD0" />
+      <stop offset="100%" stop-color="#ECE7DB" />
+    </linearGradient>
+
+    <linearGradient id="paper-fold-left" x1="252" y1="276" x2="492" y2="544" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDFCF8" />
+      <stop offset="100%" stop-color="#ECE7DC" />
+    </linearGradient>
+
+    <linearGradient id="paper-fold-right" x1="732" y1="276" x2="492" y2="544" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDFCF9" />
+      <stop offset="100%" stop-color="#F5F2EA" />
+    </linearGradient>
+
+    <!-- Soft origami crease shadows -->
+    <linearGradient id="shadow-left-crease" x1="372" y1="410" x2="344" y2="440" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1A1815" stop-opacity="0.20" />
+      <stop offset="100%" stop-color="#1A1815" stop-opacity="0" />
+    </linearGradient>
+
+    <linearGradient id="shadow-right-crease" x1="612" y1="410" x2="640" y2="440" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1A1815" stop-opacity="0.24" />
+      <stop offset="100%" stop-color="#1A1815" stop-opacity="0" />
+    </linearGradient>
+
+    <!-- Terracotta-vermilion writing cursor -->
+    <linearGradient id="cursor-terracotta" x1="773" y1="600" x2="773" y2="748" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#D16441" />
+      <stop offset="100%" stop-color="#BA5132" />
+    </linearGradient>
+
+    <!-- Soft grounding drop shadow for M + cursor -->
+    <filter id="mark-shadow" x="180" y="220" width="680" height="600" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#000000" flood-opacity="0.34" />
+    </filter>
+
+    <!-- Clean minimalist M silhouette (rounded outer corners, flat aligned baseline) -->
+    <clipPath id="m-silhouette">
+      <path d="
+        M 276 276
+        L 354 276
+        C 364 276 373 281 379 289
+        L 492 436
+        L 605 289
+        C 611 281 620 276 630 276
+        L 708 276
+        C 721 276 732 287 732 300
+        L 732 724
+        C 732 737 721 748 708 748
+        L 652 748
+        C 639 748 628 737 628 724
+        L 628 450
+        L 516 730
+        C 507 752 477 752 468 730
+        L 356 450
+        L 356 724
+        C 356 737 345 748 332 748
+        L 276 748
+        C 263 748 252 737 252 724
+        L 252 300
+        C 252 287 263 276 276 276
+        Z" />
+    </clipPath>
+  </defs>
+
+  <!-- Modern cross-platform squircle base -->
+  <rect x="48" y="48" width="928" height="928" rx="212" fill="url(#bg-surface)" />
+  <rect x="52" y="52" width="920" height="920" rx="208" stroke="url(#bg-rim)" stroke-width="6" />
+
+  <!-- Sculptural folded-paper M + terracotta cursor -->
+  <g filter="url(#mark-shadow)">
+    <g clip-path="url(#m-silhouette)">
+      <!-- Lower V body (cleanly split at vertical center crease x = 492) -->
+      <polygon points="356,390 492,436 492,756 356,450" fill="url(#paper-v-left)" />
+      <polygon points="628,390 492,436 492,756 628,450" fill="url(#paper-v-right)" />
+
+      <!-- Uninterrupted vertical outer stems -->
+      <rect x="252" y="276" width="104" height="472" fill="url(#paper-stem-left)" />
+      <rect x="628" y="276" width="104" height="472" fill="url(#paper-stem-right)" />
+
+      <!-- Soft origami crease shadows cast beneath the upper folded ribbons -->
+      <polygon points="252,276 492,544 492,598 252,330" fill="url(#shadow-left-crease)" />
+      <polygon points="732,276 492,544 492,598 732,330" fill="url(#shadow-right-crease)" />
+
+      <!-- Upper folded-paper V ribbons -->
+      <polygon points="252,276 376,276 492,436 492,544" fill="url(#paper-fold-left)" />
+      <polygon points="732,276 608,276 492,436 492,544" fill="url(#paper-fold-right)" />
+
+      <!-- Crisp subtle paper-ridge highlights -->
+      <line x1="492" y1="436" x2="492" y2="748" stroke="#FFFFFF" stroke-opacity="0.45" stroke-width="2" />
+      <line x1="256" y1="280" x2="492" y2="544" stroke="#FFFFFF" stroke-opacity="0.50" stroke-width="2" />
+      <line x1="728" y1="280" x2="492" y2="544" stroke="#FFFFFF" stroke-opacity="0.65" stroke-width="2" />
+    </g>
+
+    <!-- Restrained terracotta-vermilion writing cursor -->
+    <rect x="758" y="600" width="30" height="148" rx="15" fill="url(#cursor-terracotta)" />
+  </g>
+</svg>

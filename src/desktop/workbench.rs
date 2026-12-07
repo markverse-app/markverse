@@ -606,8 +606,8 @@ impl Workbench {
                     let val = state.read(c).value();
                     if val.ends_with('@') && !s.ai_context_picker_open {
                         s.ai_context_picker_open = true;
-                        c.notify();
                     }
+                    c.notify();
                 }
             }),
         ];
@@ -777,8 +777,6 @@ impl Workbench {
                 cx,
             );
             s.active = 0;
-        } else {
-            s.new_document(window, cx);
         }
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |w, c| {
@@ -804,12 +802,23 @@ impl Workbench {
     pub(super) fn p(&self) -> Palette {
         resolve_palette(self.palette, self.dark)
     }
-    pub(super) fn writer(&self) -> Entity<Writer> {
-        self.tabs[self.active].writer.clone()
+    pub(super) fn active_tab(&self) -> Option<&TabState> {
+        self.tabs.get(self.active)
+    }
+    pub(super) fn active_writer(&self) -> Option<Entity<Writer>> {
+        self.tabs.get(self.active).map(|t| t.writer.clone())
     }
     #[cfg(feature = "render-check")]
     pub fn inspection(&self, cx: &App) -> (usize, usize, String, crate::document::Selection, bool) {
-        let tab = &self.tabs[self.active];
+        let Some(tab) = self.active_tab() else {
+            return (
+                0,
+                0,
+                String::new(),
+                crate::document::Selection::caret(0),
+                false,
+            );
+        };
         let writer = tab.writer.read(cx);
         (
             self.tabs.len(),
@@ -821,7 +830,8 @@ impl Workbench {
     }
     #[cfg(feature = "render-check")]
     pub fn input_entity(&self) -> Entity<Writer> {
-        self.writer()
+        self.active_writer()
+            .expect("render-check fixture has an active document")
     }
     #[cfg(feature = "render-check")]
     pub fn empty_preview(w: &mut Window, c: &mut Context<Self>) -> Self {
@@ -878,8 +888,10 @@ impl Workbench {
     pub(super) fn focus_writer(&self, w: &mut Window, c: &mut App) {
         let focus = if self.panel.is_some() {
             self.panel_focus.clone()
+        } else if let Some(writer) = self.active_writer() {
+            writer.focus_handle(c)
         } else {
-            self.writer().focus_handle(c)
+            self.root_focus.clone()
         };
         w.focus(&focus, c);
     }
@@ -969,6 +981,7 @@ impl Workbench {
                     generation,
                     extra_system,
                     messages,
+                    temperature_cap,
                     abort,
                 } => {
                     s.dispatch_writer_ai_stream(
@@ -977,6 +990,7 @@ impl Workbench {
                             generation: *generation,
                             extra_system: extra_system.clone(),
                             messages: messages.clone(),
+                            temperature_cap: *temperature_cap,
                             abort: abort.clone(),
                             ghost_mode: false,
                         },
@@ -988,6 +1002,7 @@ impl Workbench {
                     generation,
                     extra_system,
                     messages,
+                    temperature_cap,
                     abort,
                 } => {
                     s.dispatch_writer_ai_stream(
@@ -996,6 +1011,7 @@ impl Workbench {
                             generation: *generation,
                             extra_system: extra_system.clone(),
                             messages: messages.clone(),
+                            temperature_cap: *temperature_cap,
                             abort: abort.clone(),
                             ghost_mode: true,
                         },
@@ -1004,7 +1020,7 @@ impl Workbench {
                     return;
                 }
                 super::writer::Changed::Text => {
-                    if !s.writer().read(c).read_only
+                    if s.active_writer().is_some_and(|w| !w.read(c).read_only)
                         && s.panel.is_none()
                         && !s.search_open
                         && !s.sidebar
@@ -1059,8 +1075,9 @@ impl Workbench {
         self.typing_quiet = false;
         self.toc_narrow_open = false;
         self.toc_hover = false;
-        self.writer()
-            .update(c, |writer, c| writer.cancel_composition(w, c));
+        if let Some(writer) = self.active_writer() {
+            writer.update(c, |writer, c| writer.cancel_composition(w, c));
+        }
         self.panel = None;
         self.panel_highlight = None;
         self.font_picker = None;
@@ -1111,6 +1128,9 @@ impl Workbench {
         c.notify();
     }
     pub(super) fn request_close(&mut self, index: usize, w: &mut Window, c: &mut Context<Self>) {
+        if index >= self.tabs.len() {
+            return;
+        }
         if self.tabs[index].saving {
             return;
         }
@@ -1144,11 +1164,18 @@ impl Workbench {
         }
     }
     fn remove_tab(&mut self, index: usize, w: &mut Window, c: &mut Context<Self>) {
+        if index >= self.tabs.len() {
+            return;
+        }
         self.panel = None;
         self.tabs.remove(index);
         self.session_changed();
         if self.tabs.is_empty() {
-            self.new_document(w, c);
+            self.active = 0;
+            self.search_open = false;
+            self.toc_narrow_open = false;
+            self.toc_hover = false;
+            self.focus_writer(w, c);
         } else {
             if index < self.active {
                 self.active -= 1
@@ -1330,9 +1357,8 @@ impl Workbench {
                         s.tabs.clear();
                     }
                     s.add_tab(name, source, Some(file), w, c);
-                    if preview {
-                        s.writer()
-                            .update(c, |writer, c| writer.mode(false, true, w, c));
+                    if preview && let Some(writer) = s.active_writer() {
+                        writer.update(c, |writer, c| writer.mode(false, true, w, c));
                     }
                 }
                 Err(error) => s.show_panel(Panel::Error(format!("无法打开文档：{error}")), w, c),
@@ -1425,6 +1451,9 @@ impl Workbench {
             c.notify();
             return;
         }
+        if index >= self.tabs.len() {
+            return;
+        }
         if self.tabs[index].saving {
             return;
         }
@@ -1474,6 +1503,9 @@ impl Workbench {
         let Some(index) = self.tabs.iter().position(|t| t.id == id) else {
             return;
         };
+        if index >= self.tabs.len() {
+            return;
+        }
         if self.tabs[index].saving {
             return;
         }
@@ -1555,7 +1587,9 @@ impl Workbench {
     }
     pub(super) fn open_search(&mut self, w: &mut Window, c: &mut Context<Self>) {
         self.cancel_input(w, c);
-        let entity = self.writer();
+        let Some(entity) = self.active_writer() else {
+            return;
+        };
         let writer = entity.read(c);
         self.search_options.begin(
             writer.editor.document.source(),
@@ -1574,7 +1608,11 @@ impl Workbench {
     }
     fn find_matches(&mut self, c: &mut Context<Self>) {
         let query = self.search.read(c).value();
-        let writer = self.writer();
+        let Some(writer) = self.active_writer() else {
+            self.matches.clear();
+            self.match_index = 0;
+            return;
+        };
         let prose_mode = writer.read(c).is_prose_mode();
         let outcome = if prose_mode {
             writer
@@ -1600,8 +1638,10 @@ impl Workbench {
         c.notify();
     }
     fn reveal_match(&mut self, w: &mut Window, c: &mut Context<Self>) {
-        if let Some(range) = self.matches.get(self.match_index).cloned() {
-            self.writer().update(c, |writer, c| {
+        if let Some(range) = self.matches.get(self.match_index).cloned()
+            && let Some(writer) = self.active_writer()
+        {
+            writer.update(c, |writer, c| {
                 if writer.is_prose_mode() {
                     writer.prose.set_text_selection(range.start, range.end);
                     writer.caret_placed = true;
@@ -1626,11 +1666,13 @@ impl Workbench {
         c.notify();
     }
     pub(super) fn replace_match(&mut self, all: bool, w: &mut Window, c: &mut Context<Self>) {
-        if self.matches.is_empty() || self.writer().read(c).read_only {
+        let Some(entity) = self.active_writer() else {
+            return;
+        };
+        if self.matches.is_empty() || entity.read(c).read_only {
             return;
         }
         let replacement = self.replace.read(c).value().to_string();
-        let entity = self.writer();
         if entity.read(c).is_prose_mode() {
             let targets: Vec<std::ops::Range<usize>> = if all {
                 self.matches.clone()
@@ -1639,7 +1681,7 @@ impl Workbench {
             } else {
                 return;
             };
-            self.writer().update(c, |writer, c| {
+            entity.update(c, |writer, c| {
                 if writer.prose.replace_visual_matches(&targets, &replacement) {
                     writer.after_prose_edit(w, c);
                 }
@@ -1662,7 +1704,7 @@ impl Workbench {
                 return;
             }
         };
-        self.writer().update(c, |writer, c| {
+        entity.update(c, |writer, c| {
             writer.editor.cancel_composition();
             let _ = writer.editor.document.replace(range, &replacement);
             writer.editor.reproject();
@@ -1686,11 +1728,13 @@ impl Workbench {
         self.reveal_match(w, c);
     }
     pub(super) fn open_link(&mut self, w: &mut Window, c: &mut Context<Self>) {
-        if self.writer().read(c).read_only {
+        let Some(entity) = self.active_writer() else {
+            return;
+        };
+        if entity.read(c).read_only {
             return;
         }
         self.cancel_input(w, c);
-        let entity = self.writer();
         let writer = entity.read(c);
         let (range, label, url, existing) = if writer.is_prose_mode() {
             let sel = writer.prose.selection();
@@ -1715,8 +1759,11 @@ impl Workbench {
             }
             (range, label, url, existing)
         };
+        let Some(tab_id) = self.active_tab().map(|t| t.id) else {
+            return;
+        };
         let panel = Panel::Link {
-            tab: self.tabs[self.active].id,
+            tab: tab_id,
             revision: writer.editor.document.revision(),
             range,
             existing,
@@ -1728,7 +1775,9 @@ impl Workbench {
         w.focus(&self.entry_value.focus_handle(c), c);
     }
     pub(super) fn open_code(&mut self, index: usize, w: &mut Window, c: &mut Context<Self>) {
-        let entity = self.writer();
+        let Some(entity) = self.active_writer() else {
+            return;
+        };
         let writer = entity.read(c);
         if writer.read_only {
             return;
@@ -1744,8 +1793,11 @@ impl Workbench {
             };
             code.language.clone()
         };
+        let Some(tab_id) = self.active_tab().map(|t| t.id) else {
+            return;
+        };
         let panel = Panel::Code {
-            tab: self.tabs[self.active].id,
+            tab: tab_id,
             revision: writer.editor.document.revision(),
             index,
         };
@@ -1768,8 +1820,11 @@ impl Workbench {
             }
             _ => return,
         };
-        let entity = self.writer();
-        if self.tabs[self.active].id != tab || entity.read(c).editor.document.revision() != revision
+        let Some(entity) = self.active_writer() else {
+            return;
+        };
+        if self.active_tab().is_none_or(|t| t.id != tab)
+            || entity.read(c).editor.document.revision() != revision
         {
             self.entry_error = Some("文档已改变，请重新打开编辑面板".into());
             c.notify();
@@ -2268,7 +2323,7 @@ impl Workbench {
                         }
                         c.notify();
                     } else {
-                        let keep_write = !self.writer().read(c).read_only;
+                        let keep_write = self.active_writer().is_some_and(|w| !w.read(c).read_only);
                         self.open_path_with_mode(file.path, !keep_write, w, c);
                     }
                 }
@@ -2336,7 +2391,11 @@ impl Workbench {
     ) {
         self.typing_quiet = false;
         self.panel = None;
-        let load_err = self.writer().update(c, |writer, c| {
+        let Some(writer) = self.active_writer() else {
+            c.notify();
+            return;
+        };
+        let load_err = writer.update(c, |writer, c| {
             writer.mode(source, read_only, w, c);
             if !source {
                 writer.prose.load_error().map(str::to_owned)
@@ -2733,9 +2792,10 @@ accent = "#88c0d0"
         }
         // 0. Same-document footnote jump (`^id` from `[^id]`)
         if let Some(fn_id) = trimmed.strip_prefix('^') {
-            if let Some(pos) = self.writer().read(c).prose.find_footnote_definition(fn_id) {
-                self.writer()
-                    .update(c, |writer, c| writer.jump_to_heading(pos, w, c));
+            if let Some(writer) = self.active_writer()
+                && let Some(pos) = writer.read(c).prose.find_footnote_definition(fn_id)
+            {
+                writer.update(c, |writer, c| writer.jump_to_heading(pos, w, c));
                 self.focus_writer(w, c);
             } else {
                 self.notice = Some(format!("未找到脚注定义 [^{fn_id}]"));
@@ -2746,20 +2806,22 @@ accent = "#88c0d0"
         // 1. Same-document heading jump (`#Heading` or `[[#Heading]]`)
         if let Some(heading_query) = trimmed.strip_prefix('#') {
             let needle = heading_query.trim().to_lowercase();
-            let hit = self
-                .writer()
-                .read(c)
-                .prose
-                .headings()
-                .into_iter()
-                .find(|(_, _, text)| {
-                    let lower = text.trim().to_lowercase();
-                    lower == needle || lower.replace(' ', "-") == needle
-                })
-                .map(|(pos, _, _)| pos);
-            if let Some(pos) = hit {
-                self.writer()
-                    .update(c, |writer, c| writer.jump_to_heading(pos, w, c));
+            let hit = self.active_writer().and_then(|writer| {
+                writer
+                    .read(c)
+                    .prose
+                    .headings()
+                    .into_iter()
+                    .find(|(_, _, text)| {
+                        let lower = text.trim().to_lowercase();
+                        lower == needle || lower.replace(' ', "-") == needle
+                    })
+                    .map(|(pos, _, _)| pos)
+            });
+            if let Some(pos) = hit
+                && let Some(writer) = self.active_writer()
+            {
+                writer.update(c, |writer, c| writer.jump_to_heading(pos, w, c));
                 self.focus_writer(w, c);
             } else {
                 self.notice = Some(format!("当前文档未找到标题「{heading_query}」"));
@@ -2774,9 +2836,9 @@ accent = "#88c0d0"
             return;
         }
         let mut candidates: Vec<PathBuf> = Vec::new();
-        if let Some(base_dir) = self.tabs[self.active]
-            .path
-            .as_ref()
+        if let Some(base_dir) = self
+            .active_tab()
+            .and_then(|tab| tab.path.as_ref())
             .and_then(|p| p.parent())
         {
             candidates.push(base_dir.join(file_part));
@@ -2818,7 +2880,9 @@ accent = "#88c0d0"
                 .map(|e| e.path.clone());
         }
         if let Some(path) = resolved {
-            let keep_preview = self.writer().read(c).read_only;
+            let keep_preview = self
+                .active_writer()
+                .map_or(self.prefs.open_in_preview, |w| w.read(c).read_only);
             self.open_path_with_mode(path, keep_preview, w, c);
         } else {
             self.notice = Some(format!("未找到目标文档：{file_part}"));
@@ -2832,7 +2896,10 @@ accent = "#88c0d0"
             return;
         }
         let p = self.p();
-        let tab = &self.tabs[self.active];
+        let Some(tab) = self.active_tab() else {
+            self.dismiss(w, c);
+            return;
+        };
         let title = tab.name.clone();
         let source = tab.writer.read(c).editor.document.source().to_owned();
         let base_dir = tab
@@ -2901,7 +2968,10 @@ accent = "#88c0d0"
     }
     pub(super) fn print_document(&mut self, w: &mut Window, c: &mut Context<Self>) {
         let p = self.p();
-        let tab = &self.tabs[self.active];
+        let Some(tab) = self.active_tab() else {
+            self.dismiss(w, c);
+            return;
+        };
         let title = tab.name.clone();
         let source = tab.writer.read(c).editor.document.source().to_owned();
         let mut html = crate::export::to_html(
@@ -2952,8 +3022,12 @@ accent = "#88c0d0"
         }
     }
     pub(super) fn copy_as_html(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        let Some(writer_ent) = self.active_writer() else {
+            self.dismiss(w, c);
+            return;
+        };
         let html = {
-            let writer = self.writer().read(c);
+            let writer = writer_ent.read(c);
             if writer.is_prose_mode() {
                 writer.prose.selected_html()
             } else {
@@ -2968,7 +3042,10 @@ accent = "#88c0d0"
     }
     pub(super) fn export_html(&mut self, w: &mut Window, c: &mut Context<Self>) {
         let p = self.p();
-        let tab = &self.tabs[self.active];
+        let Some(tab) = self.active_tab() else {
+            self.dismiss(w, c);
+            return;
+        };
         let title = tab.name.clone();
         let source = tab.writer.read(c).editor.document.source().to_owned();
         let html = crate::export::to_html(
@@ -3330,57 +3407,60 @@ accent = "#88c0d0"
         }
 
         // 2. Active document outline headings
-        let writer = self.writer();
-        let writer_ref = writer.read(cx);
-        let is_preview = writer_ref.read_only;
-        if writer_ref.uses_prose_canvas() {
-            for (pos, level, text) in writer_ref.prose.headings() {
-                let text = text.trim().to_owned();
-                if !text.is_empty() {
-                    items.push(CommandItem {
-                        icon: match level {
-                            1 => "h1",
-                            2 => "h2",
-                            _ => "h3",
-                        },
-                        category: "大纲",
-                        title: text,
-                        hint: format!("H{level}"),
-                        is_shortcut: false,
-                        action: CommandAction::JumpHeading(pos),
-                    });
+        let is_preview = if let Some(writer) = self.active_writer() {
+            let writer_ref = writer.read(cx);
+            if writer_ref.uses_prose_canvas() {
+                for (pos, level, text) in writer_ref.prose.headings() {
+                    let text = text.trim().to_owned();
+                    if !text.is_empty() {
+                        items.push(CommandItem {
+                            icon: match level {
+                                1 => "h1",
+                                2 => "h2",
+                                _ => "h3",
+                            },
+                            category: "大纲",
+                            title: text,
+                            hint: format!("H{level}"),
+                            is_shortcut: false,
+                            action: CommandAction::JumpHeading(pos),
+                        });
+                    }
+                }
+            } else {
+                let source = writer_ref.editor.document.source();
+                for line in writer_ref
+                    .editor
+                    .projection()
+                    .lines()
+                    .iter()
+                    .filter(|l| l.heading > 0)
+                {
+                    let text = source
+                        .get(line.content.clone())
+                        .unwrap_or_default()
+                        .trim()
+                        .to_owned();
+                    if !text.is_empty() {
+                        items.push(CommandItem {
+                            icon: match line.heading {
+                                1 => "h1",
+                                2 => "h2",
+                                _ => "h3",
+                            },
+                            category: "大纲",
+                            title: text,
+                            hint: format!("H{}", line.heading),
+                            is_shortcut: false,
+                            action: CommandAction::JumpHeading(line.content.start),
+                        });
+                    }
                 }
             }
+            writer_ref.read_only
         } else {
-            let source = writer_ref.editor.document.source();
-            for line in writer_ref
-                .editor
-                .projection()
-                .lines()
-                .iter()
-                .filter(|l| l.heading > 0)
-            {
-                let text = source
-                    .get(line.content.clone())
-                    .unwrap_or_default()
-                    .trim()
-                    .to_owned();
-                if !text.is_empty() {
-                    items.push(CommandItem {
-                        icon: match line.heading {
-                            1 => "h1",
-                            2 => "h2",
-                            _ => "h3",
-                        },
-                        category: "大纲",
-                        title: text,
-                        hint: format!("H{}", line.heading),
-                        is_shortcut: false,
-                        action: CommandAction::JumpHeading(line.content.start),
-                    });
-                }
-            }
-        }
+            false
+        };
 
         // 3. Core product commands
         let mac = cfg!(target_os = "macos");
@@ -3608,13 +3688,16 @@ accent = "#88c0d0"
             CommandAction::OpenFile(path) => self.open_path(path, w, c),
             CommandAction::OpenFolderSearch => self.open_folder_search(w, c),
             CommandAction::JumpHeading(offset) => {
-                self.writer()
-                    .update(c, |writer, c| writer.jump_to_heading(offset, w, c));
-                self.focus_writer(w, c);
+                if let Some(writer) = self.active_writer() {
+                    writer.update(c, |writer, c| writer.jump_to_heading(offset, w, c));
+                    self.focus_writer(w, c);
+                }
             }
             CommandAction::TogglePreview => {
-                let next_preview = !self.writer().read(c).read_only;
-                self.set_mode(false, next_preview, w, c);
+                if let Some(writer) = self.active_writer() {
+                    let next_preview = !writer.read(c).read_only;
+                    self.set_mode(false, next_preview, w, c);
+                }
             }
             CommandAction::NewDoc => self.new_document(w, c),
             CommandAction::OpenFolder => self.prompt_open(true, w, c),
@@ -3628,8 +3711,10 @@ accent = "#88c0d0"
             }
             CommandAction::InsertImage => self.prompt_insert_image(w, c),
             CommandAction::InsertBlock(idx) => {
-                self.writer().update(c, |writer, c| writer.block(idx, w, c));
-                self.focus_writer(w, c);
+                if let Some(writer) = self.active_writer() {
+                    writer.update(c, |writer, c| writer.block(idx, w, c));
+                    self.focus_writer(w, c);
+                }
             }
             CommandAction::CopyAsHtml => self.copy_as_html(w, c),
             CommandAction::ExportPdf => self.export_pdf(w, c),
@@ -3647,8 +3732,10 @@ accent = "#88c0d0"
                 c.notify();
             }
             CommandAction::ToggleSource => {
-                let next = !self.writer().read(c).editor.source_mode();
-                self.set_mode(next, false, w, c);
+                if let Some(writer) = self.active_writer() {
+                    let next = !writer.read(c).editor.source_mode();
+                    self.set_mode(next, false, w, c);
+                }
             }
             CommandAction::OpenAppearance => self.show_panel(Panel::Appearance, w, c),
             CommandAction::SetPalette(idx) => {

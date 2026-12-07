@@ -166,7 +166,11 @@ impl Workbench {
                                 active = i;
                             }
                         }
-                        s.active = active.min(s.tabs.len() - 1);
+                        s.active = if s.tabs.is_empty() {
+                            0
+                        } else {
+                            active.min(s.tabs.len() - 1)
+                        };
                         s.restoring = false;
                         s.session_changed();
                         if !s.ephemeral {
@@ -242,7 +246,11 @@ impl Workbench {
                     }
                 })
                 .collect(),
-            active: self.tabs[self.active].id.to_string(),
+            active: self
+                .tabs
+                .get(self.active)
+                .map(|t| t.id.to_string())
+                .unwrap_or_default(),
             recent: self.recent.clone(),
             folder: self
                 .folder

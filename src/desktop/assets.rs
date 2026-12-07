@@ -10,6 +10,16 @@ pub const WINDOW_ICONS: [&str; 4] = [
 ];
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
+        if path == "markverse/brand-icon.png" {
+            return Ok(Some(Cow::Borrowed(include_bytes!(
+                "../../assets/brand-icon.png"
+            ))));
+        }
+        if path == "markverse/brand-icon-light.png" {
+            return Ok(Some(Cow::Borrowed(include_bytes!(
+                "../../assets/brand-icon-light.png"
+            ))));
+        }
         // TitleBar requests toolkit paths; supply the same embedded vectors as
         // the rest of MarkVerse instead of relying on a second window icon family.
         let path = match path {

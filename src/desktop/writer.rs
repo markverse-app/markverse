@@ -228,12 +228,14 @@ pub enum Changed {
         generation: u64,
         extra_system: String,
         messages: Vec<crate::ai::ChatMessage>,
+        temperature_cap: Option<f32>,
         abort: crate::ai::AbortHandle,
     },
     GhostContinueRun {
         generation: u64,
         extra_system: String,
         messages: Vec<crate::ai::ChatMessage>,
+        temperature_cap: Option<f32>,
         abort: crate::ai::AbortHandle,
     },
 }
@@ -717,6 +719,36 @@ impl Writer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_inline_ai_inner(block_override, None, open_input, window, cx);
+    }
+
+    /// Open inline AI scoped specifically to ONE direct item (`item_index`, draggable `unit_index`)
+    /// inside a list (`bulletList` / `orderedList` / `taskList`), rather than selecting the entire list.
+    pub(super) fn open_inline_ai_for_list_item(
+        &mut self,
+        block_index: usize,
+        item_index: usize,
+        unit_index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_inline_ai_inner(
+            Some(block_index),
+            Some((block_index, item_index, unit_index)),
+            false,
+            window,
+            cx,
+        );
+    }
+
+    fn open_inline_ai_inner(
+        &mut self,
+        block_override: Option<usize>,
+        list_item_override: Option<(usize, usize, usize)>,
+        open_input: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.read_only || !self.ai_enabled || !self.is_prose_mode() {
             return;
         }
@@ -729,7 +761,13 @@ impl Writer {
         }
         let sel = self.prose.selection();
         let (start_block_index, block_index, selection_range, original_text) =
-            if let Some(b_idx) = block_override {
+            if let Some((b_idx, item_idx, _)) = list_item_override {
+                let md = self
+                    .prose
+                    .list_item_markdown(b_idx, item_idx)
+                    .unwrap_or_default();
+                (b_idx, b_idx, None, md)
+            } else if let Some(b_idx) = block_override {
                 let md = self.prose.top_block_markdown(b_idx).unwrap_or_default();
                 (b_idx, b_idx, None, md)
             } else if !sel.empty() {
@@ -743,9 +781,39 @@ impl Writer {
                     .top_block_index_at(sel.to())
                     .or_else(|| self.prose.top_block_index_at(sel.from()))
                     .unwrap_or(start_b);
-                let (lo_b, hi_b) = (start_b.min(end_b), start_b.max(end_b));
-                let sel_md = self.prose.selected_markdown();
-                (lo_b, hi_b, Some((sel.from(), sel.to())), sel_md)
+                let (mut lo_b, mut hi_b) = (start_b.min(end_b), start_b.max(end_b));
+                // Trim invisible leading/trailing empty paragraphs from multi-block
+                // selections (e.g. Ctrl+A when a trailing empty paragraph sits below a
+                // list or code block) so the AI highlight and command bar anchor snugly
+                // on real content instead of an empty blank row.
+                let doc = self.prose.doc();
+                let is_empty_para = |idx: usize| -> bool {
+                    idx < doc.child_count() && {
+                        let node = doc.child(idx);
+                        node.ty().name() == "paragraph" && node.content().size() == 0
+                    }
+                };
+                while hi_b > lo_b && is_empty_para(hi_b) {
+                    hi_b -= 1;
+                }
+                while lo_b < hi_b && is_empty_para(lo_b) {
+                    lo_b += 1;
+                }
+                // If the user selected a single block and only whitespace / full-width
+                // indentation sits outside the selection, upgrade to whole-block rewrite
+                // so dirty leading spaces (e.g. `\u{3000}`, `&emsp;`) get cleaned up!
+                if lo_b == hi_b
+                    && self
+                        .prose
+                        .selection_prefix_suffix(sel.from(), sel.to())
+                        .is_none()
+                {
+                    let md = self.prose.top_block_markdown(lo_b).unwrap_or_default();
+                    (lo_b, lo_b, None, md)
+                } else {
+                    let sel_md = self.prose.selected_markdown();
+                    (lo_b, hi_b, Some((sel.from(), sel.to())), sel_md)
+                }
             } else {
                 let b_idx = self.prose.top_block_index_at(sel.head()).unwrap_or(0);
                 let md = self.prose.top_block_markdown(b_idx).unwrap_or_default();
@@ -754,8 +822,30 @@ impl Writer {
         let (before, after) = self
             .prose
             .surrounding_context_range(start_block_index, block_index);
+        let meta = crate::ai::DocumentMeta {
+            title: self.prose.document_title(),
+            breadcrumb: self.prose.heading_breadcrumb(start_block_index),
+            target_kind: self.prose.target_kind_for(
+                start_block_index,
+                block_index,
+                selection_range,
+                &original_text,
+            ),
+        };
+        let locked_h: f32 = {
+            let layout = self.prose_layout.borrow();
+            (start_block_index..=block_index)
+                .filter_map(|i| layout.measured_heights.get(i).copied())
+                .filter(|&h| h > 1.0)
+                .sum()
+        };
+        let block_specs = if list_item_override.is_some() {
+            Vec::new()
+        } else {
+            self.prose.build_block_specs(start_block_index, block_index)
+        };
         self.ai_generation = self.ai_generation.wrapping_add(1);
-        let session = crate::ai::InlineAiSession::new(
+        let mut session = crate::ai::InlineAiSession::new(
             block_index,
             selection_range,
             original_text,
@@ -763,11 +853,17 @@ impl Writer {
             after,
             self.ai_generation,
         )
-        .with_start_block(start_block_index);
+        .with_start_block(start_block_index)
+        .with_meta(meta)
+        .with_block_specs(block_specs)
+        .with_locked_height(locked_h);
+        if let Some((_, item_idx, unit_idx)) = list_item_override {
+            session = session.with_list_item(unit_idx, item_idx);
+        }
         let placeholder = if session.is_draft() {
-            "告诉 AI 想写什么…（例如：写一段项目架构总结，或生成对比表格）"
+            "告诉 AI 想写什么，或直接回车智能起草…"
         } else {
-            "让 AI 改写、润色、精简或翻译…"
+            "告诉 AI 怎么改，或直接回车智能优化…"
         };
         if self.inline_ai_prompt.is_none() {
             let input = cx.new(|c| {
@@ -798,18 +894,15 @@ impl Writer {
             });
         }
         self.inline_ai = Some(session);
-        self.inline_ai_input_open = open_input;
+        self.inline_ai_input_open = true;
         self.inline_ai_refine_open = false;
         self.inline_ai_diff_open = false;
         self.inline_ai_morph = None;
         self.inline_ai_refine_morph = None;
-        if open_input {
-            if let Some(input) = &self.inline_ai_prompt {
-                window.focus(&input.focus_handle(cx), cx);
-            }
-        } else {
-            self.focus(window, cx);
+        if let Some(input) = &self.inline_ai_prompt {
+            window.focus(&input.focus_handle(cx), cx);
         }
+        let _ = open_input;
         cx.notify();
     }
 
@@ -852,30 +945,6 @@ impl Writer {
         from + (to - from) * eased
     }
 
-    pub(super) fn set_inline_ai_input_open(
-        &mut self,
-        open: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let cur = self.inline_ai_morph_t(cx);
-        let target = if open { 1.0 } else { 0.0 };
-        self.inline_ai_input_open = open;
-        self.inline_ai_morph = if cx.reduce_motion() {
-            None
-        } else {
-            Some((cx.background_executor().now(), cur, target))
-        };
-        if open {
-            if let Some(input) = &self.inline_ai_prompt {
-                window.focus(&input.focus_handle(cx), cx);
-            }
-        } else {
-            self.focus(window, cx);
-        }
-        cx.notify();
-    }
-
     pub(super) fn set_inline_ai_refine_open(
         &mut self,
         open: bool,
@@ -901,9 +970,32 @@ impl Writer {
         cx.notify();
     }
 
+    pub(super) fn submit_inline_ai_action(
+        &mut self,
+        action: crate::ai::InlineAiAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let label = action.label_zh().to_owned();
+        if let Some(session) = self.inline_ai.as_mut() {
+            session.temperature_cap = action.temperature_cap();
+        }
+        self.submit_inline_ai_with_label(action.directive(), Some(label), window, cx);
+    }
+
     pub(super) fn submit_inline_ai(
         &mut self,
         instruction: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.submit_inline_ai_with_label(instruction, None, window, cx);
+    }
+
+    fn submit_inline_ai_with_label(
+        &mut self,
+        instruction: String,
+        display_label: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -915,11 +1007,16 @@ impl Writer {
             return;
         };
         let (extra_system, messages) = session.build_messages(&trimmed);
+        let temperature_cap = session.temperature_cap;
         self.ai_generation = self.ai_generation.wrapping_add(1);
         let generation = self.ai_generation;
         let abort = crate::ai::AbortHandle::new();
         session.generation = generation;
-        session.begin_thinking(trimmed, abort.clone());
+        if let Some(label) = display_label {
+            session.begin_thinking_with_label(trimmed, label, abort.clone());
+        } else {
+            session.begin_thinking(trimmed, abort.clone());
+        }
         self.inline_ai_refine_open = false;
         self.inline_ai_diff_open = false;
         if let Some(input) = &self.inline_ai_prompt {
@@ -930,6 +1027,7 @@ impl Writer {
             generation,
             extra_system,
             messages,
+            temperature_cap,
             abort,
         });
         cx.notify();
@@ -942,18 +1040,32 @@ impl Writer {
         let text = input.read(cx).value().trim().to_owned();
         if !text.is_empty() {
             self.submit_inline_ai(text, window, cx);
+        } else if let Some(is_draft) = self.inline_ai.as_ref().map(|s| s.is_draft()) {
+            // Pressing Enter or clicking the primary button with an empty input
+            // triggers autonomous Agent optimization (or smart drafting on empty blocks).
+            let action = if is_draft {
+                crate::ai::InlineAiAction::Draft
+            } else {
+                crate::ai::InlineAiAction::AutoOptimize
+            };
+            self.submit_inline_ai_action(action, window, cx);
         }
     }
 
     pub(super) fn retry_inline_ai(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(inst) = self.inline_ai.as_ref().map(|s| s.instruction.clone()) else {
+        let Some((inst, label)) = self
+            .inline_ai
+            .as_ref()
+            .map(|s| (s.instruction.clone(), s.display_label.clone()))
+        else {
             return;
         };
         if !inst.trim().is_empty() {
             if let Some(s) = self.inline_ai.as_mut() {
                 s.phase = crate::ai::InlineAiPhase::Prompting;
             }
-            self.submit_inline_ai(inst, window, cx);
+            let lbl = (!label.is_empty()).then_some(label);
+            self.submit_inline_ai_with_label(inst, lbl, window, cx);
         }
     }
 
@@ -979,23 +1091,42 @@ impl Writer {
         self.inline_ai_diff_open = false;
         session.cancel_inflight();
         let md = session.commit_markdown();
-        if md.is_empty() {
+        if md.is_empty() && session.edit_ops.is_empty() {
             self.focus(window, cx);
             cx.notify();
             return;
         }
         let settled_block = if append {
+            if md.is_empty() {
+                None
+            } else {
+                self.prose
+                    .insert_markdown_after_block(session.block_index, &md)
+            }
+        } else if let Some(item_idx) = session.target_item_index {
+            if !md.is_empty() {
+                self.prose
+                    .replace_list_item_with_markdown(session.block_index, item_idx, &md)
+            } else {
+                None
+            }
+        } else if !session.edit_ops.is_empty() {
             self.prose
-                .insert_markdown_after_block(session.block_index, &md)
+                .apply_edit_ops(&session.edit_ops, session.selection_range)
         } else if let Some((from, to)) = session.selection_range {
-            if self.prose.replace_range_with_markdown(from, to, &md) {
+            if !md.is_empty() && self.prose.replace_range_with_markdown(from, to, &md) {
                 Some(session.block_index)
             } else {
                 None
             }
+        } else if !md.is_empty() {
+            self.prose.replace_top_block_range_with_markdown(
+                session.start_block_index,
+                session.block_index,
+                &md,
+            )
         } else {
-            self.prose
-                .replace_top_block_with_markdown(session.block_index, &md)
+            None
         };
         if let Some(b_idx) = settled_block {
             self.ai_settle_flash = Some((b_idx, cx.background_executor().now()));
@@ -1066,35 +1197,45 @@ impl Writer {
         let caret_pos = self.prose.selection().head();
         let block_index = self.prose.top_block_index_at(caret_pos).unwrap_or(0);
         let (before_blocks, after_blocks) = self.prose.surrounding_context(block_index);
-        let current_block = self
-            .prose
-            .top_block_markdown(block_index)
-            .unwrap_or_default();
+        let (before_in_block, after_in_block) = self.prose.cursor_split_in_block(caret_pos);
         let before = if before_blocks.is_empty() {
-            current_block
-        } else if current_block.is_empty() {
+            before_in_block
+        } else if before_in_block.is_empty() {
             before_blocks
         } else {
-            format!("{before_blocks}\n\n{current_block}")
+            format!("{before_blocks}\n\n{before_in_block}")
+        };
+        let after = if after_in_block.is_empty() {
+            after_blocks
+        } else if after_blocks.is_empty() {
+            after_in_block
+        } else {
+            format!("{after_in_block}\n\n{after_blocks}")
         };
         if before.trim().is_empty() {
             return;
         }
+        let meta = crate::ai::DocumentMeta {
+            title: self.prose.document_title(),
+            breadcrumb: self.prose.heading_breadcrumb(block_index),
+            target_kind: crate::ai::TargetKind::Paragraph,
+        };
         let (extra_system, messages) =
-            crate::ai::GhostInkSession::build_continuation_messages(&before, &after_blocks);
+            crate::ai::GhostInkSession::build_continuation_messages_with_meta(
+                &meta, &before, &after,
+            );
         self.ai_generation = self.ai_generation.wrapping_add(1);
         let generation = self.ai_generation;
         let abort = crate::ai::AbortHandle::new();
-        self.ghost_ink = Some(crate::ai::GhostInkSession::new(
-            caret_pos,
-            block_index,
-            abort.clone(),
-            generation,
-        ));
+        self.ghost_ink = Some(
+            crate::ai::GhostInkSession::new(caret_pos, block_index, abort.clone(), generation)
+                .with_context(before, after),
+        );
         cx.emit(Changed::GhostContinueRun {
             generation,
             extra_system,
             messages,
+            temperature_cap: Some(crate::ai::GHOST_CONTINUE_TEMPERATURE_CAP),
             abort,
         });
         cx.notify();
@@ -2453,7 +2594,7 @@ impl Render for Writer {
                 .now()
                 .saturating_duration_since(started)
                 .as_secs_f32();
-            if elapsed < 0.48 && !cx.reduce_motion() {
+            if elapsed < 0.68 && !cx.reduce_motion() {
                 window.request_animation_frame();
             } else {
                 self.ai_settle_flash = None;
@@ -2483,8 +2624,20 @@ impl Render for Writer {
                 self.inline_ai_refine_morph = None;
             }
         }
-        if !cx.reduce_motion()
-            && (self.inline_ai.as_ref().is_some_and(|s| s.is_busy())
+        let now = cx.background_executor().now();
+        let reduced = cx.reduce_motion();
+        let ai_revealing = self
+            .inline_ai
+            .as_mut()
+            .is_some_and(|s| s.advance_reveal(now, reduced));
+        let ai_settling = self.inline_ai.as_ref().is_some_and(|s| {
+            s.finished_at
+                .is_some_and(|t| now.saturating_duration_since(t).as_secs_f32() < 1.38)
+        });
+        if !reduced
+            && (ai_revealing
+                || self.inline_ai.as_ref().is_some_and(|s| s.is_busy())
+                || ai_settling
                 || self
                     .ghost_ink
                     .as_ref()

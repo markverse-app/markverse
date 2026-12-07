@@ -131,9 +131,7 @@ impl ChatConversation {
             error: None,
         });
 
-        let extra_system = "You are MarkVerse's persistent Markdown writing companion in the side drawer. \
-Reference any attached `<context>` blocks accurately without hallucinating unseen files. \
-When proposing document rewrites or sections to insert, format them as clean, ready-to-paste GitHub-Flavored Markdown.";
+        let extra_system = super::prompt::COMPANION_CHAT_SYSTEM_PROMPT;
 
         (assistant_id, extra_system.to_owned(), messages)
     }

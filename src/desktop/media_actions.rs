@@ -248,7 +248,12 @@ impl Workbench {
 
     /// Open native file picker to insert one or more local images through the active storage backend.
     pub(super) fn prompt_insert_image(&mut self, w: &mut Window, c: &mut Context<Self>) {
-        if self.writer().read(c).read_only {
+        let Some(writer) = self.active_writer() else {
+            self.notice = Some("请先新建或打开文档再插入图片".into());
+            c.notify();
+            return;
+        };
+        if writer.read(c).read_only {
             self.notice = Some("当前处于只读预览模式，请先切换到写作模式".into());
             c.notify();
             return;
@@ -297,12 +302,15 @@ impl Workbench {
         w: &mut Window,
         c: &mut Context<Self>,
     ) {
-        if self.writer().read(c).read_only {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        if tab.writer.read(c).read_only {
             return;
         }
-        let tab_id = self.tabs[self.active].id;
+        let tab_id = tab.id;
         let ctx = StoreContext {
-            doc_path: self.tabs[self.active].path.clone(),
+            doc_path: tab.path.clone(),
             workspace_dir: self.folder.clone(),
             ephemeral: self.ephemeral,
         };
@@ -331,12 +339,15 @@ impl Workbench {
         w: &mut Window,
         c: &mut Context<Self>,
     ) {
-        if self.writer().read(c).read_only {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        if tab.writer.read(c).read_only {
             return;
         }
-        let tab_id = self.tabs[self.active].id;
+        let tab_id = tab.id;
         let ctx = StoreContext {
-            doc_path: self.tabs[self.active].path.clone(),
+            doc_path: tab.path.clone(),
             workspace_dir: self.folder.clone(),
             ephemeral: self.ephemeral,
         };

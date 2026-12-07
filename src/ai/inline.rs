@@ -7,12 +7,23 @@
 //! checkpoints until the user explicitly accepts (which commits via one atomic,
 //! single-undo ProseMirror transaction).
 
-use super::{AbortHandle, ChatMessage};
+use super::{
+    AbortHandle, ChatMessage,
+    prompt::{
+        DocumentMeta, InlinePromptInput, TargetKind, action_playbook,
+        build_ghost_continuation_prompt, build_inline_prompt, recommended_temperature_cap,
+        sanitize_ghost_continuation, sanitize_inline_output, strip_outer_markdown_fence,
+    },
+    protocol::{BlockSpec, DefaultTarget, EditOp, parse_edit_stream, streaming_preview_text},
+};
 use std::time::Instant;
 
-/// Built-in editorial actions for the inline AI prompt bar & bubble menu.
+/// Built-in editorial actions for the inline AI command bar & smart chips.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InlineAiAction {
+    /// Autonomous Agent mode: diagnoses dirty formatting, typos, tech casing,
+    /// clarity, and structure on its own and fixes them in one clean pass.
+    AutoOptimize,
     Polish,
     Condense,
     Expand,
@@ -26,6 +37,7 @@ pub enum InlineAiAction {
 impl InlineAiAction {
     pub fn presets_for_selection() -> &'static [InlineAiAction] {
         &[
+            Self::AutoOptimize,
             Self::Polish,
             Self::Condense,
             Self::Expand,
@@ -35,21 +47,62 @@ impl InlineAiAction {
         ]
     }
 
+    /// Context-aware smart quick chips (max 4) tailored to `original_text` so
+    /// the unified command bar stays calm while surfacing the most relevant actions.
+    pub fn smart_chips_for(original_text: &str) -> Vec<(Self, &'static str)> {
+        let mut chips = vec![(Self::AutoOptimize, "智能优化")];
+        let has_dirty_indent = original_text.lines().any(|l| {
+            l.starts_with('\u{3000}')
+                || l.starts_with('\u{00A0}')
+                || l.starts_with("&emsp;")
+                || l.starts_with("&nbsp;")
+                || l.starts_with("  ")
+                || l.starts_with('\t')
+        });
+        let lang = super::prompt::detect_primary_language(original_text);
+        let char_count = original_text.chars().count();
+
+        if has_dirty_indent || original_text.lines().count() >= 3 {
+            chips.push((Self::Format, "洗稿排版"));
+        }
+        if lang == "en" {
+            chips.push((Self::Translate, "译为中文"));
+        }
+        if char_count >= 120 {
+            chips.push((Self::Condense, "精简提炼"));
+        } else if chips.len() < 4 {
+            chips.push((Self::Expand, "扩写细节"));
+        }
+        if lang != "en" && chips.len() < 4 {
+            chips.push((Self::Translate, "译为英文"));
+        }
+        if chips.len() < 4 {
+            chips.push((Self::Condense, "精简"));
+        }
+        if chips.len() < 4 {
+            chips.push((Self::Fix, "纠错"));
+        }
+        chips.truncate(4);
+        chips
+    }
+
     pub fn label_zh(&self) -> &str {
         match self {
+            Self::AutoOptimize => "智能优化",
             Self::Polish => "润色优化",
             Self::Condense => "精简提炼",
             Self::Expand => "扩写细节",
-            Self::Format => "整理排版",
+            Self::Format => "洗稿排版",
             Self::Translate => "中英互译",
             Self::Fix => "校对纠错",
-            Self::Draft => "起草段落",
+            Self::Draft => "智能起草",
             Self::Custom(s) => s.as_str(),
         }
     }
 
     pub fn label_en(&self) -> &str {
         match self {
+            Self::AutoOptimize => "Smart Optimize",
             Self::Polish => "Polish",
             Self::Condense => "Condense",
             Self::Expand => "Expand",
@@ -61,18 +114,14 @@ impl InlineAiAction {
         }
     }
 
-    /// Concrete editorial prompt sent to the model.
+    /// Concrete editorial playbook sent to the model.
     pub fn directive(&self) -> String {
-        match self {
-            Self::Polish => "润色并优化这段文字的表达流畅度、用词准确性和可读性，保留原意与 Markdown 格式。".into(),
-            Self::Condense => "在不丢失核心信息的前提下大幅精简这段文字，使其更凝练有力。".into(),
-            Self::Expand => "围绕核心观点自然扩写更多具体细节、论据或过渡，保持与上下文一致的语气。".into(),
-            Self::Format => "将这段内容整理为结构清晰的 Markdown（合理使用小标题、列表、加粗或表格），不编造事实。".into(),
-            Self::Translate => "自动识别语言并做自然地道的中英互译（中文译为地道英文，英文译为自然中文），保留所有 Markdown 语法与专有名词。".into(),
-            Self::Fix => "修正拼写错误、病句、标点与 Markdown 语法问题，尽量保持原句结构不变。".into(),
-            Self::Draft => "根据上下文与用户要求起草一段高质量、结构清晰的 Markdown 内容。".into(),
-            Self::Custom(s) => s.trim().to_owned(),
-        }
+        action_playbook(self)
+    }
+
+    /// Recommended maximum sampling temperature for this action.
+    pub fn temperature_cap(&self) -> Option<f32> {
+        recommended_temperature_cap(self)
     }
 }
 
@@ -98,16 +147,40 @@ pub struct InlineAiSession {
     pub start_block_index: usize,
     /// Last top-level block covered by this session (anchor where the floating capsule attaches).
     pub block_index: usize,
+    /// When targeting a single direct item inside a list (`bulletList` / `orderedList` / `taskList`),
+    /// holds the draggable unit index for UI highlighting and the child index inside the list.
+    pub target_unit_index: Option<usize>,
+    pub target_item_index: Option<usize>,
     /// Exact ProseMirror UTF-16 range when rewriting an inline selection (`None` = whole block / draft).
     pub selection_range: Option<(usize, usize)>,
     pub original_text: String,
     pub surrounding_before: String,
     pub surrounding_after: String,
+    pub meta: DocumentMeta,
+    /// Structured MVE-1 block specs (`b0`, `b1`, …) around the target range.
+    pub block_specs: Vec<BlockSpec>,
+    /// Parsed MVE-1 atomic edit operations produced when the stream finishes.
+    pub edit_ops: Vec<EditOp>,
+    pub temperature_cap: Option<f32>,
     pub instruction: String,
+    /// Concise human-facing action label shown in the floating loading capsule
+    /// (e.g. `"润色优化"`, never the full internal playbook prompt).
+    pub display_label: String,
     pub phase: InlineAiPhase,
     /// Staged streaming Markdown proposal (NEVER written to `Document` until Accept).
     pub proposal: String,
     pub reasoning: String,
+    /// Optional 1-line diagnosis summary emitted by `AutoOptimize` (stripped
+    /// from `proposal` so it never enters the document).
+    pub rationale: Option<String>,
+    /// Smooth display cursor (in chars) advancing at 60/120fps over `display_proposal()`
+    /// so bursty SSE chunks flow onto the paper like continuous ink.
+    pub revealed_chars: f32,
+    pub last_reveal_tick: Option<Instant>,
+    /// Pixel height of the original targeted block range, held as `min_h` during
+    /// streaming so paragraphs below never jump or collapse.
+    pub locked_min_height: f32,
+    pub finished_at: Option<Instant>,
     pub abort: Option<AbortHandle>,
     pub generation: u64,
 }
@@ -121,19 +194,107 @@ impl InlineAiSession {
         surrounding_after: String,
         generation: u64,
     ) -> Self {
+        let target_kind = if original_text.trim().is_empty() {
+            TargetKind::EmptyDraft
+        } else if selection_range.is_some() {
+            TargetKind::InlineSelection
+        } else {
+            TargetKind::Paragraph
+        };
         Self {
             start_block_index: block_index,
             block_index,
+            target_unit_index: None,
+            target_item_index: None,
             selection_range,
             original_text,
             surrounding_before,
             surrounding_after,
+            meta: DocumentMeta {
+                target_kind,
+                ..DocumentMeta::default()
+            },
+            block_specs: Vec::new(),
+            edit_ops: Vec::new(),
+            temperature_cap: None,
             instruction: String::new(),
+            display_label: String::new(),
             phase: InlineAiPhase::Prompting,
             proposal: String::new(),
             reasoning: String::new(),
+            rationale: None,
+            revealed_chars: 0.0,
+            last_reveal_tick: None,
+            locked_min_height: 0.0,
+            finished_at: None,
             abort: None,
             generation,
+        }
+    }
+
+    pub fn with_meta(mut self, meta: DocumentMeta) -> Self {
+        self.meta = meta;
+        self
+    }
+
+    pub fn with_list_item(mut self, unit_index: usize, item_index: usize) -> Self {
+        self.target_unit_index = Some(unit_index);
+        self.target_item_index = Some(item_index);
+        self
+    }
+
+    pub fn with_block_specs(mut self, specs: Vec<BlockSpec>) -> Self {
+        self.block_specs = specs;
+        self
+    }
+
+    pub fn with_locked_height(mut self, height_px: f32) -> Self {
+        self.locked_min_height = height_px.max(0.0);
+        self
+    }
+
+    /// Advance the smooth ink-drip reveal cursor at frame cadence (`now`).
+    /// Returns `true` while more buffered characters remain to be revealed.
+    pub fn advance_reveal(&mut self, now: Instant, reduced_motion: bool) -> bool {
+        let target = self.display_proposal().chars().count() as f32;
+        if reduced_motion {
+            self.revealed_chars = target;
+            self.last_reveal_tick = Some(now);
+            return false;
+        }
+        let dt = self
+            .last_reveal_tick
+            .map(|t| now.saturating_duration_since(t).as_secs_f32())
+            .unwrap_or(0.016)
+            .clamp(0.001, 0.05);
+        self.last_reveal_tick = Some(now);
+        let backlog = (target - self.revealed_chars).max(0.0);
+        if backlog <= 0.05 {
+            self.revealed_chars = target;
+            return false;
+        }
+        // Adaptive smooth velocity: calm editorial flow at low backlog,
+        // fluidly accelerates to absorb network bursts without falling behind.
+        let finish_boost = if matches!(self.phase, InlineAiPhase::Reviewing) {
+            48.0
+        } else {
+            0.0
+        };
+        let speed = 44.0 + backlog * 7.8 + finish_boost;
+        self.revealed_chars = (self.revealed_chars + speed * dt).min(target);
+        self.revealed_chars < target - 0.05
+    }
+
+    /// Currently revealed prefix of `display_proposal()`, plus whether characters
+    /// are still smoothly dripping out of the buffer.
+    pub fn revealed_proposal(&self) -> (String, bool) {
+        let full = self.display_proposal();
+        let total = full.chars().count();
+        let count = (self.revealed_chars.ceil() as usize).min(total);
+        if count >= total {
+            (full, false)
+        } else {
+            (full.chars().take(count).collect(), true)
         }
     }
 
@@ -160,10 +321,26 @@ impl InlineAiSession {
     }
 
     pub fn begin_thinking(&mut self, instruction: String, abort: AbortHandle) {
+        let label = summarize_display_label(&instruction);
+        self.begin_thinking_with_label(instruction, label, abort);
+    }
+
+    pub fn begin_thinking_with_label(
+        &mut self,
+        instruction: String,
+        display_label: String,
+        abort: AbortHandle,
+    ) {
         self.cancel_inflight();
         self.instruction = instruction;
+        self.display_label = display_label;
         self.proposal.clear();
         self.reasoning.clear();
+        self.rationale = None;
+        self.edit_ops.clear();
+        self.revealed_chars = 0.0;
+        self.last_reveal_tick = None;
+        self.finished_at = None;
         self.abort = Some(abort);
         self.phase = InlineAiPhase::Thinking {
             started_at: Instant::now(),
@@ -190,13 +367,37 @@ impl InlineAiSession {
 
     pub fn finish_stream(&mut self) {
         self.abort = None;
-        let cleaned = strip_accidental_markdown_fence(&self.proposal).to_owned();
-        self.proposal = cleaned;
-        if self.proposal.trim().is_empty() {
+        let default_target = if self.meta.target_kind == TargetKind::InlineSelection {
+            DefaultTarget::Span
+        } else {
+            DefaultTarget::Blocks {
+                start: self.start_block_index,
+                end: self.block_index,
+            }
+        };
+        let plan = parse_edit_stream(
+            &self.proposal,
+            default_target,
+            self.meta.target_kind,
+            &self.original_text,
+        );
+        self.rationale = plan.rationale.clone();
+        let preview = plan.preview_markdown();
+        self.edit_ops = plan.ops;
+        self.proposal = preview;
+        if self.edit_ops.is_empty() {
+            self.finished_at = None;
             self.phase = InlineAiPhase::Failed("模型未返回有效文本内容，请重试".into());
         } else {
+            self.finished_at = Some(Instant::now());
             self.phase = InlineAiPhase::Reviewing;
         }
+    }
+
+    /// Clean live proposal text for display during streaming (hides any MVE-1
+    /// `<meta>` / `<replace>` / `</replace>` tags before they settle).
+    pub fn display_proposal(&self) -> String {
+        streaming_preview_text(&self.proposal)
     }
 
     pub fn fail(&mut self, message: String) {
@@ -204,59 +405,25 @@ impl InlineAiSession {
         self.phase = InlineAiPhase::Failed(message);
     }
 
-    /// Clean, commit-ready Markdown text (fences stripped, trimmed).
+    /// Clean, commit-ready Markdown text (sanitized per target kind).
     pub fn commit_markdown(&self) -> String {
-        strip_accidental_markdown_fence(&self.proposal)
-            .trim()
-            .to_owned()
+        sanitize_inline_output(&self.proposal, self.meta.target_kind, &self.original_text)
     }
 
     /// Build prompt messages instructing the model to output ONLY clean Markdown ready for insertion.
     pub fn build_messages(&self, instruction: &str) -> (String, Vec<ChatMessage>) {
-        let extra_system = "You are performing an in-place Markdown edit inside MarkVerse. \
-Output ONLY the final Markdown text to replace or insert—no preamble, no explanations, \
-and do NOT wrap the whole answer in ```markdown code fences unless the output itself is a code snippet.";
-
-        let mut user_prompt = String::new();
-        if !self.surrounding_before.trim().is_empty() {
-            user_prompt.push_str("<context_before>\n");
-            user_prompt.push_str(self.surrounding_before.trim());
-            user_prompt.push_str("\n</context_before>\n\n");
-        }
-        if !self.original_text.trim().is_empty() {
-            user_prompt.push_str("<target_text>\n");
-            user_prompt.push_str(self.original_text.trim());
-            user_prompt.push_str("\n</target_text>\n\n");
-        }
-        if !self.surrounding_after.trim().is_empty() {
-            user_prompt.push_str("<context_after>\n");
-            user_prompt.push_str(self.surrounding_after.trim());
-            user_prompt.push_str("\n</context_after>\n\n");
-        }
-        if self.is_draft() {
-            user_prompt.push_str("任务：在当前空段落位置直接起草以下内容：\n");
-        } else {
-            user_prompt.push_str("任务：请按以下要求改写 <target_text>：\n");
-        }
-        user_prompt.push_str(instruction.trim());
-
-        // If refining an existing proposal in Reviewing state, include previous proposal as context.
-        let mut msgs = Vec::new();
-        if matches!(self.phase, InlineAiPhase::Reviewing) && !self.proposal.trim().is_empty() {
-            msgs.push(ChatMessage::user(format!(
-                "原文：\n{}\n\n请先按「{}」改写。",
-                self.original_text.trim(),
-                self.instruction
-            )));
-            msgs.push(ChatMessage::assistant(self.proposal.trim()));
-            msgs.push(ChatMessage::user(format!(
-                "请基于上一版继续微调（仅输出最终 Markdown 正文）：\n{}",
-                instruction.trim()
-            )));
-        } else {
-            msgs.push(ChatMessage::user(user_prompt));
-        }
-        (extra_system.to_owned(), msgs)
+        let is_refining =
+            matches!(self.phase, InlineAiPhase::Reviewing) && !self.proposal.trim().is_empty();
+        build_inline_prompt(InlinePromptInput {
+            meta: &self.meta,
+            block_specs: &self.block_specs,
+            original_text: &self.original_text,
+            surrounding_before: &self.surrounding_before,
+            surrounding_after: &self.surrounding_after,
+            instruction,
+            prior_instruction: is_refining.then_some(self.instruction.as_str()),
+            prior_proposal: is_refining.then_some(self.proposal.as_str()),
+        })
     }
 }
 
@@ -268,6 +435,8 @@ pub struct GhostInkSession {
     pub thinking: bool,
     pub streaming: bool,
     pub text: String,
+    pub before_caret: String,
+    pub after_caret: String,
     pub abort: Option<AbortHandle>,
     pub generation: u64,
     pub started_at: Instant,
@@ -281,6 +450,8 @@ impl GhostInkSession {
             thinking: true,
             streaming: false,
             text: String::new(),
+            before_caret: String::new(),
+            after_caret: String::new(),
             abort: Some(abort),
             generation,
             started_at: Instant::now(),
@@ -304,10 +475,17 @@ impl GhostInkSession {
         self.text.push_str(chunk);
     }
 
+    pub fn with_context(mut self, before_caret: String, after_caret: String) -> Self {
+        self.before_caret = before_caret;
+        self.after_caret = after_caret;
+        self
+    }
+
     pub fn finish(&mut self) {
         self.abort = None;
         self.thinking = false;
         self.streaming = false;
+        self.text = sanitize_ghost_continuation(&self.text, &self.before_caret, &self.after_caret);
     }
 
     /// Take the next natural sentence/clause from `self.text` (`Ctrl+→` / `⌘→`),
@@ -323,38 +501,52 @@ impl GhostInkSession {
         Some(head)
     }
 
-    /// Build a focused continuation prompt from the text preceding the caret.
+    /// Build a focused FIM continuation prompt from the text around the caret.
     pub fn build_continuation_messages(
         before_caret: &str,
         after_caret: &str,
     ) -> (String, Vec<ChatMessage>) {
-        let extra_system = "You are a quiet inline writing autocomplete engine. \
-Continue the text naturally from the exact cursor position in the same language and tone. \
-Write 1 to 2 concise sentences ONLY. Do NOT repeat the preceding text, do NOT add quotes or explanations.";
-        let mut prompt = String::from("请紧接以下上文自然续写 1~2 句（不要重复上文）：\n\n");
-        prompt.push_str(before_caret);
-        if !after_caret.trim().is_empty() {
-            prompt.push_str("\n\n（光标后的下文供衔接参考：\n");
-            prompt.push_str(after_caret.trim());
-            prompt.push_str("\n）");
-        }
-        (extra_system.to_owned(), vec![ChatMessage::user(prompt)])
+        Self::build_continuation_messages_with_meta(
+            &DocumentMeta::default(),
+            before_caret,
+            after_caret,
+        )
+    }
+
+    /// Build a focused FIM continuation prompt with structural document metadata.
+    pub fn build_continuation_messages_with_meta(
+        meta: &DocumentMeta,
+        before_caret: &str,
+        after_caret: &str,
+    ) -> (String, Vec<ChatMessage>) {
+        build_ghost_continuation_prompt(meta, before_caret, after_caret)
     }
 }
 
 /// Remove an accidental outer ` ```markdown ... ``` ` wrapper that some models emit.
 pub fn strip_accidental_markdown_fence(raw: &str) -> &str {
-    let trimmed = raw.trim();
-    if let Some(rest) = trimmed
-        .strip_prefix("```markdown\n")
-        .or_else(|| trimmed.strip_prefix("```md\n"))
-        .or_else(|| trimmed.strip_prefix("```markdown\r\n"))
-        .or_else(|| trimmed.strip_prefix("```md\r\n"))
-        && let Some(inner) = rest.strip_suffix("\n```")
-    {
-        return inner.trim();
+    strip_outer_markdown_fence(raw)
+}
+
+fn summarize_display_label(instruction: &str) -> String {
+    let first = instruction
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim();
+    let cleaned = first
+        .strip_prefix("目标：")
+        .or_else(|| first.strip_prefix("用户具体指令："))
+        .unwrap_or(first);
+    let mut out: String = cleaned.chars().take(16).collect();
+    if cleaned.chars().count() > 16 {
+        out.push('…');
     }
-    trimmed
+    if out.is_empty() {
+        "AI 写作".into()
+    } else {
+        out
+    }
 }
 
 /// Find the byte end of the first complete sentence or clause in `text`.

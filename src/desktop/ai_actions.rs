@@ -16,6 +16,7 @@ pub(super) struct WriterAiJob {
     pub generation: u64,
     pub extra_system: String,
     pub messages: Vec<ChatMessage>,
+    pub temperature_cap: Option<f32>,
     pub abort: AbortHandle,
     pub ghost_mode: bool,
 }
@@ -319,6 +320,7 @@ impl Workbench {
             generation,
             extra_system,
             messages,
+            temperature_cap,
             abort,
             ghost_mode,
         } = job;
@@ -341,6 +343,7 @@ impl Workbench {
                     Some(&extra_system),
                     ghost_mode,
                     max_tokens,
+                    temperature_cap,
                     &worker_abort,
                     &mut |ev| match ev {
                         StreamEvent::Delta(s) => {
