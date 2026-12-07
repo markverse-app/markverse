@@ -2368,6 +2368,7 @@ impl Workbench {
                         UiButton::new("upd-open-releases-web", t.upd_open_release_page, fp)
                             .scale(ButtonScale::Sm)
                             .tone(ButtonTone::Ghost)
+                            .icon("link")
                             .on_click(cx.listener(move |_, _, _, c| {
                                 c.open_url(web_url);
                             })),
@@ -2478,10 +2479,14 @@ impl Workbench {
                                                 .px(px(6.))
                                                 .py(px(1.))
                                                 .rounded_full()
-                                                .bg(rgb(fp.ink))
+                                                .bg(fp.accent_soft(if fp.dark {
+                                                    0.22
+                                                } else {
+                                                    0.12
+                                                }))
                                                 .text_size(px(10.))
                                                 .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(rgb(fp.paper))
+                                                .text_color(rgb(fp.accent))
                                                 .child("NEW"),
                                         )
                                     })
@@ -3386,9 +3391,10 @@ impl Workbench {
                             .items_center()
                             .gap(px(8.))
                             .child(
-                                Button::new("uc-open-page")
-                                    .outline()
-                                    .label(t.upd_open_release_page)
+                                UiButton::new("uc-open-page", t.upd_open_release_page, fp)
+                                    .scale(ButtonScale::Sm)
+                                    .tone(ButtonTone::Secondary)
+                                    .icon("link")
                                     .on_click(cx.listener(move |_, _, _, c| {
                                         c.open_url(&release_page_url);
                                     })),
