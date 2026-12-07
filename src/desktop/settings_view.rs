@@ -19,13 +19,13 @@ use crate::preferences::{
 use crate::updater::{CURRENT_VERSION, SemVer, UpdateSource, find_latest_update, format_bytes};
 use gpui_kit::{
     component::{
-        Sizable,
+        ActiveTheme, Disableable, Sizable,
         button::{Button, ButtonVariants},
         collapsible::Collapsible,
         group_box::{GroupBox, GroupBoxVariants},
         progress::Progress,
         scroll::ScrollableElement,
-        tag::Tag,
+        spinner::Spinner,
     },
     prelude::*,
     *,
@@ -2102,31 +2102,58 @@ impl Workbench {
                     UpdateDownloadState::Downloading { .. }
                 );
 
-                let status_badge: AnyElement = if self.update.checking {
-                    Tag::info().small().child(t.upd_checking).into_any_element()
+                let status_note: AnyElement = if self.update.checking {
+                    div().into_any_element()
                 } else if let Some(ref tag) = latest_tag {
-                    Tag::primary()
-                        .small()
+                    div()
+                        .px(px(8.))
+                        .py(px(2.))
+                        .rounded_full()
+                        .bg(fp.accent_soft(if fp.dark { 0.24 } else { 0.14 }))
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(fp.accent))
                         .child(format!("{} {tag}", t.upd_new_available))
                         .into_any_element()
                 } else if self.update.fetched_source.is_some() && self.update.error.is_none() {
-                    Tag::success()
-                        .small()
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(fp.muted))
                         .child(t.upd_up_to_date)
                         .into_any_element()
                 } else {
                     div().into_any_element()
                 };
 
-                let mut action_row = div().flex().items_center().gap(px(8.));
-                action_row = action_row.child(
+                let check_btn: AnyElement = if self.update.checking {
+                    Button::new("upd-check-btn")
+                        .outline()
+                        .h(px(28.))
+                        .px(px(10.))
+                        .rounded(px(7.))
+                        .disabled(true)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .text_size(px(12.))
+                                .text_color(rgb(fp.muted))
+                                .child(Spinner::new().xsmall())
+                                .child(t.upd_check_now),
+                        )
+                        .into_any_element()
+                } else {
                     UiButton::new("upd-check-btn", t.upd_check_now, fp)
                         .scale(ButtonScale::Sm)
                         .tone(ButtonTone::Secondary)
                         .icon("refresh")
-                        .disabled(self.update.checking || is_downloading)
-                        .on_click(cx.listener(|s, _, _, c| s.check_for_updates(c))),
-                );
+                        .disabled(is_downloading)
+                        .on_click(cx.listener(|s, _, _, c| s.check_for_updates(c)))
+                        .into_any_element()
+                };
+
+                let mut action_row = div().flex().items_center().gap(px(8.)).child(check_btn);
 
                 match &self.update.download {
                     UpdateDownloadState::Ready(path) => {
@@ -2187,7 +2214,7 @@ impl Workbench {
                                         .text_color(rgb(fp.ink))
                                         .child(format!("MarkVerse v{CURRENT_VERSION}")),
                                 )
-                                .child(status_badge),
+                                .child(status_note),
                         )
                         .child(action_row),
                 );
@@ -2266,14 +2293,13 @@ impl Workbench {
                 }
 
                 // ── Update Source & Channel ─────────────────────────────────
-                let source_desc = format!("{} · {}", t.upd_source_desc, source.host_label());
                 let config_group = setting_group(
                     "set-grp-update-config",
                     Some(t.set_sec_update_config.into()),
                 )
                 .child(setting_row(
                     t.upd_source_label,
-                    source_desc,
+                    t.upd_source_desc,
                     fp,
                     UiSegmented::render(
                         "update-source",
@@ -2315,17 +2341,10 @@ impl Workbench {
                     .justify_between()
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(fp.muted))
-                                    .child(t.set_sec_changelog),
-                            )
-                            .child(Tag::secondary().xsmall().child(source.host_label())),
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(fp.muted))
+                            .child(t.set_sec_changelog),
                     )
                     .child(
                         UiButton::new("upd-open-releases-web", t.upd_open_release_page, fp)
@@ -2424,28 +2443,56 @@ impl Workbench {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(13.))
+                                                    .font_family(
+                                                        cx.theme().mono_font_family.clone(),
+                                                    )
+                                                    .text_size(px(12.5))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(rgb(fp.ink))
                                                     .child(rel.tag_name.clone()),
                                             )
                                             .when(is_latest, |d| {
                                                 d.child(
-                                                    Tag::primary()
-                                                        .xsmall()
-                                                        .child(t.upd_badge_latest),
+                                                    div()
+                                                        .px(px(6.))
+                                                        .py(px(1.))
+                                                        .rounded_full()
+                                                        .bg(rgb(fp.ink))
+                                                        .text_size(px(10.))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(rgb(fp.paper))
+                                                        .child("NEW"),
                                                 )
                                             })
                                             .when(is_current, |d| {
                                                 d.child(
-                                                    Tag::success()
-                                                        .xsmall()
+                                                    div()
+                                                        .px(px(6.))
+                                                        .py(px(1.))
+                                                        .rounded_full()
+                                                        .bg(fp.accent_soft(if fp.dark {
+                                                            0.24
+                                                        } else {
+                                                            0.14
+                                                        }))
+                                                        .text_size(px(10.))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(rgb(fp.accent))
                                                         .child(t.upd_badge_current),
                                                 )
                                             })
                                             .when(rel.prerelease, |d| {
                                                 d.child(
-                                                    Tag::warning().xsmall().child(t.upd_badge_beta),
+                                                    div()
+                                                        .px(px(6.))
+                                                        .py(px(1.))
+                                                        .rounded_full()
+                                                        .bg(rgb(fp.rail))
+                                                        .border_1()
+                                                        .border_color(rgb(fp.edge))
+                                                        .text_size(px(10.))
+                                                        .text_color(rgb(fp.muted))
+                                                        .child(t.upd_badge_beta),
                                                 )
                                             }),
                                     ),

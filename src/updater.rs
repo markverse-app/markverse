@@ -22,7 +22,7 @@ pub const GITHUB_RELEASES_API: &str =
 pub const GITHUB_RELEASES_WEB: &str = "https://github.com/markverse-app/markverse/releases";
 
 pub const CNB_RELEASES_API: &str =
-    "https://api.cnb.cool/xddcode/markverse/-/releases?page=1&page_size=20";
+    "https://cnb.cool/xddcode/markverse/-/releases?page=1&page_size=20";
 pub const CNB_RELEASES_WEB: &str = "https://cnb.cool/xddcode/markverse/-/releases";
 const CNB_ORIGIN: &str = "https://cnb.cool";
 
@@ -243,6 +243,11 @@ pub fn parse_releases_json(source: UpdateSource, raw: &str) -> Result<Vec<Releas
         let tag_name = item
             .get("tag_name")
             .and_then(Value::as_str)
+            .or_else(|| {
+                item.get("tag_ref")
+                    .and_then(Value::as_str)
+                    .map(|r| r.strip_prefix("refs/tags/").unwrap_or(r))
+            })
             .unwrap_or("")
             .trim()
             .to_owned();
@@ -251,6 +256,7 @@ pub fn parse_releases_json(source: UpdateSource, raw: &str) -> Result<Vec<Releas
         }
         let name = item
             .get("name")
+            .or_else(|| item.get("title"))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -421,9 +427,14 @@ pub fn fetch_releases_blocking(source: UpdateSource) -> Result<Vec<ReleaseInfo>,
         .build()
         .into();
 
+    let accept = match source {
+        UpdateSource::GitHub => "application/vnd.github+json",
+        UpdateSource::Cnb => "application/vnd.cnb.web+json",
+    };
+
     let mut resp = agent
         .get(source.releases_api_url())
-        .header("Accept", "application/json")
+        .header("Accept", accept)
         .header(
             "User-Agent",
             concat!("MarkVerse/", env!("CARGO_PKG_VERSION")),
@@ -891,23 +902,25 @@ mod tests {
         let win = select_platform_asset(&parsed[0].assets, "windows", "x86_64").unwrap();
         assert!(win.name.ends_with("-setup.exe"));
 
-        let cnb = r#"[
-            {
-                "tag_name": "v0.2.0",
-                "name": "MarkVerse v0.2.0",
-                "body": "CNB release notes",
-                "is_prerelease": false,
-                "is_draft": false,
-                "created_at": "2026-12-08T08:00:00Z",
-                "assets": [
-                    {
-                        "name": "MarkVerse-v0.2.0-macos-arm64.dmg",
-                        "path": "/xddcode/markverse/-/releases/download/v0.2.0/MarkVerse-v0.2.0-macos-arm64.dmg",
-                        "size_in_byte": 9876543
-                    }
-                ]
-            }
-        ]"#;
+        let cnb = r###"{
+            "releases": [
+                {
+                    "tag_ref": "refs/tags/v0.2.0",
+                    "title": "MarkVerse v0.2.0",
+                    "body": "CNB release notes",
+                    "is_prerelease": false,
+                    "is_draft": false,
+                    "published_at": "2026-12-08T08:00:00Z",
+                    "assets": [
+                        {
+                            "name": "MarkVerse-v0.2.0-macos-arm64.dmg",
+                            "path": "/xddcode/markverse/-/releases/download/v0.2.0/MarkVerse-v0.2.0-macos-arm64.dmg",
+                            "size_in_byte": 9876543
+                        }
+                    ]
+                }
+            ]
+        }"###;
         let parsed_cnb = parse_releases_json(UpdateSource::Cnb, cnb).unwrap();
         assert_eq!(parsed_cnb.len(), 1);
         assert_eq!(
