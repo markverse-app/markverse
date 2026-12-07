@@ -19,7 +19,8 @@ use crate::preferences::{
 use gpui_kit::{
     component::{
         Sizable,
-        button::{Button, ButtonCustomVariant, ButtonVariants},
+        button::{Button, ButtonVariants},
+        group_box::{GroupBox, GroupBoxVariants},
         scroll::ScrollableElement,
     },
     prelude::*,
@@ -37,6 +38,7 @@ enum FontOptionAction {
     AiProvider(AiProviderPresetId),
     AiPrimaryModel(String),
     AiFastModel(String),
+    Language(UiLanguage),
 }
 
 struct FontOptionItem {
@@ -103,6 +105,33 @@ fn setting_row(
         .child(div().flex_shrink_0().child(control))
 }
 
+/// GPUI Kit [`GroupBox`] configured for Settings sections (outlined card with
+/// compact internal padding so [`setting_row`] dividers align cleanly).
+fn setting_group(id: impl Into<ElementId>, title: Option<SharedString>) -> GroupBox {
+    let mut content = StyleRefinement::default();
+    content.padding.left = Some(px(14.).into());
+    content.padding.right = Some(px(14.).into());
+    content.padding.top = Some(px(2.).into());
+    content.padding.bottom = Some(px(2.).into());
+    content.gap.width = Some(px(0.).into());
+    content.gap.height = Some(px(0.).into());
+
+    let mut title_style = StyleRefinement::default();
+    title_style.text.font_size = Some(px(11.5).into());
+
+    let mut gb = GroupBox::new()
+        .id(id)
+        .outline()
+        .mt(px(10.))
+        .gap(px(6.))
+        .title_style(title_style)
+        .content_style(content);
+    if let Some(title) = title {
+        gb = gb.title(title);
+    }
+    gb
+}
+
 fn section_heading(title: impl Into<SharedString>, p: Palette) -> Div {
     div()
         .pt(px(12.))
@@ -118,7 +147,7 @@ fn section_heading(title: impl Into<SharedString>, p: Palette) -> Div {
 
 impl Workbench {
     fn build_font_menu_rows(&self, target: FontPickerTarget, cx: &App) -> Vec<FontMenuRow> {
-        let en = self.prefs.language == UiLanguage::En;
+        let t = crate::i18n::t(self.prefs.language);
         let raw_query = self.font_search.read(cx).value().trim().to_owned();
         let query = raw_query.to_lowercase();
         let matches_query = |label: &str, hint: &str| -> bool {
@@ -129,10 +158,27 @@ impl Workbench {
 
         // Non-font Settings dropdowns share the same crisp anchored searchable popover!
         match target {
+            FontPickerTarget::Language => {
+                let mut rows = Vec::new();
+                for lang in UiLanguage::ALL {
+                    let lbl = lang.native_name();
+                    let hint = lang.as_str();
+                    if matches_query(lbl, hint) {
+                        rows.push(FontMenuRow::Item(FontOptionItem {
+                            label: lbl.into(),
+                            hint: Some(hint.into()),
+                            preview_font: None,
+                            selected: self.prefs.language == lang,
+                            action: FontOptionAction::Language(lang),
+                        }));
+                    }
+                }
+                return rows;
+            }
             FontPickerTarget::S3Preset => {
                 let mut rows = Vec::new();
                 for preset in S3_PRESETS {
-                    let lbl = if en { preset.label_en } else { preset.label_zh };
+                    let lbl = t.s3_preset_label(preset.id);
                     let hint = preset.default_region;
                     if matches_query(lbl, hint) {
                         rows.push(FontMenuRow::Item(FontOptionItem {
@@ -157,21 +203,14 @@ impl Workbench {
                     .iter()
                     .filter(|p| p.requires_api_key)
                     .filter(|p| {
-                        let lbl = if en { p.label_en } else { p.label_zh };
+                        let lbl = t.ai_preset_label(p.id);
                         matches_query(lbl, proto_label(p.protocol))
                     })
                     .collect();
                 if !cloud.is_empty() {
-                    rows.push(FontMenuRow::Section(
-                        if en {
-                            "Cloud Providers"
-                        } else {
-                            "云端主流服务商"
-                        }
-                        .into(),
-                    ));
+                    rows.push(FontMenuRow::Section(t.set_ai_cloud_providers.into()));
                     for preset in cloud {
-                        let lbl = if en { preset.label_en } else { preset.label_zh };
+                        let lbl = t.ai_preset_label(preset.id);
                         rows.push(FontMenuRow::Item(FontOptionItem {
                             label: lbl.into(),
                             hint: Some(proto_label(preset.protocol).into()),
@@ -185,21 +224,14 @@ impl Workbench {
                     .iter()
                     .filter(|p| !p.requires_api_key)
                     .filter(|p| {
-                        let lbl = if en { p.label_en } else { p.label_zh };
+                        let lbl = t.ai_preset_label(p.id);
                         matches_query(lbl, proto_label(p.protocol))
                     })
                     .collect();
                 if !local.is_empty() {
-                    rows.push(FontMenuRow::Section(
-                        if en {
-                            "Local & Custom"
-                        } else {
-                            "本地与自定义"
-                        }
-                        .into(),
-                    ));
+                    rows.push(FontMenuRow::Section(t.set_ai_local_custom.into()));
                     for preset in local {
-                        let lbl = if en { preset.label_en } else { preset.label_zh };
+                        let lbl = t.ai_preset_label(preset.id);
                         rows.push(FontMenuRow::Item(FontOptionItem {
                             label: lbl.into(),
                             hint: Some(proto_label(preset.protocol).into()),
@@ -223,11 +255,7 @@ impl Workbench {
                 };
                 let mut rows = Vec::new();
                 if is_fast {
-                    let lbl = if en {
-                        "Same as Primary (Default)"
-                    } else {
-                        "同主模型（默认）"
-                    };
+                    let lbl = t.set_ai_same_as_primary;
                     if matches_query(lbl, "") {
                         rows.push(FontMenuRow::Item(FontOptionItem {
                             label: lbl.into(),
@@ -252,14 +280,10 @@ impl Workbench {
                 let exact_match = !raw_query.is_empty()
                     && source.iter().any(|m| m.eq_ignore_ascii_case(&raw_query));
                 if !raw_query.is_empty() && !exact_match {
-                    let custom_lbl = if en {
-                        format!("Use custom model \"{raw_query}\"")
-                    } else {
-                        format!("使用自定义模型「{raw_query}」")
-                    };
+                    let custom_lbl = t.set_use_custom_model(&raw_query);
                     rows.push(FontMenuRow::Item(FontOptionItem {
                         label: custom_lbl.into(),
-                        hint: Some(if en { "Custom" } else { "自定义" }.into()),
+                        hint: Some(t.custom_badge.into()),
                         preview_font: None,
                         selected: false,
                         action: if is_fast {
@@ -277,15 +301,9 @@ impl Workbench {
                 if !filtered.is_empty() {
                     rows.push(FontMenuRow::Section(
                         if has_fetched {
-                            if en {
-                                format!("Fetched from Provider ({})", filtered.len())
-                            } else {
-                                format!("从服务商拉取的模型（{}）", filtered.len())
-                            }
-                        } else if en {
-                            "Recommended Models".into()
+                            t.set_fetched_models_section(filtered.len())
                         } else {
-                            "常用推荐模型".into()
+                            t.set_ai_recommended_models.into()
                         }
                         .into(),
                     ));
@@ -296,7 +314,7 @@ impl Workbench {
                         rows.push(FontMenuRow::Item(FontOptionItem {
                             label: m.clone().into(),
                             hint: if is_def {
-                                Some(if en { "Default" } else { "默认" }.into())
+                                Some(t.default_badge.into())
                             } else {
                                 None
                             },
@@ -310,14 +328,7 @@ impl Workbench {
                         }));
                     }
                     if total > cap {
-                        rows.push(FontMenuRow::Hint(
-                            if en {
-                                format!("Type above to filter all {total} models…")
-                            } else {
-                                format!("在上方输入关键词可筛选全部 {total} 个模型…")
-                            }
-                            .into(),
-                        ));
+                        rows.push(FontMenuRow::Hint(t.set_filter_models_hint(total).into()));
                     }
                 }
                 return rows;
@@ -339,7 +350,7 @@ impl Workbench {
         match target {
             FontPickerTarget::Ui => {
                 let def = default_ui_font(cx);
-                let lbl = if en { "Default" } else { "默认" };
+                let lbl = t.default_badge;
                 if matches_query(lbl, def.as_ref()) {
                     rows.push(FontMenuRow::Item(FontOptionItem {
                         label: lbl.into(),
@@ -352,23 +363,15 @@ impl Workbench {
             }
             FontPickerTarget::Prose => {
                 let presets: [(ProseFont, &str, SharedString); 3] = [
-                    (
-                        ProseFont::System,
-                        if en { "Default" } else { "默认" },
-                        default_prose_font(cx),
-                    ),
+                    (ProseFont::System, t.default_badge, default_prose_font(cx)),
                     (
                         ProseFont::Serif,
-                        if en {
-                            "Editorial Serif"
-                        } else {
-                            "衬线阅读"
-                        },
+                        t.set_font_editorial_serif,
                         default_serif_font(cx),
                     ),
                     (
                         ProseFont::Mono,
-                        if en { "Monospace" } else { "等宽字体" },
+                        t.set_font_mono,
                         resolve_code_font(&self.prefs.code_font_family, cx),
                     ),
                 ];
@@ -387,7 +390,7 @@ impl Workbench {
             }
             FontPickerTarget::Code => {
                 let def = default_mono_font(cx);
-                let lbl = if en { "Default" } else { "默认" };
+                let lbl = t.default_badge;
                 if matches_query(lbl, def.as_ref()) {
                     rows.push(FontMenuRow::Item(FontOptionItem {
                         label: lbl.into(),
@@ -420,9 +423,7 @@ impl Workbench {
             .filter(|name| query.is_empty() || name.to_lowercase().contains(&query))
             .collect();
         if !matched_curated.is_empty() {
-            rows.push(FontMenuRow::Section(
-                if en { "Recommended" } else { "推荐字体" }.into(),
-            ));
+            rows.push(FontMenuRow::Section(t.set_font_recommended.into()));
             for name in matched_curated {
                 let owned = name.to_owned();
                 rows.push(FontMenuRow::Item(FontOptionItem {
@@ -447,12 +448,7 @@ impl Workbench {
         let cap = if query.is_empty() { 80 } else { 120 };
         if !remaining.is_empty() {
             rows.push(FontMenuRow::Section(
-                if en {
-                    format!("All System Fonts ({})", all_installed.len())
-                } else {
-                    format!("全部系统字体（本机共 {} 款）", all_installed.len())
-                }
-                .into(),
+                t.set_all_system_fonts(all_installed.len()).into(),
             ));
             for name in remaining.into_iter().take(cap) {
                 rows.push(FontMenuRow::Item(FontOptionItem {
@@ -465,18 +461,7 @@ impl Workbench {
             }
             if total_remaining > cap {
                 rows.push(FontMenuRow::Hint(
-                    if en {
-                        format!(
-                            "Type above to filter all {} installed fonts…",
-                            all_installed.len()
-                        )
-                    } else {
-                        format!(
-                            "在上方输入关键词可筛选本机全部 {} 款字体…",
-                            all_installed.len()
-                        )
-                    }
-                    .into(),
+                    t.set_filter_fonts_hint(all_installed.len()).into(),
                 ));
             }
         }
@@ -511,6 +496,10 @@ impl Workbench {
                 FontOptionAction::AiProvider(preset) => self.select_ai_preset(preset, w, c),
                 FontOptionAction::AiPrimaryModel(m) => self.apply_ai_model_name(m, false, c),
                 FontOptionAction::AiFastModel(m) => self.apply_ai_model_name(m, true, c),
+                FontOptionAction::Language(lang) => {
+                    self.font_picker = None;
+                    self.set_language(lang, w, c);
+                }
             }
             w.focus(&self.panel_focus, c);
         }
@@ -522,19 +511,15 @@ impl Workbench {
         title: &'static str,
         desc: &'static str,
         fp: Palette,
-        en: bool,
         cx: &mut Context<Self>,
     ) -> Div {
+        let t = crate::i18n::t(self.prefs.language);
         let open = self.font_picker == Some(target);
         let (trigger_id, label, preview): (&'static str, String, SharedString) = match target {
             FontPickerTarget::Ui => {
                 let resolved = resolve_ui_font(&self.prefs.ui_font, cx);
                 let label = if self.prefs.ui_font.is_empty() {
-                    if en {
-                        format!("Default ({resolved})")
-                    } else {
-                        format!("默认（{resolved}）")
-                    }
+                    t.set_font_default_resolved(resolved.as_ref())
                 } else {
                     self.prefs.ui_font.clone()
                 };
@@ -551,27 +536,9 @@ impl Workbench {
                     self.prefs.prose_font_family.clone()
                 } else {
                     match self.prefs.prose_font {
-                        ProseFont::System => {
-                            if en {
-                                format!("Default ({resolved})")
-                            } else {
-                                format!("默认（{resolved}）")
-                            }
-                        }
-                        ProseFont::Serif => {
-                            if en {
-                                format!("Editorial Serif ({resolved})")
-                            } else {
-                                format!("衬线阅读（{resolved}）")
-                            }
-                        }
-                        ProseFont::Mono => {
-                            if en {
-                                format!("Monospace ({resolved})")
-                            } else {
-                                format!("等宽字体（{resolved}）")
-                            }
-                        }
+                        ProseFont::System => t.set_font_default_resolved(resolved.as_ref()),
+                        ProseFont::Serif => t.set_font_serif_resolved(resolved.as_ref()),
+                        ProseFont::Mono => t.set_font_mono_resolved(resolved.as_ref()),
                     }
                 };
                 ("font-picker-prose", label, resolved)
@@ -579,11 +546,7 @@ impl Workbench {
             _ => {
                 let resolved = resolve_code_font(&self.prefs.code_font_family, cx);
                 let label = if self.prefs.code_font_family.is_empty() {
-                    if en {
-                        format!("Default ({resolved})")
-                    } else {
-                        format!("默认（{resolved}）")
-                    }
+                    t.set_font_default_resolved(resolved.as_ref())
                 } else {
                     self.prefs.code_font_family.clone()
                 };
@@ -610,7 +573,7 @@ impl Workbench {
     ) -> AnyElement {
         let base = self.p();
         let fp = base.floating();
-        let en = self.prefs.language == UiLanguage::En;
+        let t = crate::i18n::t(self.prefs.language);
         let viewport = window.viewport_size();
         let modal_w = (viewport.width - px(56.)).min(px(780.)).max(px(620.));
         let modal_h = (viewport.height - px(64.)).min(px(560.)).max(px(420.));
@@ -620,59 +583,15 @@ impl Workbench {
             (1. - progress) * if interactive { -5. } else { -2. }
         };
 
-        let tabs: [(&str, &str, &str); 7] = if en {
-            [
-                (
-                    "appearance",
-                    "Appearance",
-                    "Light/Dark mode, 8 paired themes & language",
-                ),
-                (
-                    "paragraph",
-                    "Fonts & Typography",
-                    "UI font, editor prose, code font, sizes & rhythm",
-                ),
-                ("read", "Reading", "Preview defaults, TOC & file shelf"),
-                ("edit", "Writing", "Focus, quiet chrome & editing habits"),
-                (
-                    "image",
-                    "Images & Media",
-                    "Local asset folder, S3 object storage & remote image cache",
-                ),
-                (
-                    "sparkles",
-                    "AI Assistant",
-                    "Multi-provider streaming models, OS Keyring & live probe",
-                ),
-                ("folder", "Files & Keys", "Line endings, reset & shortcuts"),
-            ]
-        } else {
-            [
-                (
-                    "appearance",
-                    "外观与主题",
-                    "明暗模式、8 套日夜双生主题与语言",
-                ),
-                (
-                    "paragraph",
-                    "字体与排版",
-                    "界面字体、正文字体、代码字体、字号与行高",
-                ),
-                ("read", "阅读与预览", "打开默认模式、进度线、目录与书架"),
-                ("edit", "写作体验", "落笔隐退、段落聚焦、打字机与缩进"),
-                (
-                    "image",
-                    "图片与资源",
-                    "本地存储规则、S3 图床配置与远程图片自动缓存",
-                ),
-                (
-                    "sparkles",
-                    "AI 助手",
-                    "多厂商模型预设、系统密钥链安全存密与流式连通性测试",
-                ),
-                ("folder", "文件与快捷键", "换行符、恢复默认与常用快捷键"),
-            ]
-        };
+        let tabs: [(&str, &str, &str); 7] = [
+            ("appearance", t.set_tab_appearance, t.set_tab_appearance_sub),
+            ("paragraph", t.set_tab_typography, t.set_tab_typography_sub),
+            ("read", t.set_tab_reading, t.set_tab_reading_sub),
+            ("edit", t.set_tab_writing, t.set_tab_writing_sub),
+            ("image", t.set_tab_media, t.set_tab_media_sub),
+            ("sparkles", t.set_tab_ai, t.set_tab_ai_sub),
+            ("folder", t.set_tab_files, t.set_tab_files_sub),
+        ];
 
         let active_tab = self.settings_tab.min(tabs.len() - 1);
         let (_, tab_title, tab_subtitle) = tabs[active_tab];
@@ -704,7 +623,7 @@ impl Workbench {
                             .text_size(px(14.))
                             .font_weight(FontWeight::NORMAL)
                             .text_color(rgb(base.ink))
-                            .child(if en { "Settings" } else { "设置" }),
+                            .child(t.settings),
                     )
                     .child(
                         div()
@@ -728,27 +647,16 @@ impl Workbench {
             } else {
                 transparent_black()
             };
-            let hover_bg: Hsla = if selected {
-                rgb(base.nav_selected_hover_bg(true)).into()
-            } else {
-                rgb(base.hover).into()
-            };
-            let active_bg: Hsla = rgb(base.pressed).into();
             nav = nav.child(
                 Button::new(("settings-tab", idx))
+                    .ghost()
                     .h(px(34.))
                     .w_full()
                     .px(px(10.))
                     .rounded(px(7.))
                     .justify_start()
-                    .custom(
-                        ButtonCustomVariant::new(cx)
-                            .color(row_bg)
-                            .foreground(rgb(if selected { base.ink } else { base.muted }).into())
-                            .hover(hover_bg)
-                            .active(active_bg),
-                    )
                     .bg(row_bg)
+                    .text_color(rgb(if selected { base.ink } else { base.muted }))
                     .child(
                         div()
                             .w_full()
@@ -786,25 +694,13 @@ impl Workbench {
         }
 
         nav = nav.child(div().flex_1()).child(
-            UiButton::new(
-                "settings-reset-nav",
-                if en {
-                    "Reset defaults"
-                } else {
-                    "恢复默认设置"
-                },
-                base,
-            )
-            .tone(ButtonTone::Ghost)
-            .scale(ButtonScale::Md)
-            .icon("refresh")
-            .full_width()
-            .tooltip(if en {
-                "Restore all preferences to recommended defaults"
-            } else {
-                "将全部设置恢复为推荐默认值"
-            })
-            .on_click(cx.listener(|s, _, w, c| s.reset_preferences(w, c))),
+            UiButton::new("settings-reset-nav", t.set_reset_defaults, base)
+                .tone(ButtonTone::Ghost)
+                .scale(ButtonScale::Md)
+                .icon("refresh")
+                .full_width()
+                .tooltip(t.set_reset_tooltip)
+                .on_click(cx.listener(|s, _, w, c| s.reset_preferences(w, c))),
         );
 
         // ── Right Scrollable Content ────────────────────────────────────────
@@ -822,34 +718,29 @@ impl Workbench {
         match active_tab {
             0 => {
                 // ── Tab 0: 外观与主题（明暗模式 × 8 套日夜双生配色主题）─────────
+                let lang_trigger = UiSelectTrigger::new(
+                    "ui-lang-select",
+                    self.prefs.language.native_name(),
+                    self.font_picker == Some(FontPickerTarget::Language),
+                    self.font_picker_anchors[FontPickerTarget::Language.index()].clone(),
+                    fp,
+                )
+                .width(184.)
+                .on_click(cx.listener(|s, _, w, c| {
+                    s.toggle_font_picker(FontPickerTarget::Language, w, c);
+                }));
                 body = body
                     .child(setting_row(
-                        if en {
-                            "Appearance mode"
-                        } else {
-                            "外观模式"
-                        },
-                        if en {
-                            "Each theme family ships with a dedicated Light and Dark edition"
-                        } else {
-                            "每套配色主题均内置专属浅色与深色双生版本，随模式无缝切换"
-                        },
+                        t.set_appearance_mode,
+                        t.set_appearance_mode_desc,
                         fp,
                         UiSegmented::render(
                             "appearance-mode",
-                            if en {
-                                &[
-                                    ("Light", AppearanceMode::Light),
-                                    ("Dark", AppearanceMode::Dark),
-                                    ("System", AppearanceMode::System),
-                                ]
-                            } else {
-                                &[
-                                    ("浅色", AppearanceMode::Light),
-                                    ("深色", AppearanceMode::Dark),
-                                    ("跟随系统", AppearanceMode::System),
-                                ]
-                            },
+                            &[
+                                (t.set_mode_light, AppearanceMode::Light),
+                                (t.set_mode_dark, AppearanceMode::Dark),
+                                (t.set_mode_system, AppearanceMode::System),
+                            ],
                             self.prefs.appearance,
                             fp,
                             |s, mode, w, c| s.set_appearance(mode, w, c),
@@ -857,66 +748,34 @@ impl Workbench {
                             cx,
                         ),
                     ))
-                    .child(section_heading(
-                        if en {
-                            if self.dark {
-                                "Theme Palettes (Dark edition)"
-                            } else {
-                                "Theme Palettes (Light edition)"
-                            }
-                        } else if self.dark {
-                            "配色主题（当前预览：深色版）"
-                        } else {
-                            "配色主题（当前预览：浅色版）"
-                        },
-                        fp,
-                    ))
-                    .child(self.theme_swatch_grid(en, cx))
-                    .child(setting_row(
-                        if en {
-                            "Custom Themes"
-                        } else {
-                            "自定义主题"
-                        },
-                        if en {
-                            "Drop .toml palette files into the themes folder and restart MarkVerse"
-                        } else {
-                            "将 .toml 配色文件放入主题目录后重启生效（附示例模板）"
-                        },
-                        fp,
-                        UiButton::new(
-                            "settings-open-themes-dir",
-                            if en {
-                                "Open Folder"
-                            } else {
-                                "打开主题目录"
-                            },
-                            fp,
+                    .child(
+                        setting_group(
+                            "set-grp-palette",
+                            Some(
+                                if self.dark {
+                                    t.set_palette_dark
+                                } else {
+                                    t.set_palette_light
+                                }
+                                .into(),
+                            ),
                         )
-                        .scale(ButtonScale::Sm)
-                        .tone(ButtonTone::Secondary)
-                        .icon("folder")
-                        .on_click(cx.listener(|s, _, _, c| s.open_custom_themes_folder(c))),
-                    ))
-                    .child(div().h(px(6.)))
-                    .child(setting_row(
-                        if en { "Language" } else { "界面语言" },
-                        if en {
-                            "Choose display language for menus and settings"
-                        } else {
-                            "选择界面与设置页的显示语言"
-                        },
-                        fp,
-                        UiSegmented::render(
-                            "ui-lang",
-                            &[("简体中文", UiLanguage::ZhCn), ("English", UiLanguage::En)],
-                            self.prefs.language,
+                        .child(div().py(px(10.)).child(self.theme_swatch_grid(cx)))
+                        .child(setting_row(
+                            t.set_custom_themes,
+                            t.set_custom_themes_desc,
                             fp,
-                            |s, lang, _, c| s.set_language(lang, c),
-                            window,
-                            cx,
+                            UiButton::new("settings-open-themes-dir", t.set_open_themes_dir, fp)
+                                .scale(ButtonScale::Sm)
+                                .tone(ButtonTone::Secondary)
+                                .icon("folder")
+                                .on_click(cx.listener(|s, _, _, c| s.open_custom_themes_folder(c))),
+                        ))
+                        .child(
+                            setting_row(t.set_language, t.set_language_desc, fp, lang_trigger)
+                                .border_b_0(),
                         ),
-                    ));
+                    );
             }
             1 => {
                 // ── Tab 1: 字体与排版（全部字体与排版统一归集）─────────────────
@@ -928,104 +787,70 @@ impl Workbench {
                 );
                 let resolved_code = resolve_code_font(&self.prefs.code_font_family, cx);
                 let preview_lh = f32::from(self.prefs.line_height_x100) / 100.;
+                let mut preview_content = StyleRefinement::default();
+                preview_content.padding.left = Some(px(14.).into());
+                preview_content.padding.right = Some(px(14.).into());
+                preview_content.padding.top = Some(px(12.).into());
+                preview_content.padding.bottom = Some(px(12.).into());
+                preview_content.gap.height = Some(px(7.).into());
                 body = body
-                    .child(section_heading(
-                        if en { "Interface" } else { "界面字体" },
-                        fp,
-                    ))
-                    .child(self.font_trigger_row(
-                        FontPickerTarget::Ui,
-                        if en { "Interface font" } else { "界面字体" },
-                        if en {
-                            "Controls sidebar, titlebar, menus and dialogs independently of prose"
-                        } else {
-                            "控制侧边栏、顶栏、菜单与设置字体，与编辑区正文互不干扰"
-                        },
-                        fp,
-                        en,
-                        cx,
-                    ))
-                    .child(setting_row(
-                        if en {
-                            "Interface font size"
-                        } else {
-                            "系统界面字号"
-                        },
-                        if en {
-                            "Scales menus, tabs, sidebar and TOC independently of prose"
-                        } else {
-                            "独立调整顶栏、侧边栏、目录与菜单字号，不影响正文排版"
-                        },
-                        fp,
-                        UiSegmented::render(
-                            "ui-scale",
-                            if en {
-                                &[("12px", 12u8), ("Default 13", 13u8), ("14px", 14u8)]
-                            } else {
-                                &[("紧凑 12", 12u8), ("默认 13", 13u8), ("舒适 14", 14u8)]
-                            },
-                            self.prefs.ui_scale,
-                            fp,
-                            |s, val, w, c| s.set_ui_scale(val, w, c),
-                            window,
-                            cx,
-                        ),
-                    ))
-                    .child(section_heading(
-                        if en {
-                            "Editor & Code Fonts"
-                        } else {
-                            "编辑区与代码字体"
-                        },
-                        fp,
-                    ))
-                    .child(self.font_trigger_row(
-                        FontPickerTarget::Prose,
-                        if en {
-                            "Editor prose font"
-                        } else {
-                            "编辑区正文字体"
-                        },
-                        if en {
-                            "Applies to Preview and Writing; searchable across all installed fonts"
-                        } else {
-                            "同时作用于预览与写作正文，支持搜索选用本机任意中英文及多语言字体"
-                        },
-                        fp,
-                        en,
-                        cx,
-                    ))
-                    .child(self.font_trigger_row(
-                        FontPickerTarget::Code,
-                        if en {
-                            "Code & monospace font"
-                        } else {
-                            "代码与源码字体"
-                        },
-                        if en {
-                            "Used for code blocks, inline code and Markdown source mode"
-                        } else {
-                            "独立控制代码块、行内代码与源码编辑模式所使用的等宽字体"
-                        },
-                        fp,
-                        en,
-                        cx,
-                    ))
                     .child(
-                        div()
+                        setting_group("set-grp-interface", Some(t.set_sec_interface.into()))
+                            .child(self.font_trigger_row(
+                                FontPickerTarget::Ui,
+                                t.set_ui_font,
+                                t.set_ui_font_desc,
+                                fp,
+                                cx,
+                            ))
+                            .child(
+                                setting_row(
+                                    t.set_ui_scale,
+                                    t.set_ui_scale_desc,
+                                    fp,
+                                    UiSegmented::render(
+                                        "ui-scale",
+                                        &[
+                                            (t.set_scale_compact, 12u8),
+                                            (t.set_scale_default, 13u8),
+                                            (t.set_scale_comfortable, 14u8),
+                                        ],
+                                        self.prefs.ui_scale,
+                                        fp,
+                                        |s, val, w, c| s.set_ui_scale(val, w, c),
+                                        window,
+                                        cx,
+                                    ),
+                                )
+                                .border_b_0(),
+                            ),
+                    )
+                    .child(
+                        setting_group("set-grp-doc-fonts", Some(t.set_sec_doc_fonts.into()))
+                            .child(self.font_trigger_row(
+                                FontPickerTarget::Prose,
+                                t.set_prose_font,
+                                t.set_prose_font_desc,
+                                fp,
+                                cx,
+                            ))
+                            .child(
+                                self.font_trigger_row(
+                                    FontPickerTarget::Code,
+                                    t.set_code_font,
+                                    t.set_code_font_desc,
+                                    fp,
+                                    cx,
+                                )
+                                .border_b_0(),
+                            ),
+                    )
+                    .child(
+                        GroupBox::new()
+                            .id("set-font-preview")
+                            .fill()
                             .my(px(10.))
-                            .px(px(14.))
-                            .py(px(12.))
-                            .rounded(px(10.))
-                            .bg(rgb(base.rail))
-                            .border_1()
-                            .border_color(Hsla {
-                                a: 0.65,
-                                ..rgb(fp.edge).into()
-                            })
-                            .flex()
-                            .flex_col()
-                            .gap(px(7.))
+                            .content_style(preview_content)
                             .child(
                                 div()
                                     .flex()
@@ -1036,11 +861,7 @@ impl Workbench {
                                         a: 0.72,
                                         ..rgb(fp.muted).into()
                                     })
-                                    .child(if en {
-                                        "Live typography preview"
-                                    } else {
-                                        "实时排版预览"
-                                    })
+                                    .child(t.set_preview_label)
                                     .child(format!(
                                         "{} · {}px / {:.2}",
                                         resolved_prose, self.prose as u8, preview_lh
@@ -1052,11 +873,7 @@ impl Workbench {
                                     .text_size(px(self.prose.clamp(14., 20.)))
                                     .line_height(px(self.prose.clamp(14., 20.) * preview_lh))
                                     .text_color(rgb(fp.ink))
-                                    .child(if en {
-                                        "Effortless Markdown — clear hierarchy, calm rhythm, zero distraction."
-                                    } else {
-                                        "清朗纸面，落笔如水 · Effortless Markdown with calm rhythm."
-                                    }),
+                                    .child(t.set_preview_sample),
                             )
                             .child(
                                 div()
@@ -1077,320 +894,220 @@ impl Workbench {
                                     ),
                             ),
                     )
-                    .child(section_heading(
-                        if en {
-                            "Size & Rhythm"
-                        } else {
-                            "字号与版式"
-                        },
-                        fp,
-                    ))
-                    .child(setting_row(
-                        if en {
-                            "Editor font size"
-                        } else {
-                            "编辑区正文字号"
-                        },
-                        if en {
-                            "Range 14–24 px (default 16 px)"
-                        } else {
-                            "支持 14–24 px 精细调节（默认 16 px）"
-                        },
-                        fp,
-                        UiStepper::new(
-                            "smaller",
-                            "larger",
-                            format!("{} px", self.prose as u8),
-                            "减小字号",
-                            "增大字号",
-                            self.prose > 14.,
-                            self.prose < 24.,
-                            fp,
-                        )
-                        .on_dec(cx.listener(|s, _, _, c| s.resize_prose(-1., c)))
-                        .on_inc(cx.listener(|s, _, _, c| s.resize_prose(1., c))),
-                    ))
-                    .child(setting_row(
-                        if en { "Line height" } else { "正文行高" },
-                        if en {
-                            "Controls vertical breathing room between wrapped lines"
-                        } else {
-                            "控制长段文字的垂直呼吸节奏"
-                        },
-                        fp,
-                        UiSegmented::render(
-                            "line-height",
-                            if en {
-                                &[("1.5", 150u16), ("Default 1.68", 168u16), ("1.85", 185u16)]
-                            } else {
-                                &[
-                                    ("紧凑 1.5", 150u16),
-                                    ("默认 1.68", 168u16),
-                                    ("宽松 1.85", 185u16),
-                                ]
-                            },
-                            self.prefs.line_height_x100,
-                            fp,
-                            |s, lh, _, c| s.set_line_height(lh, c),
-                            window,
-                            cx,
-                        ),
-                    ))
-                    .child(setting_row(
-                        if en {
-                            "Code block font size"
-                        } else {
-                            "代码块字号"
-                        },
-                        if en {
-                            "Independent monospace size for code cards (default 14 px)"
-                        } else {
-                            "独立控制代码块卡片中的等宽字号（默认 14 px）"
-                        },
-                        fp,
-                        UiStepper::new(
-                            "code-smaller",
-                            "code-larger",
-                            format!("{} px", self.prefs.code_size),
-                            "减小代码字号",
-                            "增大代码字号",
-                            self.prefs.code_size > 12,
-                            self.prefs.code_size < 18,
-                            fp,
-                        )
-                        .on_dec(cx.listener(|s, _, _, c| s.resize_code(-1, c)))
-                        .on_inc(cx.listener(|s, _, _, c| s.resize_code(1, c))),
-                    ))
-                    .child(setting_row(
-                        if en {
-                            "Reading column width"
-                        } else {
-                            "页面阅读栏宽"
-                        },
-                        if en {
-                            "Maximum line measure for comfortable long-form reading"
-                        } else {
-                            "控制正文最大排版宽度，兼顾长文沉浸阅读与宽表格展示"
-                        },
-                        fp,
-                        UiSegmented::render(
-                            "col-width",
-                            if en {
-                                &[
-                                    ("640", 640u16),
-                                    ("Default 720", 720u16),
-                                    ("840", 840u16),
-                                    ("960", 960u16),
-                                ]
-                            } else {
-                                &[
-                                    ("紧凑 640", 640u16),
-                                    ("默认 720", 720u16),
-                                    ("宽松 840", 840u16),
-                                    ("宽幅 960", 960u16),
-                                ]
-                            },
-                            self.column as u16,
-                            fp,
-                            |s, w, _, c| s.set_column(f32::from(w), c),
-                            window,
-                            cx,
-                        ),
-                    ));
+                    .child(
+                        setting_group("set-grp-size-rhythm", Some(t.set_sec_size_rhythm.into()))
+                            .child(setting_row(
+                                t.set_prose_size,
+                                t.set_prose_size_desc,
+                                fp,
+                                UiStepper::new(
+                                    "smaller",
+                                    "larger",
+                                    format!("{} px", self.prose as u8),
+                                    t.set_dec_font_size,
+                                    t.set_inc_font_size,
+                                    self.prose > 14.,
+                                    self.prose < 24.,
+                                    fp,
+                                )
+                                .on_dec(cx.listener(|s, _, _, c| s.resize_prose(-1., c)))
+                                .on_inc(cx.listener(|s, _, _, c| s.resize_prose(1., c))),
+                            ))
+                            .child(setting_row(
+                                t.set_line_height,
+                                t.set_line_height_desc,
+                                fp,
+                                UiSegmented::render(
+                                    "line-height",
+                                    &[
+                                        (t.set_lh_compact, 150u16),
+                                        (t.set_lh_comfortable, 168u16),
+                                        (t.set_lh_relaxed, 185u16),
+                                    ],
+                                    self.prefs.line_height_x100,
+                                    fp,
+                                    |s, lh, _, c| s.set_line_height(lh, c),
+                                    window,
+                                    cx,
+                                ),
+                            ))
+                            .child(setting_row(
+                                t.set_code_size,
+                                t.set_code_size_desc,
+                                fp,
+                                UiStepper::new(
+                                    "code-smaller",
+                                    "code-larger",
+                                    format!("{} px", self.prefs.code_size),
+                                    t.set_dec_code_size,
+                                    t.set_inc_code_size,
+                                    self.prefs.code_size > 12,
+                                    self.prefs.code_size < 18,
+                                    fp,
+                                )
+                                .on_dec(cx.listener(|s, _, _, c| s.resize_code(-1, c)))
+                                .on_inc(cx.listener(|s, _, _, c| s.resize_code(1, c))),
+                            ))
+                            .child(
+                                setting_row(
+                                    t.set_column_width,
+                                    t.set_column_width_desc,
+                                    fp,
+                                    UiSegmented::render(
+                                        "col-width",
+                                        &[
+                                            (t.set_col_narrow, 640u16),
+                                            (t.set_col_standard, 720u16),
+                                            (t.set_col_wide, 840u16),
+                                            (t.set_col_full, 960u16),
+                                        ],
+                                        self.column as u16,
+                                        fp,
+                                        |s, w, _, c| s.set_column(f32::from(w), c),
+                                        window,
+                                        cx,
+                                    ),
+                                )
+                                .border_b_0(),
+                            ),
+                    );
             }
             2 => {
                 // ── Tab 2: 阅读与预览 ────────────────────────────────────────
-                body = body
-                    .child(setting_row(
-                        if en {
-                            "Open local files in Preview mode"
-                        } else {
-                            "打开本地文件默认进入只读预览"
-                        },
-                        if en {
-                            "Prevents accidental edits when opening desktop .md files"
-                        } else {
-                            "双击或拖入桌面 Markdown 文档时默认保护防误改，随时一键切写作"
-                        },
-                        fp,
-                        UiSwitch::new(
-                            "pref-open-preview",
-                            self.prefs.open_in_preview,
-                            "默认只读预览",
+                body = body.child(
+                    setting_group("set-grp-reading", None)
+                        .child(setting_row(
+                            t.set_open_preview,
+                            t.set_open_preview_desc,
                             fp,
-                        )
-                        .on_click(cx.listener(|s, _, _, c| s.toggle_open_in_preview(c))),
-                    ))
-                    .child(setting_row(
-                        if en {
-                            "Top reading progress line"
-                        } else {
-                            "预览顶部阅读进度线"
-                        },
-                        if en {
-                            "Shows a whisper-thin 1.5 px accent line while scrolling long docs"
-                        } else {
-                            "阅读长文档滚动时，在画布顶边显示 1.5px 极细主题色进度线"
-                        },
-                        fp,
-                        UiSwitch::new(
-                            "pref-reading-ribbon",
-                            self.prefs.reading_ribbon,
-                            "阅读进度线",
+                            UiSwitch::new(
+                                "pref-open-preview",
+                                self.prefs.open_in_preview,
+                                t.set_open_preview,
+                                fp,
+                            )
+                            .on_click(cx.listener(|s, _, _, c| s.toggle_open_in_preview(c))),
+                        ))
+                        .child(setting_row(
+                            t.set_reading_ribbon,
+                            t.set_reading_ribbon_desc,
                             fp,
-                        )
-                        .on_click(cx.listener(|s, _, _, c| s.toggle_reading_ribbon(c))),
-                    ))
-                    .child(setting_row(
-                        if en {
-                            "Auto-expand in-canvas TOC on wide windows"
-                        } else {
-                            "宽屏自动展开正文左侧目录"
-                        },
-                        if en {
-                            "Automatically docks the borderless outline when canvas width ≥ 1120 px"
-                        } else {
-                            "窗口较宽且文档含标题时自动展开无边框目录，窄屏自动收起为悬浮标"
-                        },
-                        fp,
-                        UiSwitch::new(
-                            "pref-toc-auto",
-                            self.prefs.toc_auto_open,
-                            "宽屏自动展开目录",
+                            UiSwitch::new(
+                                "pref-reading-ribbon",
+                                self.prefs.reading_ribbon,
+                                t.set_reading_ribbon,
+                                fp,
+                            )
+                            .on_click(cx.listener(|s, _, _, c| s.toggle_reading_ribbon(c))),
+                        ))
+                        .child(setting_row(
+                            t.set_toc_auto,
+                            t.set_toc_auto_desc,
                             fp,
-                        )
-                        .on_click(cx.listener(|s, _, _, c| s.toggle_toc_auto_open(c))),
-                    ))
-                    .child(setting_row(
-                        if en {
-                            "Hide .md extension in sidebar & tabs"
-                        } else {
-                            "侧边栏与标签隐藏 .md 后缀"
-                        },
-                        if en {
-                            "Shows cleaner titles while keeping full paths in tooltips"
-                        } else {
-                            "呈现更清爽的文档标题，鼠标悬浮仍可查看完整路径与后缀"
-                        },
-                        fp,
-                        UiSwitch::new("pref-hide-ext", self.prefs.hide_md_ext, "隐藏 .md 后缀", fp)
+                            UiSwitch::new(
+                                "pref-toc-auto",
+                                self.prefs.toc_auto_open,
+                                t.set_toc_auto,
+                                fp,
+                            )
+                            .on_click(cx.listener(|s, _, _, c| s.toggle_toc_auto_open(c))),
+                        ))
+                        .child(setting_row(
+                            t.set_hide_md,
+                            t.set_hide_md_desc,
+                            fp,
+                            UiSwitch::new(
+                                "pref-hide-ext",
+                                self.prefs.hide_md_ext,
+                                t.set_hide_md,
+                                fp,
+                            )
                             .on_click(cx.listener(|s, _, _, c| s.toggle_hide_md_ext(c))),
-                    ))
-                    .child(setting_row(
-                        if en {
-                            "Hide folders without Markdown files"
-                        } else {
-                            "隐藏不含 Markdown 的文件夹"
-                        },
-                        if en {
-                            "Keeps the workspace shelf focused on readable notes"
-                        } else {
-                            "自动过滤纯配置或附件子目录，让文档书架保持纯净有序"
-                        },
-                        fp,
-                        UiSwitch::new(
-                            "pref-prune-dirs",
-                            self.prefs.prune_empty_dirs,
-                            "隐藏空文件夹",
-                            fp,
-                        )
-                        .on_click(cx.listener(|s, _, w, c| s.toggle_prune_empty_dirs(w, c))),
-                    ));
+                        ))
+                        .child(
+                            setting_row(
+                                t.set_prune_empty,
+                                t.set_prune_empty_desc,
+                                fp,
+                                UiSwitch::new(
+                                    "pref-prune-dirs",
+                                    self.prefs.prune_empty_dirs,
+                                    t.set_prune_empty,
+                                    fp,
+                                )
+                                .on_click(
+                                    cx.listener(|s, _, w, c| s.toggle_prune_empty_dirs(w, c)),
+                                ),
+                            )
+                            .border_b_0(),
+                        ),
+                );
             }
             3 => {
                 // ── Tab 3: 写作体验 ──────────────────────────────────────────
-                body = body
-                    .child(setting_row(
-                        if en {
-                            "Auto-quiet chrome while typing"
-                        } else {
-                            "落笔隐退顶部工具栏"
-                        },
-                        if en {
-                            "Gently fades titlebar & footer while writing; restores on pointer move"
-                        } else {
-                            "连续输入时自动淡出顶栏与底栏，移动鼠标或停笔后轻柔恢复"
-                        },
-                        fp,
-                        UiSwitch::new(
-                            "pref-auto-quiet",
-                            self.prefs.auto_quiet_chrome,
-                            "落笔隐退",
+                body = body.child(
+                    setting_group("set-grp-writing", None)
+                        .child(setting_row(
+                            t.set_auto_quiet,
+                            t.set_auto_quiet_desc,
                             fp,
-                        )
-                        .on_click(cx.listener(|s, _, _, c| s.toggle_auto_quiet_chrome(c))),
-                    ))
-                    .child(setting_row(
-                        if en {
-                            "Paragraph focus mode (F8)"
-                        } else {
-                            "段落专注模式（F8）"
-                        },
-                        if en {
-                            "Keeps the active block crisp while softening surrounding paragraphs"
-                        } else {
-                            "仅突出当前正在书写的段落，柔和淡化上下文减少分心"
-                        },
-                        fp,
-                        UiSwitch::new("pref-para-focus", self.paragraph_focus, "段落专注", fp)
+                            UiSwitch::new(
+                                "pref-auto-quiet",
+                                self.prefs.auto_quiet_chrome,
+                                t.set_auto_quiet,
+                                fp,
+                            )
+                            .on_click(cx.listener(|s, _, _, c| s.toggle_auto_quiet_chrome(c))),
+                        ))
+                        .child(setting_row(
+                            t.set_paragraph_focus,
+                            t.set_paragraph_focus_desc,
+                            fp,
+                            UiSwitch::new(
+                                "pref-para-focus",
+                                self.paragraph_focus,
+                                t.set_paragraph_focus,
+                                fp,
+                            )
                             .on_click(cx.listener(|s, _, _, c| s.toggle_paragraph_focus(c))),
-                    ))
-                    .child(setting_row(
-                        if en {
-                            "Typewriter scrolling (F9)"
-                        } else {
-                            "打字机居中模式（F9）"
-                        },
-                        if en {
-                            "Keeps the editing caret comfortably centered vertically"
-                        } else {
-                            "输入时始终将当前光标行保持在视口黄金视觉中心"
-                        },
-                        fp,
-                        UiSwitch::new("pref-typewriter", self.typewriter, "打字机模式", fp)
-                            .on_click(cx.listener(|s, _, w, c| s.toggle_typewriter(w, c))),
-                    ))
-                    .child(setting_row(
-                        if en {
-                            "Auto-wrap paired Markdown symbols"
-                        } else {
-                            "选中文本自动成对包裹符号"
-                        },
-                        if en {
-                            "Typing *, ~, = or ` wraps selected text cleanly in one undo step"
-                        } else {
-                            "选中文字后键入 *、~、= 或 ` 自动两端包裹，支持一键撤销"
-                        },
-                        fp,
-                        UiSwitch::new("pref-auto-pairs", self.prefs.auto_pairs, "自动成对包裹", fp)
-                            .on_click(cx.listener(|s, _, _, c| s.toggle_auto_pairs(c))),
-                    ))
-                    .child(setting_row(
-                        if en {
-                            "Code block Tab width"
-                        } else {
-                            "代码块 Tab 缩进宽度"
-                        },
-                        if en {
-                            "Number of spaces inserted when pressing Tab inside code blocks"
-                        } else {
-                            "在代码块内按下 Tab 键时插入的空格数"
-                        },
-                        fp,
-                        UiSegmented::render(
-                            "tab-size",
-                            if en {
-                                &[("Default 2", 2u8), ("4 spaces", 4u8)]
-                            } else {
-                                &[("默认 2 空格", 2u8), ("4 空格", 4u8)]
-                            },
-                            self.prefs.tab_size,
+                        ))
+                        .child(setting_row(
+                            t.set_typewriter,
+                            t.set_typewriter_desc,
                             fp,
-                            |s, sz, _, c| s.set_tab_size(sz, c),
-                            window,
-                            cx,
+                            UiSwitch::new("pref-typewriter", self.typewriter, t.set_typewriter, fp)
+                                .on_click(cx.listener(|s, _, w, c| s.toggle_typewriter(w, c))),
+                        ))
+                        .child(setting_row(
+                            t.set_auto_pairs,
+                            t.set_auto_pairs_desc,
+                            fp,
+                            UiSwitch::new(
+                                "pref-auto-pairs",
+                                self.prefs.auto_pairs,
+                                t.set_auto_pairs,
+                                fp,
+                            )
+                            .on_click(cx.listener(|s, _, _, c| s.toggle_auto_pairs(c))),
+                        ))
+                        .child(
+                            setting_row(
+                                t.set_tab_size,
+                                t.set_tab_size_desc,
+                                fp,
+                                UiSegmented::render(
+                                    "tab-size",
+                                    &[(t.set_spaces_2, 2u8), (t.set_spaces_4, 4u8)],
+                                    self.prefs.tab_size,
+                                    fp,
+                                    |s, sz, _, c| s.set_tab_size(sz, c),
+                                    window,
+                                    cx,
+                                ),
+                            )
+                            .border_b_0(),
                         ),
-                    ));
+                );
             }
             4 => {
                 // ── Tab 4: 图片与资源（本地存储 + S3 对象存储 + 远程缓存）──────────
@@ -1426,50 +1143,27 @@ impl Workbench {
 
                 body = body
                     .child(setting_row(
-                        if en {
-                            "Auto-load remote images"
-                        } else {
-                            "自动加载远程图片"
-                        },
-                        if en {
-                            "Fetches HTTPS images automatically and caches them locally for smooth scrolling"
-                        } else {
-                            "默认自动加载文档中的 HTTPS 远程图片，并缓存到本地磁盘以保持流畅滚动"
-                        },
+                        t.set_remote_images,
+                        t.set_remote_images_desc,
                         fp,
                         UiSwitch::new(
                             "pref-load-remote-img",
                             media.load_remote_images,
-                            "自动加载远程图片",
+                            t.set_remote_images,
                             fp,
                         )
                         .on_click(cx.listener(|s, _, _, c| s.toggle_load_remote_images(c))),
                     ))
                     .child(setting_row(
-                        if en {
-                            "Image storage destination"
-                        } else {
-                            "图片存储位置"
-                        },
-                        if en {
-                            "Applied when pasting screenshots, dropping files, or using /image"
-                        } else {
-                            "粘贴截图、拖入图片或输入 /图片 时自动写入此处选定的存储后端"
-                        },
+                        t.set_img_storage,
+                        t.set_img_storage_desc,
                         fp,
                         UiSegmented::render(
                             "media-storage-mode",
-                            if en {
-                                &[
-                                    ("Local folder", ImageStorageMode::Local),
-                                    ("S3 Object Storage", ImageStorageMode::S3),
-                                ]
-                            } else {
-                                &[
-                                    ("本地存储", ImageStorageMode::Local),
-                                    ("S3 对象存储", ImageStorageMode::S3),
-                                ]
-                            },
+                            &[
+                                (t.set_storage_local, ImageStorageMode::Local),
+                                (t.set_storage_s3, ImageStorageMode::S3),
+                            ],
                             media.storage,
                             fp,
                             |s, mode, _, c| s.set_image_storage_mode(mode, c),
@@ -1479,32 +1173,24 @@ impl Workbench {
                     ));
 
                 let make_naming_pills = |cx: &mut Context<Self>| {
-                    let naming_options: [(ImageNamingRule, &str, &str); 5] = [
-                        (ImageNamingRule::DateHash, "日期 + 哈希", "Date + Hash"),
-                        (ImageNamingRule::Uuid, "随机 UUID", "Random UUID"),
-                        (
-                            ImageNamingRule::OriginalName,
-                            "保留原文件名",
-                            "Original Name",
-                        ),
-                        (ImageNamingRule::Timestamp, "精确时间戳", "Timestamp"),
-                        (ImageNamingRule::DocPrefix, "文档名 + 哈希", "Doc + Hash"),
+                    let naming_options: [(ImageNamingRule, &str); 5] = [
+                        (ImageNamingRule::DateHash, t.set_naming_ts_rand),
+                        (ImageNamingRule::Uuid, t.set_naming_uuid),
+                        (ImageNamingRule::OriginalName, t.set_naming_orig),
+                        (ImageNamingRule::Timestamp, t.set_naming_ts_orig),
+                        (ImageNamingRule::DocPrefix, t.set_naming_sha),
                     ];
                     let mut row = div().flex().flex_wrap().gap(px(6.)).pb(px(4.));
-                    for (idx, (rule, zh, en_lbl)) in naming_options.into_iter().enumerate() {
+                    for (idx, (rule, lbl)) in naming_options.into_iter().enumerate() {
                         let selected = media.naming == rule;
                         let bg: Hsla = if selected {
                             rgb(fp.nav_selected_bg(true)).into()
                         } else {
                             rgb(base.rail).into()
                         };
-                        let hover_bg: Hsla = if selected {
-                            rgb(fp.nav_selected_hover_bg(true)).into()
-                        } else {
-                            rgb(fp.hover).into()
-                        };
                         row = row.child(
                             Button::new(("media-naming", idx))
+                                .ghost()
                                 .h(px(28.))
                                 .px(px(10.))
                                 .rounded(px(7.))
@@ -1514,19 +1200,11 @@ impl Workbench {
                                 } else {
                                     rgb(fp.edge)
                                 })
-                                .custom(
-                                    ButtonCustomVariant::new(cx)
-                                        .color(bg)
-                                        .foreground(
-                                            rgb(if selected { fp.ink } else { fp.muted }).into(),
-                                        )
-                                        .hover(hover_bg)
-                                        .active(rgb(fp.pressed).into()),
-                                )
                                 .bg(bg)
+                                .text_color(rgb(if selected { fp.ink } else { fp.muted }))
                                 .text_size(px(12.))
                                 .font_weight(FontWeight::NORMAL)
-                                .label(if en { en_lbl } else { zh })
+                                .label(lbl)
                                 .on_click(cx.listener(move |s, _, _, c| {
                                     s.set_image_naming_rule(rule, c);
                                 })),
@@ -1536,39 +1214,23 @@ impl Workbench {
                 };
 
                 if media.storage == ImageStorageMode::Local {
-                    let layout_options: [(LocalImageLayout, &str, &str); 4] = [
-                        (LocalImageLayout::AdjacentAssets, "./assets/", "./assets/"),
-                        (
-                            LocalImageLayout::DocumentAssets,
-                            "./文档名.assets/",
-                            "./{doc}.assets/",
-                        ),
-                        (
-                            LocalImageLayout::DateSubdir,
-                            "./assets/年/月/",
-                            "./assets/YYYY/MM/",
-                        ),
-                        (
-                            LocalImageLayout::CustomDir,
-                            "固定目录 / 默认图库",
-                            "Fixed / Default Library",
-                        ),
+                    let layout_options: [(LocalImageLayout, &str); 4] = [
+                        (LocalImageLayout::AdjacentAssets, t.set_layout_adjacent),
+                        (LocalImageLayout::DocumentAssets, t.set_layout_same_dir),
+                        (LocalImageLayout::DateSubdir, t.set_layout_date),
+                        (LocalImageLayout::CustomDir, t.set_layout_custom),
                     ];
                     let mut layout_row = div().flex().flex_wrap().gap(px(6.)).pb(px(6.));
-                    for (idx, (layout, zh, en_lbl)) in layout_options.into_iter().enumerate() {
+                    for (idx, (layout, lbl)) in layout_options.into_iter().enumerate() {
                         let selected = media.local_layout == layout;
                         let bg: Hsla = if selected {
                             rgb(fp.nav_selected_bg(true)).into()
                         } else {
                             rgb(base.rail).into()
                         };
-                        let hover_bg: Hsla = if selected {
-                            rgb(fp.nav_selected_hover_bg(true)).into()
-                        } else {
-                            rgb(fp.hover).into()
-                        };
                         layout_row = layout_row.child(
                             Button::new(("media-local-layout", idx))
+                                .ghost()
                                 .h(px(28.))
                                 .px(px(10.))
                                 .rounded(px(7.))
@@ -1578,19 +1240,11 @@ impl Workbench {
                                 } else {
                                     rgb(fp.edge)
                                 })
-                                .custom(
-                                    ButtonCustomVariant::new(cx)
-                                        .color(bg)
-                                        .foreground(
-                                            rgb(if selected { fp.ink } else { fp.muted }).into(),
-                                        )
-                                        .hover(hover_bg)
-                                        .active(rgb(fp.pressed).into()),
-                                )
                                 .bg(bg)
+                                .text_color(rgb(if selected { fp.ink } else { fp.muted }))
                                 .text_size(px(12.))
                                 .font_weight(FontWeight::NORMAL)
-                                .label(if en { en_lbl } else { zh })
+                                .label(lbl)
                                 .on_click(cx.listener(move |s, _, _, c| {
                                     s.set_local_image_layout(layout, c);
                                 })),
@@ -1599,20 +1253,13 @@ impl Workbench {
 
                     let preview_snippet = preview_local_markdown_path(
                         media,
-                        if en { "note" } else { "笔记" },
-                        if en { "diagram.png" } else { "架构图.png" },
+                        t.set_img_preview_note,
+                        t.set_img_preview_file,
                     );
                     let mono_font = resolve_code_font(&self.prefs.code_font_family, cx);
 
                     body = body
-                        .child(section_heading(
-                            if en {
-                                "Local Folder Rule"
-                            } else {
-                                "保存目录规则"
-                            },
-                            fp,
-                        ))
+                        .child(section_heading(t.set_local_layout, fp))
                         .child(layout_row)
                         .when(media.local_layout == LocalImageLayout::CustomDir, |d| {
                             d.child(
@@ -1626,11 +1273,7 @@ impl Workbench {
                                         div()
                                             .text_size(px(12.))
                                             .text_color(rgb(fp.ink))
-                                            .child(if en {
-                                                "Custom asset directory"
-                                            } else {
-                                                "自定义图片保存目录"
-                                            }),
+                                            .child(t.set_custom_img_dir),
                                     )
                                     .child(
                                         div()
@@ -1649,13 +1292,13 @@ impl Workbench {
                                                     .height(34.)
                                                     .clearable()
                                                     .recessed()
-                                                    .aria_label("自定义图片目录"),
+                                                    .aria_label(t.set_custom_img_dir),
                                                 ),
                                             )
                                             .child(
                                                 UiButton::new(
                                                     "media-pick-dir-btn",
-                                                    if en { "Choose…" } else { "选择目录…" },
+                                                    t.set_choose_folder,
                                                     fp,
                                                 )
                                                 .tone(ButtonTone::Secondary)
@@ -1669,7 +1312,7 @@ impl Workbench {
                                                 d.child(
                                                     UiButton::new(
                                                         "media-reset-dir-btn",
-                                                        if en { "Default" } else { "恢复默认" },
+                                                        t.default_badge,
                                                         fp,
                                                     )
                                                     .tone(ButtonTone::Ghost)
@@ -1687,11 +1330,7 @@ impl Workbench {
                                                 a: 0.78,
                                                 ..rgb(fp.muted).into()
                                             })
-                                            .child(if en {
-                                                "Pre-filled with MarkVerse's default image library; click Choose to switch folder, or append {doc}, {YYYY}, {MM}, {DD}"
-                                            } else {
-                                                "默认指向 MarkVerse 系统图片库目录；点击「选择目录…」可切换任意文件夹，也可追加 {doc}、{YYYY}、{MM}、{DD} 子目录模板"
-                                            }),
+                                            .child(t.set_custom_img_dir_desc),
                                     ),
                             )
                         })
@@ -1712,25 +1351,10 @@ impl Workbench {
                                         a: 0.78,
                                         ..rgb(fp.muted).into()
                                     })
-                                    .child(if en {
-                                        format!(
-                                            "Saved documents store images beside the .md file; unsaved drafts use the default library: {default_dir}"
-                                        )
-                                    } else {
-                                        format!(
-                                            "已保存文档按上方规则存在文档同级；未保存的新建草稿自动存入默认图库：{default_dir}"
-                                        )
-                                    }),
+                                    .child(t.set_img_draft_library_hint(&default_dir)),
                             )
                         })
-                        .child(section_heading(
-                            if en {
-                                "Filename Rule"
-                            } else {
-                                "图片文件命名规则"
-                            },
-                            fp,
-                        ))
+                        .child(section_heading(t.set_naming_rule, fp))
                         .child(make_naming_pills(cx))
                         .child(
                             div()
@@ -1757,16 +1381,7 @@ impl Workbench {
                                             a: 0.78,
                                             ..rgb(fp.muted).into()
                                         })
-                                        .child(if en {
-                                            "Live Markdown path preview"
-                                        } else {
-                                            "实时写入路径预览"
-                                        })
-                                        .child(if en {
-                                            "Same-name conflicts auto-append short hash"
-                                        } else {
-                                            "同名不同图自动追加短哈希防覆盖"
-                                        }),
+                                        .child(t.set_path_preview),
                                 )
                                 .child(
                                     div()
@@ -1777,29 +1392,10 @@ impl Workbench {
                                         .text_color(rgb(fp.ink))
                                         .child(preview_snippet),
                                 ),
-                        )
-                        .child(
-                            div()
-                                .pt(px(8.))
-                                .text_size(px(11.5))
-                                .line_height(px(18.))
-                                .text_color(Hsla {
-                                    a: 0.80,
-                                    ..rgb(fp.muted).into()
-                                })
-                                .child(if en {
-                                    "Tip: Paste screenshots (Ctrl+V / ⌘V), drag image files onto the editor, or type /image in a blank paragraph to insert immediately."
-                                } else {
-                                    "提示：可直接粘贴截图（Ctrl+V / ⌘V）、拖拽图片文件到编辑区，或在空行输入 /图片 立即插入。"
-                                }),
                         );
                 } else {
                     // ── S3 Provider Preset Dropdown ──────────────────────────
-                    let s3_preset_label = if en {
-                        active_preset.label_en
-                    } else {
-                        active_preset.label_zh
-                    };
+                    let s3_preset_label = t.s3_preset_label(active_preset.id);
                     let s3_trigger = UiSelectTrigger::new(
                         "s3-preset-select",
                         s3_preset_label,
@@ -1814,16 +1410,8 @@ impl Workbench {
 
                     body = body
                         .child(setting_row(
-                            if en {
-                                "S3 Provider Preset"
-                            } else {
-                                "S3 兼容服务商"
-                            },
-                            if en {
-                                "Pre-fills typical region and path-style defaults"
-                            } else {
-                                "内置主流对象存储预设，自动填充典型 Region 与路径风格"
-                            },
+                            t.set_s3_provider,
+                            t.set_s3_provider_desc,
                             fp,
                             s3_trigger,
                         ))
@@ -1852,20 +1440,28 @@ impl Workbench {
                                         .child(field_block(
                                             "Bucket",
                                             None,
-                                            UiTextField::new("s3-bucket-field", &self.s3_bucket, fp)
-                                                .height(34.)
-                                                .clearable()
-                                                .recessed()
-                                                .aria_label("S3 Bucket"),
+                                            UiTextField::new(
+                                                "s3-bucket-field",
+                                                &self.s3_bucket,
+                                                fp,
+                                            )
+                                            .height(34.)
+                                            .clearable()
+                                            .recessed()
+                                            .aria_label("S3 Bucket"),
                                         ))
                                         .child(field_block(
                                             "Region",
                                             None,
-                                            UiTextField::new("s3-region-field", &self.s3_region, fp)
-                                                .height(34.)
-                                                .clearable()
-                                                .recessed()
-                                                .aria_label("S3 Region"),
+                                            UiTextField::new(
+                                                "s3-region-field",
+                                                &self.s3_region,
+                                                fp,
+                                            )
+                                            .height(34.)
+                                            .clearable()
+                                            .recessed()
+                                            .aria_label("S3 Region"),
                                         )),
                                 )
                                 .child(
@@ -1889,11 +1485,7 @@ impl Workbench {
                                         ))
                                         .child(field_block(
                                             "Secret Access Key",
-                                            Some(if en {
-                                                "Stored securely in OS Keyring, never saved in plain text"
-                                            } else {
-                                                "安全存储于系统密钥链（Keychain / 凭据管理器），不写入明文配置"
-                                            }),
+                                            Some(t.ph_secret_keychain),
                                             UiTextField::new(
                                                 "s3-secret-key-field",
                                                 &self.s3_secret_key,
@@ -1912,25 +1504,21 @@ impl Workbench {
                                         .items_start()
                                         .gap(px(10.))
                                         .child(field_block(
-                                            if en { "Object Path Prefix" } else { "对象路径前缀" },
-                                            Some(if en {
-                                                "Supports {YYYY}, {MM}, {DD} placeholders"
-                                            } else {
-                                                "支持 {YYYY}、{MM}、{DD} 日期变量"
-                                            }),
-                                            UiTextField::new("s3-prefix-field", &self.s3_prefix, fp)
-                                                .height(34.)
-                                                .clearable()
-                                                .recessed()
-                                                .aria_label("对象路径前缀"),
+                                            t.set_s3_prefix,
+                                            None,
+                                            UiTextField::new(
+                                                "s3-prefix-field",
+                                                &self.s3_prefix,
+                                                fp,
+                                            )
+                                            .height(34.)
+                                            .clearable()
+                                            .recessed()
+                                            .aria_label(t.set_s3_prefix),
                                         ))
                                         .child(field_block(
-                                            if en {
-                                                "Public Custom Domain / CDN"
-                                            } else {
-                                                "公开访问域名 / CDN"
-                                            },
-                                            Some(active_preset.domain_hint),
+                                            t.set_s3_public_domain,
+                                            Some(t.ph_s3_public_domain),
                                             UiTextField::new(
                                                 "s3-public-domain-field",
                                                 &self.s3_public_domain,
@@ -1939,56 +1527,33 @@ impl Workbench {
                                             .height(34.)
                                             .clearable()
                                             .recessed()
-                                            .aria_label("公开访问域名"),
+                                            .aria_label(t.set_s3_public_domain),
                                         )),
                                 ),
                         )
-                        .child(section_heading(
-                            if en {
-                                "Filename Rule"
-                            } else {
-                                "上传文件命名规则"
-                            },
-                            fp,
-                        ))
+                        .child(section_heading(t.set_naming_rule, fp))
                         .child(make_naming_pills(cx))
                         .child(div().h(px(4.)))
                         .child(setting_row(
-                            if en {
-                                "Force Path-Style requests"
-                            } else {
-                                "Path-Style 路径风格访问"
-                            },
-                            if en {
-                                "Recommended for Cloudflare R2 and self-hosted MinIO; off for OSS/COS/AWS S3"
-                            } else {
-                                "Cloudflare R2 与自建 MinIO 推荐开启；阿里云 OSS / 腾讯云 COS / AWS S3 通常关闭"
-                            },
+                            t.set_s3_path_style,
+                            t.set_s3_path_style_desc,
                             fp,
                             UiSwitch::new(
                                 "pref-s3-path-style",
                                 media.s3.force_path_style,
-                                "Path-Style 路径风格",
+                                t.set_s3_path_style,
                                 fp,
                             )
                             .on_click(cx.listener(|s, _, _, c| s.toggle_s3_path_style(c))),
                         ))
                         .child(setting_row(
-                            if en {
-                                "Fallback to local folder on upload error"
-                            } else {
-                                "上传失败时自动回退保存到本地"
-                            },
-                            if en {
-                                "Keeps writing uninterrupted offline so pasted images are never lost"
-                            } else {
-                                "断网或配置异常时自动转存本地，保证灵感与图片永不丢失"
-                            },
+                            t.set_s3_fallback,
+                            t.set_s3_fallback_desc,
                             fp,
                             UiSwitch::new(
                                 "pref-s3-fallback",
                                 media.s3.fallback_to_local,
-                                "上传失败自动回退本地",
+                                t.set_s3_fallback,
                                 fp,
                             )
                             .on_click(cx.listener(|s, _, _, c| s.toggle_s3_fallback(c))),
@@ -2003,11 +1568,9 @@ impl Workbench {
                                     UiButton::new(
                                         "s3-probe-btn",
                                         if self.s3_probe_busy {
-                                            if en { "Testing…" } else { "正在测试连接…" }
-                                        } else if en {
-                                            "Test S3 Connection"
+                                            t.set_s3_testing
                                         } else {
-                                            "测试连接"
+                                            t.set_s3_test_btn
                                         },
                                         fp,
                                     )
@@ -2015,7 +1578,9 @@ impl Workbench {
                                     .scale(ButtonScale::Md)
                                     .icon("refresh")
                                     .disabled(self.s3_probe_busy)
-                                    .on_click(cx.listener(|s, _, w, c| s.probe_s3_connection(w, c))),
+                                    .on_click(
+                                        cx.listener(|s, _, w, c| s.probe_s3_connection(w, c)),
+                                    ),
                                 )
                                 .when_some(self.s3_probe_status.clone(), |d, (ok, msg)| {
                                     d.child(
@@ -2083,35 +1648,18 @@ impl Workbench {
                 };
 
                 body = body.child(setting_row(
-                    if en {
-                        "Enable AI writing assistant"
-                    } else {
-                        "启用 AI 写作助手"
-                    },
-                    if en {
-                        "Pure-Rust BYOK & local model streaming; turn off to hide all AI entry points"
-                    } else {
-                        "纯 Rust 原生直连模型流式引擎（BYOK / 本地 Ollama）；关闭后隐藏全部 AI 入口"
-                    },
+                    t.set_ai_enable,
+                    t.set_ai_enable_desc,
                     fp,
-                    UiSwitch::new("pref-ai-enabled", ai.enabled, "启用 AI 助手", fp)
+                    UiSwitch::new("pref-ai-enabled", ai.enabled, t.set_ai_enable, fp)
                         .on_click(cx.listener(|s, _, _, c| s.toggle_ai_enabled(c))),
                 ));
 
                 if ai.enabled {
                     let effective_fast = ai.fast_model.trim();
-                    let provider_label = if en {
-                        active_preset.label_en
-                    } else {
-                        active_preset.label_zh
-                    };
+                    let provider_label = t.ai_preset_label(active_preset.id);
                     let fast_label: SharedString = if effective_fast.is_empty() {
-                        if en {
-                            "Same as Primary (Default)"
-                        } else {
-                            "同主模型（默认）"
-                        }
-                        .into()
+                        t.set_ai_same_as_primary.into()
                     } else {
                         effective_fast.to_owned().into()
                     };
@@ -2152,28 +1700,10 @@ impl Workbench {
                         s.toggle_font_picker(FontPickerTarget::AiFastModel, w, c);
                     }));
 
-                    let key_hint = if !active_preset.requires_api_key {
-                        if en {
-                            "Optional for local Ollama or keyless proxies; stored in OS Keyring if provided"
-                        } else {
-                            "本地模型（如 Ollama）通常无需填写；如填写将安全存入系统密钥链"
-                        }
-                    } else if self.ai_key_has_saved {
-                        if en {
-                            "Saved securely in OS Keyring (isolated per provider, never written to preferences)"
-                        } else {
-                            "已安全存入系统密钥链（按服务商独立隔离保存，绝不写入明文配置文件）"
-                        }
-                    } else if en {
-                        "Stored securely in OS Keyring, isolated per provider"
+                    let key_hint = if self.ai_key_has_saved {
+                        t.set_ai_key_saved
                     } else {
-                        "将安全存储于系统密钥链（Keychain / 凭据管理器），按服务商独立隔离"
-                    };
-
-                    let model_desc = if en {
-                        "Pick from list, search, type a custom ID, or sync live models"
-                    } else {
-                        "支持下拉搜索、直接键入自定义模型 ID，或点右侧按钮拉取最新列表"
+                        t.ph_secret_keychain
                     };
 
                     let has_custom_url = !ai.base_url.trim().is_empty();
@@ -2187,18 +1717,14 @@ impl Workbench {
 
                     body = body
                         .child(setting_row(
-                            if en { "AI Provider" } else { "模型服务商" },
-                            if en {
-                                format!("Protocol: {protocol_badge} · Keys isolated per provider")
-                            } else {
-                                format!("协议：{protocol_badge} · 各服务商密钥独立隔离保存")
-                            },
+                            t.set_ai_provider,
+                            t.set_ai_protocol_hint(protocol_badge),
                             fp,
                             provider_trigger,
                         ))
                         .child(setting_row(
-                            if en { "Primary Model" } else { "主模型（对话与改写）" },
-                            model_desc,
+                            t.set_ai_primary_model,
+                            t.set_ai_primary_model_desc,
                             fp,
                             div()
                                 .flex()
@@ -2206,24 +1732,20 @@ impl Workbench {
                                 .gap(px(6.))
                                 .child(primary_model_trigger)
                                 .child(
-                                    UiButton::new(
-                                        "ai-fetch-models-btn",
-                                        if self.ai_models_busy {
-                                            "…"
-                                        } else if en {
-                                            "Sync"
-                                        } else {
-                                            "拉取"
-                                        },
-                                        fp,
-                                    )
-                                    .scale(ButtonScale::Sm)
-                                    .tone(ButtonTone::Secondary)
-                                    .icon("refresh")
-                                    .disabled(self.ai_models_busy)
-                                    .on_click(cx.listener(|s, _, _, c| {
-                                        s.fetch_ai_models(c);
-                                    })),
+                                    Button::new("ai-fetch-models-btn")
+                                        .outline()
+                                        .loading(self.ai_models_busy)
+                                        .size(px(32.))
+                                        .p(px(0.))
+                                        .rounded(px(8.))
+                                        .shadow_xs()
+                                        .flex_shrink_0()
+                                        .accessibility_label(t.set_ai_fetch_models)
+                                        .tooltip(t.set_ai_fetch_models)
+                                        .child(icon("refresh").with_size(px(14.)))
+                                        .on_click(cx.listener(|s, _, _, c| {
+                                            s.fetch_ai_models(c);
+                                        })),
                                 ),
                         ))
                         .when_some(self.ai_models_status.clone(), |d, (ok, msg)| {
@@ -2239,24 +1761,18 @@ impl Workbench {
                                         msg,
                                         fp,
                                     )
-                                    .on_dismiss(cx.listener(|s, _, _, c| {
-                                        s.ai_models_status = None;
-                                        c.notify();
-                                    })),
+                                    .on_dismiss(cx.listener(
+                                        |s, _, _, c| {
+                                            s.ai_models_status = None;
+                                            c.notify();
+                                        },
+                                    )),
                                 ),
                             )
                         })
                         .child(setting_row(
-                            if en {
-                                "Fast Model (Optional)"
-                            } else {
-                                "续写轻量模型（可选）"
-                            },
-                            if en {
-                                "Used for quick inline continuation; defaults to Primary Model"
-                            } else {
-                                "用于行内极速续写，留空默认复用主模型"
-                            },
+                            t.set_ai_fast_model,
+                            t.set_ai_fast_model_desc,
                             fp,
                             fast_model_trigger,
                         ))
@@ -2292,21 +1808,13 @@ impl Workbench {
                                                     div()
                                                         .text_size(px(12.))
                                                         .text_color(rgb(fp.ink))
-                                                        .child(if en {
-                                                            "API Base URL"
-                                                        } else {
-                                                            "接口地址（Base URL）"
-                                                        }),
+                                                        .child(t.set_ai_base_url),
                                                 )
                                                 .when(has_custom_url, |d| {
                                                     d.child(
                                                         UiButton::new(
                                                             "ai-reset-url",
-                                                            if en {
-                                                                "Restore default"
-                                                            } else {
-                                                                "恢复默认"
-                                                            },
+                                                            t.default_badge,
                                                             fp,
                                                         )
                                                         .scale(ButtonScale::Sm)
@@ -2326,33 +1834,21 @@ impl Workbench {
                                             .height(34.)
                                             .clearable()
                                             .recessed()
-                                            .aria_label("AI 接口地址"),
+                                            .aria_label(t.set_ai_base_url),
                                         ),
                                 ),
                         )
                         .child(setting_row(
-                            if en { "Creativity" } else { "生成风格（Temperature）" },
-                            if en {
-                                "Lower for precise technical edits, higher for brainstorming"
-                            } else {
-                                "严谨适合技术校对与格式整理，均衡适合日常写作，发散适合灵感脑暴"
-                            },
+                            t.set_ai_temp,
+                            t.set_ai_temp_desc,
                             fp,
                             UiSegmented::render(
                                 "ai-temperature",
-                                if en {
-                                    &[
-                                        ("Precise 0.3", 30u16),
-                                        ("Balanced 0.7", 70u16),
-                                        ("Creative 1.0", 100u16),
-                                    ]
-                                } else {
-                                    &[
-                                        ("严谨 0.3", 30u16),
-                                        ("均衡 0.7", 70u16),
-                                        ("发散 1.0", 100u16),
-                                    ]
-                                },
+                                &[
+                                    (t.set_ai_temp_precise, 30u16),
+                                    (t.set_ai_temp_balanced, 70u16),
+                                    (t.set_ai_temp_creative, 100u16),
+                                ],
                                 temp_bucket,
                                 fp,
                                 |s, t, _, c| s.set_ai_temperature(t, c),
@@ -2361,31 +1857,19 @@ impl Workbench {
                             ),
                         ))
                         .child(
-                            div()
-                                .w_full()
-                                .pt(px(10.))
-                                .pb(px(4.))
-                                .child(field_block(
-                                    if en {
-                                        "Writing Persona / System Prompt (Optional)"
-                                    } else {
-                                        "写作风格提示词（可选）"
-                                    },
-                                    Some(if en {
-                                        "Appended to MarkVerse's clean Markdown writing prompt for inline & chat requests"
-                                    } else {
-                                        "会附加到 MarkVerse 内置 Markdown 写作提示词之后，对行内改写与伴写对话同时生效"
-                                    }),
-                                    UiTextArea::new(
-                                        "ai-system-prompt-field",
-                                        &self.ai_system_prompt,
-                                        fp,
-                                    )
-                                    .height(96.)
-                                    .recessed()
-                                    .aria_label("写作风格提示词")
-                                    .into_any_element(),
-                                )),
+                            div().w_full().pt(px(10.)).pb(px(4.)).child(field_block(
+                                t.set_ai_system_prompt,
+                                Some(t.set_ai_system_prompt_desc),
+                                UiTextArea::new(
+                                    "ai-system-prompt-field",
+                                    &self.ai_system_prompt,
+                                    fp,
+                                )
+                                .height(96.)
+                                .recessed()
+                                .aria_label(t.set_ai_system_prompt)
+                                .into_any_element(),
+                            )),
                         )
                         .child(
                             div()
@@ -2397,11 +1881,9 @@ impl Workbench {
                                     UiButton::new(
                                         "ai-probe-btn",
                                         if self.ai_probe_busy {
-                                            if en { "Stop Test" } else { "停止测试" }
-                                        } else if en {
-                                            "Test AI Connection"
+                                            t.stop
                                         } else {
-                                            "测试连接"
+                                            t.set_ai_test_btn
                                         },
                                         fp,
                                     )
@@ -2416,9 +1898,11 @@ impl Workbench {
                                     } else {
                                         "sparkles"
                                     })
-                                    .on_click(cx.listener(|s, _, _, c| {
-                                        s.probe_ai_connection(c);
-                                    })),
+                                    .on_click(cx.listener(
+                                        |s, _, _, c| {
+                                            s.probe_ai_connection(c);
+                                        },
+                                    )),
                                 )
                                 .when_some(self.ai_probe_status.clone(), |d, (ok, msg)| {
                                     d.child(
@@ -2450,43 +1934,23 @@ impl Workbench {
                 } else {
                     "Ctrl+"
                 };
-                let shortcuts: [(&str, String); 15] = if en {
-                    [
-                        ("New document", format!("{mod_key}N")),
-                        ("Open file", format!("{mod_key}O")),
-                        ("Save document", format!("{mod_key}S")),
-                        ("Close tab", format!("{mod_key}W")),
-                        ("Command palette", format!("{mod_key}P")),
-                        ("Toggle sidebar", format!("{mod_key}\\")),
-                        ("AI Companion drawer", format!("{mod_key}J")),
-                        ("Inline AI rewrite", format!("{mod_key}Shift+K")),
-                        ("AI Ghost continuation", "Alt+\\".into()),
-                        ("Find & replace", format!("{mod_key}F")),
-                        ("Settings", format!("{mod_key},")),
-                        ("Markdown source", format!("{mod_key}Shift+M")),
-                        ("Export HTML", format!("{mod_key}Shift+E")),
-                        ("Paragraph focus", "F8".into()),
-                        ("Typewriter mode", "F9".into()),
-                    ]
-                } else {
-                    [
-                        ("新建文档", format!("{mod_key}N")),
-                        ("打开文件", format!("{mod_key}O")),
-                        ("保存文档", format!("{mod_key}S")),
-                        ("关闭标签", format!("{mod_key}W")),
-                        ("命令面板", format!("{mod_key}P")),
-                        ("展开 / 收起书架", format!("{mod_key}\\")),
-                        ("打开 / 收起 AI 伴写", format!("{mod_key}J")),
-                        ("行内 AI 改写 / 写作", format!("{mod_key}Shift+K")),
-                        ("AI 淡墨续写", "Alt+\\".into()),
-                        ("查找与替换", format!("{mod_key}F")),
-                        ("打开设置", format!("{mod_key},")),
-                        ("切换源码模式", format!("{mod_key}Shift+M")),
-                        ("导出 HTML", format!("{mod_key}Shift+E")),
-                        ("段落专注模式", "F8".into()),
-                        ("打字机模式", "F9".into()),
-                    ]
-                };
+                let shortcuts: [(&str, String); 15] = [
+                    (t.sc_new_doc, format!("{mod_key}N")),
+                    (t.sc_open_doc, format!("{mod_key}O")),
+                    (t.sc_save_doc, format!("{mod_key}S")),
+                    (t.close_doc, format!("{mod_key}W")),
+                    (t.sc_command_palette, format!("{mod_key}P")),
+                    (t.sc_toggle_sidebar, format!("{mod_key}\\")),
+                    (t.sc_ai_drawer, format!("{mod_key}J")),
+                    (t.sc_inline_ai, format!("{mod_key}Shift+K")),
+                    (t.ghost_next_sentence, "Alt+\\".into()),
+                    (t.sc_find_replace, format!("{mod_key}F")),
+                    (t.sc_settings, format!("{mod_key},")),
+                    (t.sc_toggle_source, format!("{mod_key}Shift+M")),
+                    (t.sc_export_html, format!("{mod_key}Shift+E")),
+                    (t.sc_paragraph_focus, "F8".into()),
+                    (t.sc_typewriter, "F9".into()),
+                ];
 
                 let mut grid = div().flex().flex_wrap().gap(px(8.)).pt(px(6.));
                 for (name, key) in shortcuts {
@@ -2510,72 +1974,105 @@ impl Workbench {
 
                 body = body
                     .child(setting_row(
-                        if en {
-                            "Auto-save named documents"
-                        } else {
-                            "自动保存已命名文档"
-                        },
-                        if en {
-                            "Automatically save dirty files after ~2s of idle typing (preserves external-change conflict protection)"
-                        } else {
-                            "停止输入约 2 秒后自动保存到原文件，仍保留外部修改冲突保护"
-                        },
+                        t.set_autosave,
+                        t.set_autosave_desc,
                         fp,
-                        UiSwitch::new(
-                            "pref-autosave",
-                            self.prefs.autosave,
-                            "自动保存已命名文档",
-                            fp,
-                        )
-                        .on_click(
-                            cx.listener(|s, _, _, c| {
+                        UiSwitch::new("pref-autosave", self.prefs.autosave, t.set_autosave, fp)
+                            .on_click(cx.listener(|s, _, _, c| {
                                 let next = !s.prefs.autosave;
                                 s.set_autosave(next, c);
-                            }),
-                        ),
+                            })),
                     ))
                     .child(setting_row(
-                        if en {
-                            "Default line ending on save"
-                        } else {
-                            "保存时换行符风格"
-                        },
-                        if en {
-                            "Default preserves each file's existing line endings safely"
-                        } else {
-                            "默认保留原文件换行符，也可统一为 Unix (LF) 或 Windows (CRLF)"
-                        },
+                        t.set_line_ending,
+                        t.set_line_ending_desc,
                         fp,
                         UiSegmented::render(
                             "line-ending",
-                            if en {
-                                &[
-                                    ("Default", LineEndingPref::Auto),
-                                    ("LF", LineEndingPref::Lf),
-                                    ("CRLF", LineEndingPref::Crlf),
-                                ]
-                            } else {
-                                &[
-                                    ("默认", LineEndingPref::Auto),
-                                    ("LF", LineEndingPref::Lf),
-                                    ("CRLF", LineEndingPref::Crlf),
-                                ]
-                            },
+                            &[
+                                (t.set_le_auto, LineEndingPref::Auto),
+                                ("LF", LineEndingPref::Lf),
+                                ("CRLF", LineEndingPref::Crlf),
+                            ],
                             self.prefs.line_ending,
                             fp,
                             |s, le, _, c| s.set_line_ending(le, c),
                             window,
                             cx,
                         ),
-                    ))
-                    .child(section_heading(
-                        if en {
-                            "Keyboard Shortcuts"
+                    ));
+                #[cfg(target_os = "windows")]
+                {
+                    let status = if self.ephemeral {
+                        markverse_win_jumplist::FileAssociationStatus::default()
+                    } else {
+                        markverse_win_jumplist::file_association_status()
+                    };
+                    let mut controls = div().flex().items_center().gap(px(8.));
+                    if !status.registered || !status.matches_current_exe {
+                        let label = if status.registered {
+                            t.set_file_assoc_update
                         } else {
-                            "常用快捷键速查"
-                        },
+                            t.set_file_assoc_register
+                        };
+                        controls = controls.child(
+                            UiButton::new("settings-win-file-assoc-register", label, fp)
+                                .scale(ButtonScale::Sm)
+                                .tone(ButtonTone::Secondary)
+                                .on_click(cx.listener(|s, _, _, c| {
+                                    s.register_windows_file_associations(c)
+                                })),
+                        );
+                    }
+                    controls = controls.child(
+                        UiButton::new(
+                            "settings-win-file-assoc-default",
+                            t.set_file_assoc_set_default,
+                            fp,
+                        )
+                        .scale(ButtonScale::Sm)
+                        .tone(ButtonTone::Secondary)
+                        .on_click(cx.listener(|s, _, _, c| s.open_windows_default_apps(c))),
+                    );
+                    if status.registered {
+                        controls = controls.child(
+                            UiButton::new(
+                                "settings-win-file-assoc-unregister",
+                                t.set_file_assoc_unregister,
+                                fp,
+                            )
+                            .scale(ButtonScale::Sm)
+                            .tone(ButtonTone::Ghost)
+                            .on_click(
+                                cx.listener(|s, _, _, c| s.unregister_windows_file_associations(c)),
+                            ),
+                        );
+                    }
+                    body = body.child(setting_row(
+                        t.set_file_assoc,
+                        t.set_file_assoc_desc,
                         fp,
-                    ))
+                        controls,
+                    ));
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    body = body.child(setting_row(
+                        t.set_file_assoc,
+                        t.set_file_assoc_macos_desc,
+                        fp,
+                        UiButton::new(
+                            "settings-macos-file-assoc-default",
+                            t.set_file_assoc_set_default,
+                            fp,
+                        )
+                        .scale(ButtonScale::Sm)
+                        .tone(ButtonTone::Secondary)
+                        .on_click(cx.listener(|s, _, _, c| s.set_macos_default_markdown_app(c))),
+                    ));
+                }
+                body = body
+                    .child(section_heading(t.set_sec_shortcuts, fp))
                     .child(grid);
             }
         }
@@ -2630,7 +2127,7 @@ impl Workbench {
                             .gap(px(6.))
                             .child(UiKbd::new("Esc", fp).compact())
                             .child(
-                                button("close-panel", "close", "关闭设置 (Esc)", fp, cx)
+                                button("close-panel", "close", t.set_close_tooltip, fp, cx)
                                     .compact()
                                     .quiet()
                                     .on_click(cx.listener(|s, _, w, c| {
@@ -2708,6 +2205,10 @@ impl Workbench {
                                     FontOptionAction::AiFastModel(m) => {
                                         s.apply_ai_model_name(m.clone(), true, c)
                                     }
+                                    FontOptionAction::Language(lang) => {
+                                        s.font_picker = None;
+                                        s.set_language(*lang, w, c);
+                                    }
                                 });
                             }),
                         }
@@ -2717,19 +2218,12 @@ impl Workbench {
             let weak_dismiss = weak.clone();
             let empty_msg = match target {
                 FontPickerTarget::Ui | FontPickerTarget::Prose | FontPickerTarget::Code => {
-                    if en {
-                        "No matching fonts installed"
-                    } else {
-                        "未找到匹配的已安装字体"
-                    }
+                    t.set_popover_no_fonts
                 }
-                _ => {
-                    if en {
-                        "No matching options"
-                    } else {
-                        "未找到匹配项"
-                    }
+                FontPickerTarget::AiPrimaryModel | FontPickerTarget::AiFastModel => {
+                    t.set_popover_no_models
                 }
+                _ => t.set_popover_no_options,
             };
             UiSelectPopover::new(
                 "font-select-popover",
@@ -2799,29 +2293,25 @@ impl Workbench {
             .into_any_element()
     }
 
-    fn theme_swatch_grid(&self, en: bool, cx: &mut Context<Self>) -> Div {
+    fn theme_swatch_grid(&self, cx: &mut Context<Self>) -> Div {
+        let t = crate::i18n::t(self.prefs.language);
         let mut grid = div().flex().flex_wrap().gap(px(10.)).pb(px(6.));
         for (index, family) in all_theme_families().iter().enumerate() {
             let theme = family.resolve(self.dark);
             let selected = self.palette == index;
             let hovered = self.hovered_theme == Some(index);
-            let label = if en { family.name_en } else { family.name };
+            let label = t.theme_name(family.id, family.name, family.name_en);
             grid = grid.child(
                 Button::new(("theme", index))
+                    .ghost()
                     .h(px(74.))
                     .w(px(126.))
                     .p(px(0.))
                     .rounded(px(10.))
                     .overflow_hidden()
-                    .accessibility_label(label)
-                    .custom(
-                        ButtonCustomVariant::new(cx)
-                            .color(rgb(theme.paper).into())
-                            .foreground(rgb(theme.ink).into())
-                            .hover(rgb(theme.paper).into())
-                            .active(rgb(theme.paper).into()),
-                    )
+                    .accessibility_label(label.clone())
                     .bg(rgb(theme.paper))
+                    .text_color(rgb(theme.ink))
                     .border(px(if selected { 2. } else { 1. }))
                     .border_color(if selected {
                         rgb(theme.accent)

@@ -1,12 +1,13 @@
-//! Unified 3-tier Error & Feedback components (`UiInlineNotice` for L1 inline banners,
-//! `UiToast` for L2 floating transient notifications) adhering to MarkVerse's
-//! Error & Feedback Standard in `DESIGN.md`.
+//! Unified 3-tier Error & Feedback components (`UiInlineNotice` for L1 inline banners
+//! backed by GPUI Kit's native [`Alert`], `UiToast` for L2 floating transient notifications)
+//! adhering to MarkVerse's Error & Feedback Standard in `DESIGN.md`.
 
 use crate::desktop::{assets::icon, theme::Palette};
 use gpui_kit::{
     component::{
         Sizable,
-        button::{Button, ButtonCustomVariant, ButtonVariants},
+        alert::Alert,
+        button::{Button, ButtonVariants},
     },
     prelude::*,
     *,
@@ -44,8 +45,8 @@ impl FeedbackTone {
     }
 }
 
-/// L1 Inline Notice: renders inside a dedicated tinted strip (never replacing muted
-/// field helper copy) with semantic icon, restrained border, concise copy, and optional `×`.
+/// L1 Inline Notice backed by GPUI Kit's native [`Alert`] (`Role::Alert`, semantic tone,
+/// theme-driven tint/border, and native close button).
 #[derive(IntoElement)]
 pub(crate) struct UiInlineNotice {
     id: ElementId,
@@ -78,80 +79,25 @@ impl UiInlineNotice {
 }
 
 impl RenderOnce for UiInlineNotice {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let p = self.palette;
-        let accent = self.tone.color(p);
-        let bg = Hsla {
-            a: if p.dark { 0.16 } else { 0.085 },
-            ..rgb(accent).into()
-        };
-        let border = Hsla {
-            a: if p.dark { 0.34 } else { 0.24 },
-            ..rgb(accent).into()
-        };
-        let dismiss_id = ElementId::NamedChild(self.id.clone().into(), "dismiss".into());
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let mut alert = match self.tone {
+            FeedbackTone::Info => Alert::info(self.id, self.message),
+            FeedbackTone::Success => Alert::success(self.id, self.message),
+            FeedbackTone::Warning => Alert::warning(self.id, self.message),
+            FeedbackTone::Error => Alert::error(self.id, self.message),
+        }
+        .xsmall()
+        .text_size(px(12.))
+        .line_height(px(17.));
 
-        div()
-            .id(self.id)
-            .w_full()
-            .px(px(10.))
-            .py(px(7.))
-            .rounded(px(8.))
-            .bg(bg)
-            .border_1()
-            .border_color(border)
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(
-                div()
-                    .size(px(18.))
-                    .rounded_full()
-                    .flex_shrink_0()
-                    .bg(Hsla {
-                        a: if p.dark { 0.22 } else { 0.14 },
-                        ..rgb(accent).into()
-                    })
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(rgb(accent))
-                    .child(icon(self.tone.icon_name()).with_size(px(11.))),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(12.))
-                    .line_height(px(17.))
-                    .text_color(if p.dark { rgb(p.ink) } else { rgb(accent) })
-                    .child(self.message),
-            )
-            .when_some(self.on_dismiss, |d, cb| {
-                d.child(
-                    Button::new(dismiss_id)
-                        .size(px(20.))
-                        .p(px(0.))
-                        .rounded(px(5.))
-                        .accessibility_label("关闭提示")
-                        .custom(
-                            ButtonCustomVariant::new(cx)
-                                .color(transparent_black())
-                                .foreground(rgb(accent).into())
-                                .hover(Hsla {
-                                    a: 0.14,
-                                    ..rgb(accent).into()
-                                })
-                                .active(Hsla {
-                                    a: 0.22,
-                                    ..rgb(accent).into()
-                                }),
-                        )
-                        .bg(transparent_black())
-                        .child(icon("close").with_size(px(11.)))
-                        .on_click(move |ev, w, c| cb(ev, w, c)),
-                )
-            })
+        if self.palette.dark {
+            alert = alert.text_color(rgb(self.palette.ink));
+        }
+
+        if let Some(cb) = self.on_dismiss {
+            alert = alert.on_close(move |ev, w, c| cb(ev, w, c));
+        }
+        alert
     }
 }
 
@@ -189,7 +135,7 @@ impl UiToast {
 }
 
 impl RenderOnce for UiToast {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let p = self.palette;
         let accent = match self.tone {
             FeedbackTone::Error | FeedbackTone::Warning => self.tone.color(p),
@@ -242,18 +188,12 @@ impl RenderOnce for UiToast {
             .when_some(self.on_dismiss, |d, cb| {
                 d.child(
                     Button::new(dismiss_id)
+                        .ghost()
                         .size(px(22.))
                         .p(px(0.))
                         .rounded(px(6.))
-                        .accessibility_label("关闭通知")
-                        .custom(
-                            ButtonCustomVariant::new(cx)
-                                .color(transparent_black())
-                                .foreground(rgb(p.muted).into())
-                                .hover(rgb(p.hover).into())
-                                .active(rgb(p.pressed).into()),
-                        )
-                        .bg(transparent_black())
+                        .accessibility_label(crate::i18n::current().close_toast)
+                        .text_color(rgb(p.muted))
                         .child(icon("close").with_size(px(11.5)))
                         .on_click(move |ev, w, c| cb(ev, w, c)),
                 )

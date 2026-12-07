@@ -62,7 +62,9 @@ impl Workbench {
             let res = worker.await;
             let _ = this.update(c, |s, c| {
                 if let Err(err) = res {
-                    s.notice = Some(format!("写入系统密钥链失败：{err}"));
+                    s.notice = Some(
+                        crate::i18n::t(s.prefs.language).keychain_write_failed(&err.to_string()),
+                    );
                     c.notify();
                 }
             });
@@ -153,7 +155,11 @@ impl Workbench {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("选择本地图片保存目录".into()),
+            prompt: Some(
+                crate::i18n::t(self.prefs.language)
+                    .prompt_choose_img_dir
+                    .into(),
+            ),
         });
         c.spawn_in(w, async move |this, c| {
             if let Ok(Ok(Some(paths))) = receiver.await
@@ -248,13 +254,14 @@ impl Workbench {
 
     /// Open native file picker to insert one or more local images through the active storage backend.
     pub(super) fn prompt_insert_image(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        let t = crate::i18n::t(self.prefs.language);
         let Some(writer) = self.active_writer() else {
-            self.notice = Some("请先新建或打开文档再插入图片".into());
+            self.notice = Some(t.notice_img_need_doc.into());
             c.notify();
             return;
         };
         if writer.read(c).read_only {
-            self.notice = Some("当前处于只读预览模式，请先切换到写作模式".into());
+            self.notice = Some(t.notice_img_preview_readonly.into());
             c.notify();
             return;
         }
@@ -263,7 +270,7 @@ impl Workbench {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("选择要插入的图片".into()),
+            prompt: Some(t.prompt_choose_image.into()),
         });
         c.spawn_in(w, async move |this, c| match receiver.await {
             Ok(Ok(Some(paths))) => {
@@ -273,7 +280,9 @@ impl Workbench {
                             s.insert_image_file(path, w, c);
                         } else {
                             s.notice = Some(
-                                "请选择受支持的图片格式（PNG / JPG / WebP / GIF / SVG）".into(),
+                                crate::i18n::t(s.prefs.language)
+                                    .notice_img_unsupported_fmt
+                                    .into(),
                             );
                             c.notify();
                         }
@@ -317,11 +326,12 @@ impl Workbench {
         let prefs = self.prefs.media.clone();
         let secrets = self.effective_secret_store(c);
 
+        let t = crate::i18n::t(self.prefs.language);
         self.media_uploading = true;
         self.notice = Some(if prefs.storage == ImageStorageMode::S3 {
-            format!("正在上传图片至 {}…", s3_preset(prefs.s3.preset).label_zh)
+            t.img_uploading_to(t.s3_preset_label(prefs.s3.preset))
         } else {
-            "正在导入图片…".into()
+            t.notice_img_importing.into()
         });
         c.notify();
 
@@ -354,11 +364,12 @@ impl Workbench {
         let prefs = self.prefs.media.clone();
         let secrets = self.effective_secret_store(c);
 
+        let t = crate::i18n::t(self.prefs.language);
         self.media_uploading = true;
         self.notice = Some(if prefs.storage == ImageStorageMode::S3 {
-            format!("正在上传图片至 {}…", s3_preset(prefs.s3.preset).label_zh)
+            t.img_uploading_to(t.s3_preset_label(prefs.s3.preset))
         } else {
-            "正在保存粘贴的图片…".into()
+            t.notice_img_saving_pasted.into()
         });
         c.notify();
 
@@ -404,16 +415,17 @@ impl Workbench {
                                 writer.focus(w, c);
                             }
                         });
+                        let t = crate::i18n::t(s.prefs.language);
                         s.notice = if let Some(warning) = stored.warning {
                             Some(warning)
                         } else if stored.backend_label == "本地存储" {
-                            Some(format!("已保存图片到 {}", stored.markdown_url))
+                            Some(t.img_saved_to(&stored.markdown_url))
                         } else {
-                            Some(format!("已上传至 {}", stored.backend_label))
+                            Some(t.img_uploaded_to(stored.backend_label))
                         };
                     }
                     Err(err) => {
-                        s.notice = Some(format!("图片插入失败：{err}"));
+                        s.notice = Some(crate::i18n::t(s.prefs.language).img_insert_failed(&err));
                     }
                 }
                 c.notify();

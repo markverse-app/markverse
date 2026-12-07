@@ -1,10 +1,8 @@
-use super::MOTION_FAST;
 use crate::desktop::{assets::icon, theme::Palette};
 use gpui_kit::{
-    base::motion::{self, Transition},
     component::{
-        Disableable, Sizable,
-        button::{Button, ButtonCustomVariant, ButtonVariants},
+        Disableable, Selectable, Sizable,
+        button::{Button, ButtonVariants},
     },
     prelude::*,
     *,
@@ -28,8 +26,8 @@ pub(crate) enum ButtonScale {
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-/// MarkVerse unified action button with animated hover/press color transitions,
-/// subtle tactile press feedback, and full 12-theme contrast harmony.
+/// MarkVerse unified action button backed by GPUI Kit's native [`Button`] variants
+/// (`.primary()`, `.outline()`, `.ghost()`, `.danger()`), driven by `ThemeColor`.
 #[derive(IntoElement)]
 pub(crate) struct UiButton {
     id: ElementId,
@@ -107,202 +105,58 @@ impl UiButton {
 }
 
 impl RenderOnce for UiButton {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let p = self.palette;
-        let ch = |name: &str| ElementId::NamedChild(self.id.clone().into(), name.to_owned().into());
-        let pointer = window.use_keyed_state(ch("ptr"), cx, |_, _| (false, false));
-        let (hovered, pressed) = *pointer.read(cx);
-
         let (height, pad_x, radius, font_sz, icon_sz) = match self.scale {
             ButtonScale::Sm => (26., 9., 6.5, 12., 13.),
             ButtonScale::Md => (30., 12., 7.5, 12.5, 14.),
             ButtonScale::Lg => (34., 14., 8., 13., 15.),
         };
 
-        let danger_hex = p.danger();
-        let clear = Hsla {
-            a: 0.,
-            ..Hsla::from(rgb(p.hover))
-        };
-
-        let (bg_target, fg_target, border_target): (Hsla, Hsla, Hsla) = match self.tone {
-            ButtonTone::Primary => {
-                let bg: Hsla = if pressed && !self.disabled {
-                    rgb(p.accent_pressed()).into()
-                } else if hovered && !self.disabled {
-                    rgb(p.accent_hover()).into()
-                } else {
-                    rgb(p.accent).into()
-                };
-                let fg: Hsla = rgb(p.on_accent()).into();
-                (bg, fg, bg)
-            }
-            ButtonTone::Secondary => {
-                let bg: Hsla = if pressed && !self.disabled {
-                    rgb(p.pressed).into()
-                } else if self.active {
-                    p.accent_soft(if p.dark { 0.20 } else { 0.12 })
-                } else if hovered && !self.disabled {
-                    rgb(p.hover).into()
-                } else {
-                    rgb(p.paper).into()
-                };
-                let fg: Hsla = if self.active {
-                    rgb(p.accent).into()
-                } else {
-                    rgb(p.ink).into()
-                };
-                let bd: Hsla = if self.active {
-                    p.accent_soft(0.55)
-                } else {
-                    rgb(p.edge).into()
-                };
-                (bg, fg, bd)
-            }
-            ButtonTone::Ghost => {
-                let bg: Hsla = if pressed && !self.disabled {
-                    rgb(p.pressed).into()
-                } else if self.active {
-                    p.accent_soft(if p.dark { 0.22 } else { 0.12 })
-                } else if hovered && !self.disabled {
-                    rgb(p.hover).into()
-                } else {
-                    clear
-                };
-                let fg: Hsla = if self.active {
-                    rgb(p.accent).into()
-                } else if hovered || pressed {
-                    rgb(p.ink).into()
-                } else {
-                    rgb(p.muted).into()
-                };
-                (bg, fg, clear)
-            }
-            ButtonTone::Danger => {
-                let bg: Hsla = if pressed && !self.disabled {
-                    Hsla {
-                        a: if p.dark { 0.30 } else { 0.20 },
-                        ..rgb(danger_hex).into()
-                    }
-                } else if hovered && !self.disabled {
-                    Hsla {
-                        a: if p.dark { 0.22 } else { 0.12 },
-                        ..rgb(danger_hex).into()
-                    }
-                } else {
-                    clear
-                };
-                let fg: Hsla = rgb(danger_hex).into();
-                let bd: Hsla = if hovered || pressed {
-                    Hsla {
-                        a: 0.45,
-                        ..rgb(danger_hex).into()
-                    }
-                } else {
-                    clear
-                };
-                (bg, fg, bd)
-            }
-        };
-
-        let bg = motion::transition(
-            ch("bg"),
-            bg_target,
-            Transition::new(MOTION_FAST),
-            window,
-            cx,
-        );
-        let fg = motion::transition(
-            ch("fg"),
-            fg_target,
-            Transition::new(MOTION_FAST),
-            window,
-            cx,
-        );
-        let bd = motion::transition(
-            ch("bd"),
-            border_target,
-            Transition::new(MOTION_FAST),
-            window,
-            cx,
-        );
-
-        let mut btn = Button::new(self.id.clone())
+        let mut btn = Button::new(self.id)
             .h(px(height))
             .px(px(pad_x))
             .rounded(px(radius))
             .disabled(self.disabled)
+            .selected(self.active)
             .accessibility_label(self.label.clone())
             .when(self.full_width, |b| b.w_full())
-            .when_some(self.tooltip, |b, tip| b.tooltip(tip))
-            .when(
-                matches!(self.tone, ButtonTone::Secondary | ButtonTone::Primary) && !self.disabled,
-                |b| b.border_1().border_color(bd),
-            )
-            .when(
-                matches!(self.tone, ButtonTone::Secondary) && !self.disabled,
-                |b| b.shadow_xs(),
-            )
-            .custom(
-                ButtonCustomVariant::new(cx)
-                    .color(bg)
-                    .foreground(fg)
-                    .hover(bg)
-                    .active(bg),
-            )
-            .bg(bg)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(5.5))
-                    .text_size(px(font_sz))
-                    .font_weight(FontWeight::NORMAL)
-                    .when_some(self.leading_icon, |d, name| {
-                        d.child(icon(name).with_size(px(icon_sz)).flex_shrink_0())
-                    })
-                    .child(self.label),
-            );
+            .when_some(self.tooltip, |b, tip| b.tooltip(tip));
+
+        btn = match self.tone {
+            ButtonTone::Primary => btn.primary(),
+            ButtonTone::Secondary => btn.outline().when(!self.disabled, |b| b.shadow_xs()),
+            ButtonTone::Ghost => btn.ghost(),
+            ButtonTone::Danger => btn.danger().outline(),
+        };
+
+        if self.active && matches!(self.tone, ButtonTone::Secondary | ButtonTone::Ghost) {
+            btn = btn
+                .bg(p.accent_soft(if p.dark { 0.20 } else { 0.12 }))
+                .text_color(rgb(p.accent))
+                .when(matches!(self.tone, ButtonTone::Secondary), |b| {
+                    b.border_color(p.accent_soft(0.55))
+                });
+        }
+
+        btn = btn.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(5.5))
+                .text_size(px(font_sz))
+                .font_weight(FontWeight::NORMAL)
+                .when_some(self.leading_icon, |d, name| {
+                    d.child(icon(name).with_size(px(icon_sz)).flex_shrink_0())
+                })
+                .child(self.label),
+        );
 
         if let Some(handler) = self.on_click {
             btn = btn.on_click(move |ev, w, c| handler(ev, w, c));
         }
 
-        div()
-            .id(ch("wrap"))
-            .when(self.full_width, |d| d.w_full())
-            .when(self.disabled, |d| d.opacity(0.45))
-            .on_hover({
-                let pointer = pointer.clone();
-                move |is_hovered, w, c| {
-                    pointer.update(c, |s, _| {
-                        s.0 = *is_hovered;
-                        if !is_hovered {
-                            s.1 = false;
-                        }
-                    });
-                    w.refresh();
-                }
-            })
-            .on_mouse_down(MouseButton::Left, {
-                let pointer = pointer.clone();
-                move |_, w, c| {
-                    pointer.update(c, |s, _| s.1 = true);
-                    w.refresh();
-                }
-            })
-            .on_mouse_up(MouseButton::Left, {
-                let pointer = pointer.clone();
-                move |_, w, c| {
-                    pointer.update(c, |s, _| s.1 = false);
-                    w.refresh();
-                }
-            })
-            .on_mouse_up_out(MouseButton::Left, move |_, w, c| {
-                pointer.update(c, |s, _| s.1 = false);
-                w.refresh();
-            })
-            .child(btn)
+        btn
     }
 }

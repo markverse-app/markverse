@@ -113,6 +113,7 @@ pub(super) enum FontPickerTarget {
     AiProvider,
     AiPrimaryModel,
     AiFastModel,
+    Language,
 }
 
 impl FontPickerTarget {
@@ -125,6 +126,7 @@ impl FontPickerTarget {
             Self::AiProvider => 4,
             Self::AiPrimaryModel => 5,
             Self::AiFastModel => 6,
+            Self::Language => 7,
         }
     }
 }
@@ -145,7 +147,7 @@ pub struct Workbench {
     pub(super) settings_tab: usize,
     pub(super) settings_scroll: ScrollHandle,
     pub(super) font_picker: Option<FontPickerTarget>,
-    pub(super) font_picker_anchors: [std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>; 7],
+    pub(super) font_picker_anchors: [std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>; 8],
     pub(super) font_picker_highlight: usize,
     pub(super) font_search: Entity<InputState>,
     pub(super) font_picker_scroll: ScrollHandle,
@@ -299,7 +301,8 @@ impl Workbench {
                     c.notify();
                 }
                 Err(error) => {
-                    s.notice = Some(format!("未加载外观设置：{error}"));
+                    s.notice =
+                        Some(crate::i18n::t(s.prefs.language).prefs_load_error(&error.to_string()));
                     c.notify();
                 }
             });
@@ -336,12 +339,12 @@ impl Workbench {
         prefs.focus_mode = self.focus_mode;
         prefs.typewriter = self.typewriter;
         self.prefs = prefs.clone();
+        let err_lock = crate::i18n::t(self.prefs.language).err_prefs_lock;
+        let err_not_loaded = crate::i18n::t(self.prefs.language).err_prefs_not_loaded;
         let job = c.background_executor().spawn(async move {
-            let mut guard = shared
-                .lock()
-                .map_err(|_| std::io::Error::other("设置存储锁异常"))?;
+            let mut guard = shared.lock().map_err(|_| std::io::Error::other(err_lock))?;
             let Some(store) = guard.as_mut() else {
-                return Err(std::io::Error::other("设置尚未加载"));
+                return Err(std::io::Error::other(err_not_loaded));
             };
             store.write_in_place(prefs)
         });
@@ -355,7 +358,11 @@ impl Workbench {
                             s.persist_preferences(c);
                         }
                     }
-                    Err(error) => s.notice = Some(format!("外观已应用，但未能保存设置：{error}")),
+                    Err(error) => {
+                        s.notice = Some(
+                            crate::i18n::t(s.prefs.language).prefs_save_error(&error.to_string()),
+                        )
+                    }
                 }
                 c.notify();
             });
@@ -371,49 +378,47 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("查找文档内容"));
-        let replace = cx.new(|cx| InputState::new(window, cx).placeholder("替换为…"));
-        let entry_label = cx.new(|cx| InputState::new(window, cx).placeholder("链接文字"));
-        let entry_value = cx.new(|cx| InputState::new(window, cx).placeholder("地址或代码语言"));
-        let folder_filter = cx.new(|cx| InputState::new(window, cx).placeholder("筛选文件…"));
-        let recent_filter =
-            cx.new(|c| InputState::new(window, c).placeholder("搜索最近文件的名称或路径…"));
-        let command_query =
-            cx.new(|c| InputState::new(window, c).placeholder("搜索命令、文档、大纲或主题…"));
-        let folder_search_query = cx
-            .new(|c| InputState::new(window, c).placeholder("在当前文件夹的所有 Markdown 中搜索…"));
-        let new_file_name = cx.new(|c| InputState::new(window, c).placeholder("例如 读书笔记.md"));
-        let font_search = cx.new(|c| InputState::new(window, c).placeholder("搜索或输入自定义项…"));
+        let t = crate::i18n::t(UiLanguage::ZhCn);
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t.ph_search));
+        let replace = cx.new(|cx| InputState::new(window, cx).placeholder(t.ph_replace));
+        let entry_label = cx.new(|cx| InputState::new(window, cx).placeholder(t.ph_entry_label));
+        let entry_value = cx.new(|cx| InputState::new(window, cx).placeholder(t.ph_entry_value));
+        let folder_filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t.ph_folder_filter));
+        let recent_filter = cx.new(|c| InputState::new(window, c).placeholder(t.ph_recent_filter));
+        let command_query = cx.new(|c| InputState::new(window, c).placeholder(t.ph_command_query));
+        let folder_search_query =
+            cx.new(|c| InputState::new(window, c).placeholder(t.ph_folder_search));
+        let new_file_name = cx.new(|c| InputState::new(window, c).placeholder(t.ph_new_file_name));
+        let font_search = cx.new(|c| InputState::new(window, c).placeholder(t.ph_font_search));
         let media_custom_dir =
-            cx.new(|c| InputState::new(window, c).placeholder("例如 ./images 或 D:/Notes/Assets"));
+            cx.new(|c| InputState::new(window, c).placeholder(t.ph_media_custom_dir));
         let s3_endpoint = cx.new(|c| {
             InputState::new(window, c).placeholder("https://<account>.r2.cloudflarestorage.com")
         });
         let s3_region = cx.new(|c| InputState::new(window, c).placeholder("auto"));
-        let s3_bucket = cx.new(|c| InputState::new(window, c).placeholder("例如 markverse-images"));
+        let s3_bucket = cx.new(|c| InputState::new(window, c).placeholder(t.ph_s3_bucket));
         let s3_prefix =
             cx.new(|c| InputState::new(window, c).placeholder("markverse/{YYYY}/{MM}/"));
         let s3_public_domain =
-            cx.new(|c| InputState::new(window, c).placeholder("https://img.example.com（可选）"));
+            cx.new(|c| InputState::new(window, c).placeholder(t.ph_s3_public_domain));
         let s3_access_key = cx.new(|c| InputState::new(window, c).placeholder("Access Key ID"));
         let s3_secret_key = cx.new(|c| {
             InputState::new(window, c)
                 .masked(true)
-                .placeholder("保存在系统密钥链，不写入明文配置")
+                .placeholder(t.ph_secret_keychain)
         });
         let ai_base_url =
             cx.new(|c| InputState::new(window, c).placeholder("https://api.deepseek.com/v1"));
         let ai_api_key = cx.new(|c| {
             InputState::new(window, c)
                 .masked(true)
-                .placeholder("保存在系统密钥链，不写入明文配置")
+                .placeholder(t.ph_secret_keychain)
         });
-        let ai_system_prompt = cx.new(|c| {
-            TextareaState::new(window, c)
-                .placeholder("例如：\n- 保持克制、准确的中文技术写作风格\n- 优先使用简洁短句与清晰列表（支持多行）")
-        });
+        let ai_system_prompt =
+            cx.new(|c| TextareaState::new(window, c).placeholder(t.ph_ai_system_prompt));
         let ai_chat_input =
-            cx.new(|c| TextareaState::new(window, c).placeholder("输入问题、润色或起草指令…"));
+            cx.new(|c| TextareaState::new(window, c).placeholder(t.ph_ai_chat_input));
         let secrets = crate::secrets::default_store(preview);
         let image_cache = crate::media::RemoteImageCache::new(preview);
         let subscriptions = vec![
@@ -627,6 +632,7 @@ impl Workbench {
             settings_scroll: ScrollHandle::new(),
             font_picker: None,
             font_picker_anchors: [
+                std::rc::Rc::new(std::cell::Cell::new(Bounds::default())),
                 std::rc::Rc::new(std::cell::Cell::new(Bounds::default())),
                 std::rc::Rc::new(std::cell::Cell::new(Bounds::default())),
                 std::rc::Rc::new(std::cell::Cell::new(Bounds::default())),
@@ -925,6 +931,7 @@ impl Workbench {
             writer.image_cache = self.image_cache.clone();
             writer.load_remote_images = self.prefs.media.load_remote_images;
             writer.ai_enabled = self.prefs.ai.enabled;
+            writer.language = self.prefs.language;
         });
         let id = self.next_id;
         self.next_id += 1;
@@ -936,6 +943,22 @@ impl Workbench {
                 }
                 super::writer::Changed::Link => {
                     s.open_link(w, c);
+                    return;
+                }
+                super::writer::Changed::EnterWriteMode => {
+                    s.set_mode(false, false, w, c);
+                    return;
+                }
+                super::writer::Changed::AskAiSelection => {
+                    if !s.ai_drawer_open {
+                        s.toggle_ai_drawer(w, c);
+                    }
+                    s.attach_active_selection_to_chat(c);
+                    return;
+                }
+                super::writer::Changed::ReadOnlyHint => {
+                    s.notice = Some(crate::i18n::t(s.prefs.language).readonly_typing_hint.into());
+                    c.notify();
                     return;
                 }
                 super::writer::Changed::OpenTarget(target) => {
@@ -1056,20 +1079,15 @@ impl Workbench {
     }
     pub(super) fn new_document(&mut self, w: &mut Window, c: &mut Context<Self>) {
         if self.tabs.len() >= 100 {
-            self.notice = Some("已打开 100 篇文档，请先关闭部分文档".into());
+            self.notice = Some(crate::i18n::t(self.prefs.language).notice_max_tabs.into());
             c.notify();
             return;
         }
         if !self.tabs.is_empty() {
             self.cancel_input(w, c);
         }
-        self.add_tab(
-            format!("未命名 {}.md", self.next_id),
-            String::new(),
-            None,
-            w,
-            c,
-        );
+        let name = crate::i18n::t(self.prefs.language).untitled_md(self.next_id);
+        self.add_tab(name, String::new(), None, w, c);
     }
     pub(super) fn cancel_input(&mut self, w: &mut Window, c: &mut Context<Self>) {
         self.typing_quiet = false;
@@ -1149,7 +1167,11 @@ impl Workbench {
     }
     pub(super) fn request_window_close(&mut self, w: &mut Window, c: &mut Context<Self>) -> bool {
         if self.tabs.iter().any(|t| t.saving) {
-            self.notice = Some("正在保存，请稍候再关闭".into());
+            self.notice = Some(
+                crate::i18n::t(self.prefs.language)
+                    .notice_saving_wait_close
+                    .into(),
+            );
             c.notify();
             return false;
         }
@@ -1222,11 +1244,9 @@ impl Workbench {
         // Visually obvious batch closes need no noisy toast; only notify when
         // unsaved dirty tabs were intentionally kept safe.
         if skipped_dirty > 0 {
-            self.notice = Some(if closed == 0 {
-                format!("已保留 {skipped_dirty} 个有未保存修改的文档")
-            } else {
-                format!("已保留 {skipped_dirty} 个未保存文档，其余已关闭")
-            });
+            self.notice = Some(
+                crate::i18n::t(self.prefs.language).kept_dirty_tabs(skipped_dirty, closed > 0),
+            );
         } else {
             self.notice = None;
         }
@@ -1255,8 +1275,9 @@ impl Workbench {
         self.close_tabs_matching(|_, tab, cx| !tab.dirty(cx), w, c);
     }
     pub(super) fn prompt_open(&mut self, folder: bool, w: &mut Window, c: &mut Context<Self>) {
+        let t = crate::i18n::t(self.prefs.language);
         if self.ephemeral {
-            self.notice = Some("预览使用内存中的示例文档".into());
+            self.notice = Some(t.notice_preview_in_memory.into());
             c.notify();
             return;
         }
@@ -1267,9 +1288,9 @@ impl Workbench {
             multiple: !folder,
             prompt: Some(
                 if folder {
-                    "打开文件夹"
+                    t.prompt_open_folder
                 } else {
-                    "打开 Markdown 文档"
+                    t.prompt_open_markdown
                 }
                 .into(),
             ),
@@ -1341,7 +1362,7 @@ impl Workbench {
                         .into_owned();
                     let source = file.source.to_string();
                     if s.tabs.len() >= 100 {
-                        s.notice = Some("已打开 100 篇文档，请先关闭部分文档".into());
+                        s.notice = Some(crate::i18n::t(s.prefs.language).notice_max_tabs.into());
                         c.notify();
                         return;
                     }
@@ -1361,7 +1382,13 @@ impl Workbench {
                         writer.update(c, |writer, c| writer.mode(false, true, w, c));
                     }
                 }
-                Err(error) => s.show_panel(Panel::Error(format!("无法打开文档：{error}")), w, c),
+                Err(error) => s.show_panel(
+                    Panel::Error(
+                        crate::i18n::t(s.prefs.language).open_doc_error(&error.to_string()),
+                    ),
+                    w,
+                    c,
+                ),
             });
         })
         .detach();
@@ -1429,7 +1456,14 @@ impl Workbench {
                     }
                     Err(error) => {
                         if reveal {
-                            s.show_panel(Panel::Error(format!("无法读取文件夹：{error}")), w, c)
+                            s.show_panel(
+                                Panel::Error(
+                                    crate::i18n::t(s.prefs.language)
+                                        .read_folder_error(&error.to_string()),
+                                ),
+                                w,
+                                c,
+                            )
                         }
                     }
                 }
@@ -1447,7 +1481,11 @@ impl Workbench {
     ) {
         let index = close.map_or(self.active, |c| c.0);
         if self.ephemeral {
-            self.notice = Some("预览文档保留在内存中，不写入磁盘".into());
+            self.notice = Some(
+                crate::i18n::t(self.prefs.language)
+                    .notice_preview_no_disk_write
+                    .into(),
+            );
             c.notify();
             return;
         }
@@ -1522,13 +1560,14 @@ impl Workbench {
         };
         let normalized_line_endings = payload.as_ref() != snapshot.source.as_ref();
         let file = self.tabs[index].file.clone();
+        let err_no_path = crate::i18n::t(self.prefs.language).err_no_save_path;
         let worker = c.background_executor().spawn(async move {
             if let Some(path) = path {
                 storage::create(&path, payload)
             } else if let Some(existing) = file {
                 storage::save(&existing, payload)
             } else {
-                Err(std::io::Error::other("文档尚未指定保存路径，请使用另存为"))
+                Err(std::io::Error::other(err_no_path))
             }
         });
         c.spawn_in(w, async move |this, c| {
@@ -1558,14 +1597,26 @@ impl Workbench {
                             });
                         }
                         s.tabs[index].saved = file.source.clone();
-                        s.tabs[index].name = file.path.file_name().unwrap_or_default()
-                            .to_string_lossy().into_owned();
+                        s.tabs[index].name = file
+                            .path
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned();
                         s.tabs[index].file = Some(file);
-                        s.tabs[index].path = s.tabs[index].file.as_ref().map(|f|f.path.clone());
-                        let base=s.tabs[index].path.as_ref().and_then(|p|p.parent().map(PathBuf::from));
-                        s.tabs[index].writer.update(c,|writer,_|writer.base_dir=base);
-                        s.tabs[index].recovered=false;s.tabs[index].conflict=false;
-                        if let Some(path)=s.tabs[index].path.clone(){s.remember(&path, c);}
+                        s.tabs[index].path = s.tabs[index].file.as_ref().map(|f| f.path.clone());
+                        let base = s.tabs[index]
+                            .path
+                            .as_ref()
+                            .and_then(|p| p.parent().map(PathBuf::from));
+                        s.tabs[index]
+                            .writer
+                            .update(c, |writer, _| writer.base_dir = base);
+                        s.tabs[index].recovered = false;
+                        s.tabs[index].conflict = false;
+                        if let Some(path) = s.tabs[index].path.clone() {
+                            s.remember(&path, c);
+                        }
                         s.session_changed();
                         if let Some(all) = close {
                             if !s.tabs[index].dirty(c) {
@@ -1574,16 +1625,26 @@ impl Workbench {
                                 s.show_panel(Panel::Close { index, window: all }, w, c);
                             }
                         }
-                        if s.save_and_exit {s.save_next_and_quit(w,c);}
+                        if s.save_and_exit {
+                            s.save_next_and_quit(w, c);
+                        }
                     }
-                    Err(error) => {s.save_and_exit=false;s.show_panel(
-                        Panel::Error(format!("保存没有完成：{error}\n\n修改仍在编辑器中。可返回继续编辑，或另存为新文件。")),
-                        w, c,
-                    )},
+                    Err(error) => {
+                        s.save_and_exit = false;
+                        s.show_panel(
+                            Panel::Error(
+                                crate::i18n::t(s.prefs.language)
+                                    .save_failed_error(&error.to_string()),
+                            ),
+                            w,
+                            c,
+                        )
+                    }
                 }
                 c.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
     pub(super) fn open_search(&mut self, w: &mut Window, c: &mut Context<Self>) {
         self.cancel_input(w, c);
@@ -1823,10 +1884,11 @@ impl Workbench {
         let Some(entity) = self.active_writer() else {
             return;
         };
+        let t = crate::i18n::t(self.prefs.language);
         if self.active_tab().is_none_or(|t| t.id != tab)
             || entity.read(c).editor.document.revision() != revision
         {
-            self.entry_error = Some("文档已改变，请重新打开编辑面板".into());
+            self.entry_error = Some(t.err_doc_changed_reopen.into());
             c.notify();
             return;
         }
@@ -1842,7 +1904,7 @@ impl Workbench {
                                     || matches!(ch, '-' | '_' | '+' | '.' | '#')
                             });
                         if !valid {
-                            return Err("语言名仅支持字母、数字及 - _ + . #".to_owned());
+                            return Err(t.err_invalid_code_lang.to_owned());
                         }
                         writer.prose.set_code_language(index, lang);
                         writer.after_prose_edit(w, c);
@@ -1854,7 +1916,7 @@ impl Workbench {
                 Panel::Link { range, .. } => {
                     if label.trim().is_empty() || label.contains(['\n', '\r']) || label.len() > 4096
                     {
-                        return Err("请输入单行链接文字".to_owned());
+                        return Err(t.err_invalid_link_label.to_owned());
                     }
                     let lower = value.to_ascii_lowercase();
                     if !remove
@@ -1864,7 +1926,7 @@ impl Workbench {
                             || lower.starts_with("data:")
                             || value.len() > 8192)
                     {
-                        return Err("请输入有效的网页地址或本地路径".to_owned());
+                        return Err(t.err_invalid_link_url.to_owned());
                     }
                     if is_prose {
                         writer.prose.set_text_selection(range.start, range.end);
@@ -1960,6 +2022,8 @@ impl Workbench {
             &self.prefs.code_font_family,
             c,
         );
+        super::apply_menus(self.prefs.language, c);
+        self.sync_language_placeholders(w, c);
         self.sync_media_inputs_from_prefs(w, c);
         self.sync_ai_inputs_from_prefs(w, c);
         self.sync_writers_preferences(c);
@@ -1993,6 +2057,7 @@ impl Workbench {
         let tab_size = self.prefs.tab_size;
         let load_remote_images = self.prefs.media.load_remote_images;
         let ai_enabled = self.prefs.ai.enabled;
+        let language = self.prefs.language;
         for tab in &self.tabs {
             tab.writer.update(c, |writer, c| {
                 writer.palette = p;
@@ -2000,6 +2065,7 @@ impl Workbench {
                 writer.line_height_ratio = lh;
                 writer.code_size = code_size;
                 writer.ai_enabled = ai_enabled;
+                writer.language = language;
                 writer.column = self.column;
                 writer.serif = self.serif;
                 writer.prose_font = prose_font;
@@ -2145,8 +2211,51 @@ impl Workbench {
         c.notify();
         self.persist_preferences(c);
     }
-    pub(super) fn set_language(&mut self, lang: UiLanguage, c: &mut Context<Self>) {
+    pub(super) fn sync_language_placeholders(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        let t = crate::i18n::t(self.prefs.language);
+        self.search
+            .update(c, |i, c| i.set_placeholder(t.ph_search, w, c));
+        self.replace
+            .update(c, |i, c| i.set_placeholder(t.ph_replace, w, c));
+        self.entry_label
+            .update(c, |i, c| i.set_placeholder(t.ph_entry_label, w, c));
+        self.entry_value
+            .update(c, |i, c| i.set_placeholder(t.ph_entry_value, w, c));
+        self.folder_filter
+            .update(c, |i, c| i.set_placeholder(t.ph_folder_filter, w, c));
+        self.recent_filter
+            .update(c, |i, c| i.set_placeholder(t.ph_recent_filter, w, c));
+        self.command_query
+            .update(c, |i, c| i.set_placeholder(t.ph_command_query, w, c));
+        self.folder_search_query
+            .update(c, |i, c| i.set_placeholder(t.ph_folder_search, w, c));
+        self.new_file_name
+            .update(c, |i, c| i.set_placeholder(t.ph_new_file_name, w, c));
+        self.font_search
+            .update(c, |i, c| i.set_placeholder(t.ph_font_search, w, c));
+        self.media_custom_dir
+            .update(c, |i, c| i.set_placeholder(t.ph_media_custom_dir, w, c));
+        self.s3_bucket
+            .update(c, |i, c| i.set_placeholder(t.ph_s3_bucket, w, c));
+        self.s3_public_domain
+            .update(c, |i, c| i.set_placeholder(t.ph_s3_public_domain, w, c));
+        self.s3_secret_key
+            .update(c, |i, c| i.set_placeholder(t.ph_secret_keychain, w, c));
+        self.ai_api_key
+            .update(c, |i, c| i.set_placeholder(t.ph_secret_keychain, w, c));
+        self.ai_system_prompt
+            .update(c, |i, c| i.set_placeholder(t.ph_ai_system_prompt, w, c));
+        self.ai_chat_input
+            .update(c, |i, c| i.set_placeholder(t.ph_ai_chat_input, w, c));
+    }
+    pub(super) fn set_language(&mut self, lang: UiLanguage, w: &mut Window, c: &mut Context<Self>) {
         self.prefs.language = lang;
+        super::apply_menus(lang, c);
+        if !self.ephemeral {
+            super::sync_os_jump_list(&self.recent, lang, c);
+        }
+        self.sync_language_placeholders(w, c);
+        self.sync_writers_preferences(c);
         c.notify();
         self.persist_preferences(c);
     }
@@ -2224,11 +2333,11 @@ impl Workbench {
         if let Some(dir) = self.folder.clone() {
             self.load_folder_quiet(dir, w, c);
         }
-        self.notice = Some(if self.prefs.language == UiLanguage::En {
-            "Settings restored to defaults".into()
-        } else {
-            "已恢复为默认设置".into()
-        });
+        self.notice = Some(
+            crate::i18n::t(self.prefs.language)
+                .notice_settings_reset
+                .into(),
+        );
         c.notify();
         self.persist_preferences(c);
     }
@@ -2323,8 +2432,7 @@ impl Workbench {
                         }
                         c.notify();
                     } else {
-                        let keep_write = self.active_writer().is_some_and(|w| !w.read(c).read_only);
-                        self.open_path_with_mode(file.path, !keep_write, w, c);
+                        self.open_path(file.path, w, c);
                     }
                 }
             }
@@ -2404,9 +2512,7 @@ impl Workbench {
             }
         });
         if let Some(err) = load_err {
-            self.notice = Some(format!(
-                "当前文档暂不支持可视化解析，已保持源码模式（{err}）"
-            ));
+            self.notice = Some(crate::i18n::t(self.prefs.language).visual_parse_fallback(&err));
         }
         c.notify();
     }
@@ -2496,18 +2602,19 @@ impl Workbench {
         c: &mut Context<Self>,
     ) {
         let raw = self.new_file_name.read(c).value().trim().to_owned();
+        let t = crate::i18n::t(self.prefs.language);
         if raw.is_empty()
             || raw == "."
             || raw == ".."
             || raw.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
         {
-            self.entry_error = Some("请输入合法的文件夹名称".into());
+            self.entry_error = Some(t.err_invalid_folder_name.into());
             c.notify();
             return;
         }
         let target = parent.join(&raw);
         if target.exists() {
-            self.entry_error = Some("目标文件夹已存在".into());
+            self.entry_error = Some(t.err_folder_exists.into());
             c.notify();
             return;
         }
@@ -2516,14 +2623,14 @@ impl Workbench {
                 self.collapsed.remove(&parent);
                 self.panel = None;
                 self.entry_error = None;
-                self.notice = Some(format!("已创建文件夹：{raw}"));
+                self.notice = Some(t.folder_created(&raw));
                 if let Some(root) = self.folder.clone() {
                     self.load_folder(root, w, c);
                 }
                 self.focus_writer(w, c);
             }
             Err(err) => {
-                self.entry_error = Some(format!("创建文件夹失败：{err}"));
+                self.entry_error = Some(t.folder_create_failed(&err.to_string()));
                 c.notify();
             }
         }
@@ -2534,11 +2641,17 @@ impl Workbench {
         w: &mut Window,
         c: &mut Context<Self>,
     ) {
-        let current = path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
+        let current = if !path.is_dir() && path.extension().is_some() {
+            path.file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            path.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        };
         self.entry_error = None;
         self.new_file_name
             .update(c, |input, c| input.set_value(&current, w, c));
@@ -2552,27 +2665,52 @@ impl Workbench {
         w: &mut Window,
         c: &mut Context<Self>,
     ) {
+        let t = crate::i18n::t(self.prefs.language);
         let raw = self.new_file_name.read(c).value().trim().to_owned();
         if raw.is_empty() || raw.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) {
-            self.entry_error = Some("请输入合法名称（不含路径分隔符或特殊字符）".into());
+            self.entry_error = Some(t.err_invalid_name.into());
             c.notify();
             return;
         }
         let Some(parent) = old_path.parent() else {
             return;
         };
-        let new_path = parent.join(&raw);
+        let final_name = if !old_path.is_dir()
+            && let Some(ext) = old_path.extension().and_then(|e| e.to_str())
+        {
+            let suffix = format!(".{ext}");
+            let stem = if raw
+                .to_ascii_lowercase()
+                .ends_with(&suffix.to_ascii_lowercase())
+                && raw.len() > suffix.len()
+            {
+                &raw[..raw.len() - suffix.len()]
+            } else {
+                raw.as_str()
+            };
+            let stem = stem.trim();
+            if stem.is_empty() {
+                self.entry_error = Some(t.err_invalid_name.into());
+                c.notify();
+                return;
+            }
+            format!("{stem}.{ext}")
+        } else {
+            raw
+        };
+        let new_path = parent.join(&final_name);
         if new_path == old_path {
             self.dismiss(w, c);
             return;
         }
         let old_c = old_path.clone();
         let new_c = new_path.clone();
+        let err_exists = t.err_target_exists;
         let worker = c.background_executor().spawn(async move {
             if new_c.try_exists()? {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::AlreadyExists,
-                    "目标位置已存在同名文件或文件夹",
+                    err_exists,
                 ));
             }
             if old_c.is_file() {
@@ -2581,7 +2719,7 @@ impl Workbench {
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                         return Err(std::io::Error::new(
                             std::io::ErrorKind::AlreadyExists,
-                            "目标位置已存在同名文件或文件夹",
+                            err_exists,
                         ));
                     }
                     Err(_) => {
@@ -2589,7 +2727,7 @@ impl Workbench {
                         if new_c.try_exists()? {
                             return Err(std::io::Error::new(
                                 std::io::ErrorKind::AlreadyExists,
-                                "目标位置已存在同名文件或文件夹",
+                                err_exists,
                             ));
                         }
                     }
@@ -2607,7 +2745,7 @@ impl Workbench {
                             super::recent_path_key(&p.to_string_lossy()) == old_key
                         }) {
                             tab.path = Some(new_path.clone());
-                            tab.name = raw.clone();
+                            tab.name = final_name.clone();
                             if let Some(f) = &mut tab.file {
                                 f.path = new_path.clone();
                             }
@@ -2617,7 +2755,7 @@ impl Workbench {
                     }
                     s.panel = None;
                     s.entry_error = None;
-                    s.notice = Some(format!("已重命名为：{raw}"));
+                    s.notice = Some(crate::i18n::t(s.prefs.language).renamed_to(&final_name));
                     if let Some(dir) = s.folder.clone() {
                         s.load_folder_quiet(dir, w, c);
                     }
@@ -2625,7 +2763,8 @@ impl Workbench {
                     c.notify();
                 }
                 Err(error) => {
-                    s.entry_error = Some(format!("重命名失败：{error}"));
+                    s.entry_error =
+                        Some(crate::i18n::t(s.prefs.language).rename_failed(&error.to_string()));
                     c.notify();
                 }
             });
@@ -2633,18 +2772,19 @@ impl Workbench {
         .detach();
     }
     pub(super) fn open_custom_themes_folder(&mut self, cx: &mut Context<Self>) {
+        let t = crate::i18n::t(self.prefs.language);
         if self.ephemeral {
-            self.notice = Some("预览模式下不访问本地主题目录".into());
+            self.notice = Some(t.notice_preview_no_themes_dir.into());
             cx.notify();
             return;
         }
         let Some(dir) = crate::preferences::themes_dir() else {
-            self.notice = Some("无法定位本地配置目录".into());
+            self.notice = Some(t.notice_no_config_dir.into());
             cx.notify();
             return;
         };
         if let Err(err) = std::fs::create_dir_all(&dir) {
-            self.notice = Some(format!("无法创建主题目录：{err}"));
+            self.notice = Some(t.create_themes_dir_failed(&err.to_string()));
             cx.notify();
             return;
         }
@@ -2670,6 +2810,81 @@ accent = "#88c0d0"
             let _ = std::fs::write(&sample, template);
         }
         self.reveal_in_file_manager(&dir);
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(super) fn register_windows_file_associations(&mut self, cx: &mut Context<Self>) {
+        let t = crate::i18n::t(self.prefs.language);
+        if self.ephemeral {
+            self.notice = Some(t.notice_preview_no_file_assoc.into());
+            cx.notify();
+            return;
+        }
+        match markverse_win_jumplist::register_markdown_associations() {
+            Ok(()) => self.notice = Some(t.notice_file_assoc_registered.into()),
+            Err(err) => self.notice = Some(err),
+        }
+        cx.notify();
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(super) fn open_windows_default_apps(&mut self, cx: &mut Context<Self>) {
+        let t = crate::i18n::t(self.prefs.language);
+        if self.ephemeral {
+            self.notice = Some(t.notice_preview_no_file_assoc.into());
+            cx.notify();
+            return;
+        }
+        if let Err(err) = markverse_win_jumplist::register_markdown_associations()
+            .and_then(|()| markverse_win_jumplist::open_default_apps_settings())
+        {
+            self.notice = Some(err);
+            cx.notify();
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(super) fn unregister_windows_file_associations(&mut self, cx: &mut Context<Self>) {
+        let t = crate::i18n::t(self.prefs.language);
+        if self.ephemeral {
+            self.notice = Some(t.notice_preview_no_file_assoc.into());
+            cx.notify();
+            return;
+        }
+        match markverse_win_jumplist::unregister_markdown_associations() {
+            Ok(()) => self.notice = Some(t.notice_file_assoc_unregistered.into()),
+            Err(err) => self.notice = Some(err),
+        }
+        cx.notify();
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn set_macos_default_markdown_app(&mut self, cx: &mut Context<Self>) {
+        let lang = self.prefs.language;
+        let t = crate::i18n::t(lang);
+        if self.ephemeral {
+            self.notice = Some(t.notice_preview_no_file_assoc.into());
+            cx.notify();
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { super::platform::set_macos_default_markdown_app() })
+                .await;
+            let _ = this.update(cx, |s, c| {
+                let t = crate::i18n::t(s.prefs.language);
+                s.notice = Some(match result {
+                    Ok(()) => t.notice_macos_default_app_set.into(),
+                    Err(ref code) if code == "NOT_APP_BUNDLE" => {
+                        t.notice_macos_requires_app_bundle.into()
+                    }
+                    Err(err) => err,
+                });
+                c.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn reveal_in_file_manager(&self, path: &std::path::Path) {
@@ -2704,7 +2919,7 @@ accent = "#88c0d0"
         let target = path.clone();
         let worker = c
             .background_executor()
-            .spawn(async move { std::fs::remove_file(&target) });
+            .spawn(async move { storage::move_to_trash(&target) });
         c.spawn_in(w, async move |this, c| {
             let result = worker.await;
             let _ = this.update_in(c, |s, w, c| match result {
@@ -2718,17 +2933,21 @@ accent = "#88c0d0"
                         s.discard_close(idx, false, w, c);
                     }
                     s.panel = None;
-                    s.notice = Some(format!(
-                        "已删除：{}",
-                        path.file_name().unwrap_or_default().to_string_lossy()
-                    ));
+                    let fname = path.file_name().unwrap_or_default().to_string_lossy();
+                    s.notice = Some(crate::i18n::t(s.prefs.language).deleted_file(&fname));
                     if let Some(dir) = s.folder.clone() {
                         s.load_folder_quiet(dir, w, c);
                     }
                     c.notify();
                 }
                 Err(error) => {
-                    s.show_panel(Panel::Error(format!("删除文件失败：{error}")), w, c);
+                    s.show_panel(
+                        Panel::Error(
+                            crate::i18n::t(s.prefs.language).delete_file_failed(&error.to_string()),
+                        ),
+                        w,
+                        c,
+                    );
                 }
             });
         })
@@ -2740,7 +2959,11 @@ accent = "#88c0d0"
         };
         let raw = self.new_file_name.read(c).value().trim().to_owned();
         if raw.is_empty() || raw.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) {
-            self.entry_error = Some("请输入合法的文件名（不含路径分隔符或特殊字符）".into());
+            self.entry_error = Some(
+                crate::i18n::t(self.prefs.language)
+                    .err_invalid_file_name
+                    .into(),
+            );
             c.notify();
             return;
         }
@@ -2778,7 +3001,9 @@ accent = "#88c0d0"
                     }
                 }
                 Err(error) => {
-                    s.entry_error = Some(format!("无法创建文件：{error}"));
+                    s.entry_error = Some(
+                        crate::i18n::t(s.prefs.language).create_file_failed(&error.to_string()),
+                    );
                     c.notify();
                 }
             });
@@ -2798,7 +3023,7 @@ accent = "#88c0d0"
                 writer.update(c, |writer, c| writer.jump_to_heading(pos, w, c));
                 self.focus_writer(w, c);
             } else {
-                self.notice = Some(format!("未找到脚注定义 [^{fn_id}]"));
+                self.notice = Some(crate::i18n::t(self.prefs.language).footnote_not_found(fn_id));
                 c.notify();
             }
             return;
@@ -2824,7 +3049,8 @@ accent = "#88c0d0"
                 writer.update(c, |writer, c| writer.jump_to_heading(pos, w, c));
                 self.focus_writer(w, c);
             } else {
-                self.notice = Some(format!("当前文档未找到标题「{heading_query}」"));
+                self.notice =
+                    Some(crate::i18n::t(self.prefs.language).heading_not_found(heading_query));
                 c.notify();
             }
             return;
@@ -2880,18 +3106,19 @@ accent = "#88c0d0"
                 .map(|e| e.path.clone());
         }
         if let Some(path) = resolved {
-            let keep_preview = self
-                .active_writer()
-                .map_or(self.prefs.open_in_preview, |w| w.read(c).read_only);
-            self.open_path_with_mode(path, keep_preview, w, c);
+            self.open_path(path, w, c);
         } else {
-            self.notice = Some(format!("未找到目标文档：{file_part}"));
+            self.notice = Some(crate::i18n::t(self.prefs.language).target_doc_not_found(file_part));
             c.notify();
         }
     }
     pub(super) fn export_pdf(&mut self, w: &mut Window, c: &mut Context<Self>) {
         if self.ephemeral {
-            self.notice = Some("预览模式下不导出本地 PDF".into());
+            self.notice = Some(
+                crate::i18n::t(self.prefs.language)
+                    .notice_preview_no_pdf
+                    .into(),
+            );
             self.dismiss(w, c);
             return;
         }
@@ -2907,6 +3134,7 @@ accent = "#88c0d0"
             .as_ref()
             .and_then(|p| p.parent())
             .map(PathBuf::from);
+        let lang = self.prefs.language;
         let mut html = crate::export::to_html(
             &title,
             &source,
@@ -2920,6 +3148,7 @@ accent = "#88c0d0"
                 dark: p.dark,
                 serif: self.serif,
                 column: self.column.round() as u16,
+                language: lang,
             },
         );
         if let Some(ref dir) = base_dir
@@ -2943,24 +3172,30 @@ accent = "#88c0d0"
                 dest.set_extension("pdf");
             }
             let _ = this.update_in(c, |s, _w, c| {
-                s.notice = Some("正在生成 PDF…".into());
+                s.notice = Some(
+                    crate::i18n::t(s.prefs.language)
+                        .notice_generating_pdf
+                        .into(),
+                );
                 c.notify();
             });
             let dest_for_worker = dest.clone();
             let result = c
                 .background_executor()
-                .spawn(async move { render_html_to_pdf(&html, &dest_for_worker) })
+                .spawn(async move { render_html_to_pdf(&html, &dest_for_worker, lang) })
                 .await;
             let _ = this.update_in(c, |s, w, c| match result {
                 Ok(()) => {
-                    s.notice = Some(format!(
-                        "已导出 PDF：{}",
-                        dest.file_name().unwrap_or_default().to_string_lossy()
-                    ));
+                    let fname = dest.file_name().unwrap_or_default().to_string_lossy();
+                    s.notice = Some(crate::i18n::t(s.prefs.language).exported_pdf(&fname));
                     c.notify();
                 }
                 Err(error) => {
-                    s.show_panel(Panel::Error(format!("导出 PDF 失败：{error}")), w, c);
+                    s.show_panel(
+                        Panel::Error(crate::i18n::t(s.prefs.language).export_pdf_failed(&error)),
+                        w,
+                        c,
+                    );
                 }
             });
         })
@@ -2987,6 +3222,7 @@ accent = "#88c0d0"
                 dark: p.dark,
                 serif: self.serif,
                 column: self.column.round() as u16,
+                language: self.prefs.language,
             },
         );
         if let Some(dir) = tab.path.as_ref().and_then(|p| p.parent())
@@ -3005,19 +3241,24 @@ accent = "#88c0d0"
             .map(|d| d.as_millis())
             .unwrap_or(0);
         let temp_path = std::env::temp_dir().join(format!("markverse-print-{stamp}.html"));
+        let t = crate::i18n::t(self.prefs.language);
         match std::fs::write(&temp_path, html) {
             Ok(()) => {
                 if let Ok(url) = url::Url::from_file_path(&temp_path) {
                     c.open_url(url.as_str());
                     self.dismiss(w, c);
-                    self.notice = Some("已在浏览器打开打印预览".into());
+                    self.notice = Some(t.notice_print_opened.into());
                     c.notify();
                 } else {
-                    self.show_panel(Panel::Error("无法构造本地打印预览地址".into()), w, c);
+                    self.show_panel(Panel::Error(t.err_print_url.into()), w, c);
                 }
             }
             Err(error) => {
-                self.show_panel(Panel::Error(format!("生成打印预览失败：{error}")), w, c);
+                self.show_panel(
+                    Panel::Error(t.print_preview_failed(&error.to_string())),
+                    w,
+                    c,
+                );
             }
         }
     }
@@ -3037,7 +3278,11 @@ accent = "#88c0d0"
         };
         c.write_to_clipboard(ClipboardItem::new_string(html));
         self.dismiss(w, c);
-        self.notice = Some("已复制为 HTML".into());
+        self.notice = Some(
+            crate::i18n::t(self.prefs.language)
+                .notice_copied_html
+                .into(),
+        );
         c.notify();
     }
     pub(super) fn export_html(&mut self, w: &mut Window, c: &mut Context<Self>) {
@@ -3061,11 +3306,16 @@ accent = "#88c0d0"
                 dark: p.dark,
                 serif: self.serif,
                 column: self.column as u16,
+                language: self.prefs.language,
             },
         );
         if self.ephemeral {
             c.write_to_clipboard(ClipboardItem::new_string(html));
-            self.notice = Some("预览模式：已将主题化 HTML 复制到剪贴板".into());
+            self.notice = Some(
+                crate::i18n::t(self.prefs.language)
+                    .notice_preview_copied_html
+                    .into(),
+            );
             self.dismiss(w, c);
             return;
         }
@@ -3087,15 +3337,17 @@ accent = "#88c0d0"
                 let result = worker.await;
                 let _ = this.update_in(c, |s, w, c| match result {
                     Ok(file) => {
-                        s.notice = Some(format!(
-                            "已导出 HTML：{}",
-                            file.path.file_name().unwrap_or_default().to_string_lossy()
-                        ));
+                        let fname = file.path.file_name().unwrap_or_default().to_string_lossy();
+                        s.notice = Some(crate::i18n::t(s.prefs.language).exported_html(&fname));
                         c.notify();
                     }
-                    Err(error) => {
-                        s.show_panel(Panel::Error(format!("导出 HTML 失败：{error}")), w, c)
-                    }
+                    Err(error) => s.show_panel(
+                        Panel::Error(
+                            crate::i18n::t(s.prefs.language).export_html_failed(&error.to_string()),
+                        ),
+                        w,
+                        c,
+                    ),
                 });
             }
         })
@@ -3113,10 +3365,7 @@ accent = "#88c0d0"
                 let _ = this.update_in(cx, |s, w, c| {
                     match s.notice.as_deref() {
                         Some(msg) => {
-                            let is_error = msg.contains("失败")
-                                || msg.contains("无法")
-                                || msg.contains("错误")
-                                || msg.contains("异常");
+                            let is_error = notice_looks_like_error(msg);
                             let ttl = if is_error {
                                 std::time::Duration::from_secs(5)
                             } else {
@@ -3239,13 +3488,14 @@ accent = "#88c0d0"
                             s.tabs[idx].saved = fresh.source.clone();
                             s.tabs[idx].file = Some(fresh);
                             s.tabs[idx].conflict = false;
-                            s.notice = Some(format!("已自动同步外部修改：{name}"));
+                            s.notice =
+                                Some(crate::i18n::t(s.prefs.language).external_synced(&name));
                         } else if !s.tabs[idx].conflict {
                             let name = s.tabs[idx].name.clone();
                             s.tabs[idx].conflict = true;
-                            s.notice = Some(format!(
-                                "「{name}」已在外部修改，右键标签可重新载入或另存为"
-                            ));
+                            s.notice = Some(
+                                crate::i18n::t(s.prefs.language).external_modified_notice(&name),
+                            );
                         }
                     }
                     c.notify();
@@ -3336,18 +3586,20 @@ accent = "#88c0d0"
         let mut seen_paths = std::collections::HashSet::new();
 
         // 1. Open tabs
+        let t = crate::i18n::t(self.prefs.language);
         for (idx, tab) in self.tabs.iter().enumerate() {
             if let Some(path) = &tab.path {
                 seen_paths.insert(super::recent_path_key(&path.to_string_lossy()));
             }
             items.push(CommandItem {
                 icon: "file",
-                category: "文档",
+                category: t.cat_doc,
+                scope: CommandScope::Document,
                 title: tab.name.clone(),
                 hint: if idx == self.active {
-                    "当前"
+                    t.active_badge
                 } else {
-                    "切换"
+                    t.switch_hint
                 }
                 .into(),
                 is_shortcut: false,
@@ -3373,7 +3625,8 @@ accent = "#88c0d0"
                 .unwrap_or_default();
             items.push(CommandItem {
                 icon: "file",
-                category: "文件",
+                category: t.cat_file,
+                scope: CommandScope::Document,
                 title: entry.name.clone(),
                 hint: rel_parent,
                 is_shortcut: false,
@@ -3398,7 +3651,8 @@ accent = "#88c0d0"
             }
             items.push(CommandItem {
                 icon: "file",
-                category: "最近",
+                category: t.cat_recent,
+                scope: CommandScope::Document,
                 title,
                 hint: recent.clone(),
                 is_shortcut: false,
@@ -3419,7 +3673,8 @@ accent = "#88c0d0"
                                 2 => "h2",
                                 _ => "h3",
                             },
-                            category: "大纲",
+                            category: t.cat_outline,
+                            scope: CommandScope::Outline,
                             title: text,
                             hint: format!("H{level}"),
                             is_shortcut: false,
@@ -3448,7 +3703,8 @@ accent = "#88c0d0"
                                 2 => "h2",
                                 _ => "h3",
                             },
-                            category: "大纲",
+                            category: t.cat_outline,
+                            scope: CommandScope::Outline,
                             title: text,
                             hint: format!("H{}", line.heading),
                             is_shortcut: false,
@@ -3468,37 +3724,37 @@ accent = "#88c0d0"
             (
                 if is_preview { "edit" } else { "read" },
                 if is_preview {
-                    "切换到写作模式"
+                    t.switch_to_write_mode
                 } else {
-                    "切换到预览模式"
+                    t.switch_to_preview_mode
                 },
                 "",
                 CommandAction::TogglePreview,
             ),
             (
                 "plus",
-                "新建文档",
+                t.new_document,
                 if mac { "⌘N" } else { "Ctrl+N" },
                 CommandAction::NewDoc,
             ),
             (
                 "folder",
-                "打开文件夹…",
+                t.open_folder_ellipsis,
                 if mac { "⇧⌘O" } else { "Ctrl+Shift+O" },
                 CommandAction::OpenFolder,
             ),
             (
                 "search",
-                "在文件夹中全局搜索…",
+                t.cmd_folder_search,
                 if mac { "⇧⌘F" } else { "Ctrl+Shift+F" },
                 CommandAction::OpenFolderSearch,
             ),
             (
                 "focus",
                 if self.paragraph_focus {
-                    "关闭段落聚焦模式"
+                    t.cmd_disable_focus
                 } else {
-                    "开启段落聚焦模式"
+                    t.cmd_enable_focus
                 },
                 "F8",
                 CommandAction::ToggleParagraphFocus,
@@ -3506,42 +3762,52 @@ accent = "#88c0d0"
             (
                 "edit",
                 if self.typewriter {
-                    "关闭打字机居中模式"
+                    t.cmd_disable_typewriter
                 } else {
-                    "开启打字机居中模式"
+                    t.cmd_enable_typewriter
                 },
                 "F9",
                 CommandAction::ToggleTypewriter,
             ),
-            ("image", "插入图片…", "/image", CommandAction::InsertImage),
+            (
+                "image",
+                t.cmd_insert_image,
+                "/image",
+                CommandAction::InsertImage,
+            ),
             (
                 "table",
-                "插入表格",
+                t.insert_table,
                 "/table",
                 CommandAction::InsertBlock(10),
             ),
-            ("code", "插入代码块", "```", CommandAction::InsertBlock(7)),
             (
-                "divider",
-                "插入水平分割线",
-                "---",
-                CommandAction::InsertBlock(9),
+                "code",
+                t.insert_code_block,
+                "```",
+                CommandAction::InsertBlock(7),
             ),
-            ("copy", "复制为 HTML", "", CommandAction::CopyAsHtml),
-            ("read", "导出 PDF…", "", CommandAction::ExportPdf),
-            ("read", "在浏览器中打印…", "", CommandAction::PrintDocument),
+            ("divider", t.insert_hr, "---", CommandAction::InsertBlock(9)),
+            ("copy", t.copy_as_html, "", CommandAction::CopyAsHtml),
+            ("read", t.cmd_export_pdf, "", CommandAction::ExportPdf),
             (
                 "read",
-                "导出主题化 HTML…",
+                t.cmd_print_browser,
+                "",
+                CommandAction::PrintDocument,
+            ),
+            (
+                "read",
+                t.export_themed_html,
                 if mac { "⇧⌘E" } else { "Ctrl+Shift+E" },
                 CommandAction::ExportHtml,
             ),
             (
                 "sidebar",
                 if self.sidebar {
-                    "收起侧边栏"
+                    t.collapse_sidebar
                 } else {
-                    "展开侧边栏"
+                    t.expand_sidebar
                 },
                 if mac { "⌘\\" } else { "Ctrl+\\" },
                 CommandAction::ToggleSidebar,
@@ -3549,9 +3815,9 @@ accent = "#88c0d0"
             (
                 "sparkles",
                 if self.ai_drawer_open {
-                    "收起 AI 伴写对话"
+                    t.cmd_close_ai_drawer
                 } else {
-                    "打开 AI 伴写对话"
+                    t.cmd_open_ai_drawer
                 },
                 if mac { "⌘J" } else { "Ctrl+J" },
                 CommandAction::ToggleAiDrawer,
@@ -3559,22 +3825,22 @@ accent = "#88c0d0"
             (
                 "format",
                 if self.show_toolbar {
-                    "隐藏格式工具栏"
+                    t.cmd_hide_toolbar
                 } else {
-                    "显示格式工具栏"
+                    t.cmd_show_toolbar
                 },
                 "",
                 CommandAction::ToggleToolbar,
             ),
             (
                 "code",
-                "切换 Markdown 源码 / 所见即所得",
+                t.cmd_toggle_source_wysiwyg,
                 if mac { "⇧⌘M" } else { "Ctrl+Shift+M" },
                 CommandAction::ToggleSource,
             ),
             (
                 "appearance",
-                "打开外观与纸张设置…",
+                t.cmd_open_settings,
                 if mac { "⌘," } else { "Ctrl+," },
                 CommandAction::OpenAppearance,
             ),
@@ -3582,7 +3848,8 @@ accent = "#88c0d0"
         for (ic, title, hint, action) in commands {
             items.push(CommandItem {
                 icon: ic,
-                category: "命令",
+                category: t.cat_command,
+                scope: CommandScope::Command,
                 title: title.into(),
                 hint: hint.into(),
                 is_shortcut: !hint.is_empty(),
@@ -3592,16 +3859,17 @@ accent = "#88c0d0"
 
         // 4. Appearance modes + 8 paired theme families
         for (title, mode) in [
-            ("切换浅色外观", AppearanceMode::Light),
-            ("切换深色外观", AppearanceMode::Dark),
-            ("外观跟随系统", AppearanceMode::System),
+            (t.cmd_appearance_light, AppearanceMode::Light),
+            (t.cmd_appearance_dark, AppearanceMode::Dark),
+            (t.cmd_appearance_system, AppearanceMode::System),
         ] {
             items.push(CommandItem {
                 icon: "appearance",
-                category: "外观",
+                category: t.cat_appearance,
+                scope: CommandScope::Command,
                 title: title.into(),
                 hint: if self.prefs.appearance == mode {
-                    "当前"
+                    t.active_badge
                 } else {
                     mode.as_str()
                 }
@@ -3611,12 +3879,14 @@ accent = "#88c0d0"
             });
         }
         for (idx, family) in all_theme_families().iter().enumerate() {
+            let localized_name = t.theme_name(family.id, family.name, family.name_en);
             items.push(CommandItem {
                 icon: "appearance",
-                category: "主题",
-                title: format!("切换配色主题：{}", family.name),
+                category: t.cat_theme,
+                scope: CommandScope::Command,
+                title: t.switch_theme_cmd(&localized_name),
                 hint: if idx == self.palette {
-                    "当前"
+                    t.active_badge
                 } else {
                     family.id
                 }
@@ -3628,25 +3898,17 @@ accent = "#88c0d0"
 
         // Support Raycast/VS Code style prefix scopes: `>` commands, `#` headings, `@` documents.
         let (scope, rest) = if let Some(r) = query.strip_prefix('>') {
-            (Some("cmd"), r.trim())
+            (Some(CommandScope::Command), r.trim())
         } else if let Some(r) = query.strip_prefix('#') {
-            (Some("heading"), r.trim())
+            (Some(CommandScope::Outline), r.trim())
         } else if let Some(r) = query.strip_prefix('@') {
-            (Some("doc"), r.trim())
+            (Some(CommandScope::Document), r.trim())
         } else {
             (None, query.as_str())
         };
         let scoped: Vec<CommandItem> = match scope {
-            Some("cmd") => items
-                .into_iter()
-                .filter(|i| matches!(i.category, "命令" | "外观" | "主题"))
-                .collect(),
-            Some("heading") => items.into_iter().filter(|i| i.category == "大纲").collect(),
-            Some("doc") => items
-                .into_iter()
-                .filter(|i| matches!(i.category, "标签" | "文档" | "文件" | "最近"))
-                .collect(),
-            _ => items,
+            Some(want) => items.into_iter().filter(|i| i.scope == want).collect(),
+            None => items,
         };
         if rest.is_empty() {
             scoped
@@ -3750,14 +4012,46 @@ accent = "#88c0d0"
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CommandScope {
+    Command,
+    Outline,
+    Document,
+}
+
 #[derive(Clone)]
 pub(super) struct CommandItem {
     pub icon: &'static str,
     pub category: &'static str,
+    pub scope: CommandScope,
     pub title: String,
     pub hint: String,
     pub is_shortcut: bool,
     pub action: CommandAction,
+}
+
+pub(super) fn notice_looks_like_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    msg.contains("失败")
+        || msg.contains("失敗")
+        || msg.contains("无法")
+        || msg.contains("無法")
+        || msg.contains("错误")
+        || msg.contains("錯誤")
+        || msg.contains("无效")
+        || msg.contains("無效")
+        || msg.contains("异常")
+        || msg.contains("異常")
+        || msg.contains("できません")
+        || msg.contains("エラー")
+        || msg.contains("실패")
+        || msg.contains("오류")
+        || msg.contains("할 수 없습니다")
+        || lower.contains("failed")
+        || lower.contains("error")
+        || lower.contains("could not")
+        || lower.contains("invalid")
+        || lower.contains("cannot")
 }
 
 #[derive(Clone)]
@@ -3828,13 +4122,12 @@ fn find_headless_browser() -> Option<PathBuf> {
     None
 }
 
-fn render_html_to_pdf(html: &str, dest: &std::path::Path) -> Result<(), String> {
+fn render_html_to_pdf(html: &str, dest: &std::path::Path, lang: UiLanguage) -> Result<(), String> {
+    let t = crate::i18n::t(lang);
     if dest.exists() {
-        return Err("此位置已有文件，请选择新名称".to_owned());
+        return Err(t.err_pdf_dest_exists.to_owned());
     }
-    let browser = find_headless_browser().ok_or_else(|| {
-        "未检测到本机 Edge / Chrome / Chromium，无法直接生成 PDF（可使用「在浏览器中打印…」或「导出主题化 HTML…」）".to_owned()
-    })?;
+    let browser = find_headless_browser().ok_or_else(|| t.err_pdf_no_browser.to_owned())?;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
@@ -3842,9 +4135,9 @@ fn render_html_to_pdf(html: &str, dest: &std::path::Path) -> Result<(), String> 
     let pid = std::process::id();
     let temp_html = std::env::temp_dir().join(format!("markverse-pdf-{pid}-{stamp}.html"));
     let temp_pdf = std::env::temp_dir().join(format!("markverse-pdf-{pid}-{stamp}.pdf"));
-    std::fs::write(&temp_html, html).map_err(|e| format!("写入临时 HTML 失败：{e}"))?;
-    let html_url = url::Url::from_file_path(&temp_html)
-        .map_err(|_| "无法构造临时 HTML 文件地址".to_owned())?;
+    std::fs::write(&temp_html, html).map_err(|e| t.export_pdf_failed(&e.to_string()))?;
+    let html_url =
+        url::Url::from_file_path(&temp_html).map_err(|_| t.err_pdf_temp_url.to_owned())?;
 
     let mut cmd = std::process::Command::new(&browser);
     cmd.arg("--headless=new")
@@ -3863,7 +4156,7 @@ fn render_html_to_pdf(html: &str, dest: &std::path::Path) -> Result<(), String> 
         Ok(c) => c,
         Err(e) => {
             let _ = std::fs::remove_file(&temp_html);
-            return Err(format!("启动 PDF 渲染器失败：{e}"));
+            return Err(t.export_pdf_failed(&e.to_string()));
         }
     };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -3874,11 +4167,11 @@ fn render_html_to_pdf(html: &str, dest: &std::path::Path) -> Result<(), String> 
                 if std::time::Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    break Err("PDF 渲染超时（30 秒），请重试或使用「在浏览器中打印…」".to_owned());
+                    break Err(t.err_pdf_timeout.to_owned());
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
-            Err(e) => break Err(format!("等待 PDF 渲染器失败：{e}")),
+            Err(e) => break Err(t.export_pdf_failed(&e.to_string())),
         }
     };
     let _ = std::fs::remove_file(&temp_html);
@@ -3891,7 +4184,7 @@ fn render_html_to_pdf(html: &str, dest: &std::path::Path) -> Result<(), String> 
     };
     if !status.success() || !temp_pdf.is_file() {
         let _ = std::fs::remove_file(&temp_pdf);
-        return Err("PDF 生成未成功完成，请重试或使用「在浏览器中打印…」".into());
+        return Err(t.err_pdf_failed.into());
     }
     let write_res = (|| -> std::io::Result<()> {
         let mut src = std::fs::File::open(&temp_pdf)?;
@@ -3905,9 +4198,9 @@ fn render_html_to_pdf(html: &str, dest: &std::path::Path) -> Result<(), String> 
     let _ = std::fs::remove_file(&temp_pdf);
     write_res.map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
-            "此位置已有文件，请选择新名称".to_owned()
+            t.err_pdf_dest_exists.to_owned()
         } else {
-            format!("写入目标 PDF 失败：{e}")
+            t.export_pdf_failed(&e.to_string())
         }
     })
 }

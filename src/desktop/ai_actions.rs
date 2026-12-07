@@ -95,7 +95,9 @@ impl Workbench {
             let res = worker.await;
             let _ = this.update(c, |s, c| {
                 if let Err(err) = res {
-                    s.notice = Some(format!("写入系统密钥链失败：{err}"));
+                    s.notice = Some(
+                        crate::i18n::t(s.prefs.language).keychain_write_failed(&err.to_string()),
+                    );
                 }
                 c.notify();
             });
@@ -227,7 +229,10 @@ impl Workbench {
                     Ok(models) => {
                         let count = models.len();
                         s.ai_models_fetched = models;
-                        s.ai_models_status = Some((true, format!("已获取 {count} 个可用模型")));
+                        s.ai_models_status = Some((
+                            true,
+                            crate::i18n::t(s.prefs.language).ai_models_fetched(count),
+                        ));
                     }
                     Err(err) => {
                         s.ai_models_status = Some((false, err.to_string()));
@@ -260,7 +265,12 @@ impl Workbench {
         }
         if self.ai_probe_busy {
             self.ai_probe_busy = false;
-            self.ai_probe_status = Some((false, "已取消连接测试".into()));
+            self.ai_probe_status = Some((
+                false,
+                crate::i18n::t(self.prefs.language)
+                    .notice_probe_cancelled
+                    .into(),
+            ));
             c.notify();
         }
     }
@@ -291,19 +301,13 @@ impl Workbench {
             let _ = this.update(c, |s, c| {
                 s.ai_probe_busy = false;
                 s.ai_probe_abort = None;
+                let t = crate::i18n::t(s.prefs.language);
                 s.ai_probe_status = Some(match result {
-                    Ok(info) => {
-                        let reply = if info.reply_preview.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" · 响应「{}」", info.reply_preview)
-                        };
-                        (
-                            true,
-                            format!("连接正常 · {}ms · {}{}", info.latency_ms, info.model, reply),
-                        )
-                    }
-                    Err(AiError::Cancelled) => (false, "已取消连接测试".into()),
+                    Ok(info) => (
+                        true,
+                        t.ai_probe_ok(info.latency_ms, &info.model, &info.reply_preview),
+                    ),
+                    Err(AiError::Cancelled) => (false, t.notice_probe_cancelled.into()),
                     Err(err) => (false, err.to_string()),
                 });
                 c.notify();

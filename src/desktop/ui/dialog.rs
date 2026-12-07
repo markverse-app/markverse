@@ -176,7 +176,7 @@ impl RenderOnce for UiDialog {
                 ..rgb(p.edge).into()
             })
             .flex()
-            .items_center()
+            .items_start()
             .justify_between()
             .gap(px(12.))
             .child(
@@ -184,7 +184,7 @@ impl RenderOnce for UiDialog {
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .items_center()
+                    .items_start()
                     .gap(px(10.))
                     .when_some(tone_badge, |d, (ic, hex)| {
                         d.child(
@@ -228,6 +228,7 @@ impl RenderOnce for UiDialog {
             .child(
                 div()
                     .flex_shrink_0()
+                    .mt(px(-2.))
                     .flex()
                     .items_center()
                     .gap(px(6.))
@@ -235,10 +236,15 @@ impl RenderOnce for UiDialog {
                         d.child(UiKbd::new("Esc", p).compact())
                     })
                     .child(
-                        IconButton::new("close-panel", "close", "关闭 (Esc)", p)
-                            .compact()
-                            .quiet()
-                            .on_click(move |_, w, c| close_cb(w, c)),
+                        IconButton::new(
+                            "close-panel",
+                            "close",
+                            crate::i18n::current().close_esc,
+                            p,
+                        )
+                        .compact()
+                        .quiet()
+                        .on_click(move |_, w, c| close_cb(w, c)),
                     ),
             );
 
@@ -476,7 +482,7 @@ impl RenderOnce for UiPopover {
                         .child(self.title.clone()),
                 )
                 .child(
-                    IconButton::new("close-panel", "close", "关闭 (Esc)", p)
+                    IconButton::new("close-panel", "close", crate::i18n::current().close_esc, p)
                         .compact()
                         .quiet()
                         .on_click(move |_, w, c| close_cb(w, c)),
@@ -491,14 +497,17 @@ impl RenderOnce for UiPopover {
             .w(px(self.width))
             .max_h(max_height)
             .overflow_y_scroll()
-            .p(px(if self.compact { 5. } else { 6. }))
+            .p(px(if self.compact { 4. } else { 6. }))
             .flex()
             .flex_col()
             .gap(px(if self.compact { 1. } else { 2. }))
             .bg(rgb(p.paper))
             .border_1()
-            .border_color(rgb(p.edge))
-            .rounded(px(10.))
+            .border_color(Hsla {
+                a: if self.compact { 0.85 } else { 1.0 },
+                ..rgb(p.edge).into()
+            })
+            .rounded(px(if self.compact { 9. } else { 10. }))
             .shadow_lg()
             .opacity(self.progress)
             .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())

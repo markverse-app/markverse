@@ -570,6 +570,12 @@ impl ProseEngine {
         }
 
         let looks_html = looks_like_html_fragment(trimmed);
+        let md_candidate = if !looks_html {
+            normalize_latex_math_delimiters(&normalized)
+        } else {
+            normalized.clone()
+        };
+        let md_trimmed = md_candidate.trim();
         let tsv_table_md = if !looks_html {
             tsv_to_markdown_table(&normalized)
         } else {
@@ -577,20 +583,29 @@ impl ProseEngine {
         };
         let looks_markdown = !looks_html
             && tsv_table_md.is_none()
-            && (normalized.contains('\n')
-                || normalized.contains("**")
-                || normalized.contains("~~")
-                || normalized.contains("==")
-                || normalized.contains('`')
-                || (normalized.contains('[') && normalized.contains("]("))
-                || trimmed.starts_with("# ")
-                || trimmed.starts_with("## ")
-                || trimmed.starts_with("### ")
-                || trimmed.starts_with("> ")
-                || trimmed.starts_with("- ")
-                || trimmed.starts_with("+ ")
-                || trimmed.as_bytes().first().is_some_and(u8::is_ascii_digit)
-                    && trimmed.contains(". "));
+            && (md_candidate.contains('\n')
+                || md_candidate.contains("**")
+                || md_candidate.contains("~~")
+                || md_candidate.contains("==")
+                || md_candidate.contains('`')
+                || contains_math_delimiters(&md_candidate)
+                || (md_candidate.contains('[') && md_candidate.contains("]("))
+                || md_candidate.contains("<u>")
+                || md_candidate.contains("<span ")
+                || md_trimmed == "---"
+                || md_trimmed == "***"
+                || md_trimmed == "___"
+                || md_trimmed.starts_with("# ")
+                || md_trimmed.starts_with("## ")
+                || md_trimmed.starts_with("### ")
+                || md_trimmed.starts_with("> ")
+                || md_trimmed.starts_with("- ")
+                || md_trimmed.starts_with("+ ")
+                || md_trimmed
+                    .as_bytes()
+                    .first()
+                    .is_some_and(u8::is_ascii_digit)
+                    && md_trimmed.contains(". "));
 
         let parsed_doc = if looks_html {
             let doc = DomParser::from_schema(self.state.schema())
@@ -603,7 +618,7 @@ impl ProseEngine {
                 .filter(|d| d.child_count() > 0)
         } else if looks_markdown {
             self.markdown
-                .parse(self.state.schema(), &normalized)
+                .parse(self.state.schema(), &md_candidate)
                 .ok()
                 .filter(|d| d.child_count() > 0)
         } else {
@@ -855,15 +870,33 @@ impl ProseEngine {
         if sel.empty() {
             return String::new();
         }
-        // Inside a code block, copy literal code text without Markdown escaping.
-        if self.in_code_block() {
-            return self.selected_text();
-        }
         let doc = self.state.doc();
         let doc_size = doc.content().size();
-        // Whole document selected (Ctrl+A or spanning entire doc) -> exact lossless Markdown
+        // Whole document selected (Ctrl+A or spanning entire doc) -> exact lossless Markdown.
+        // Checked BEFORE `in_code_block` so a document ending in a code/math/mermaid block
+        // still copies full Markdown on Ctrl+A -> Ctrl+C.
         if sel.from() <= 1 && sel.to() >= doc_size.saturating_sub(1) {
             return self.snapshot_markdown();
+        }
+        // Selection entirely inside a single `codeBlock` (code, math, mermaid, html, etc.).
+        if let (Ok(from_r), Ok(to_r)) = (doc.resolve(sel.from()), doc.resolve(sel.to()))
+            && from_r.parent().ty().name() == "codeBlock"
+            && to_r.parent().ty().name() == "codeBlock"
+            && from_r.depth > 0
+            && to_r.depth > 0
+            && from_r.before(from_r.depth) == to_r.before(to_r.depth)
+        {
+            let raw_kind = from_r.parent().attrs().get("raw").and_then(Value::as_str);
+            let block_start = from_r.start(from_r.depth);
+            let block_end = from_r.end(from_r.depth);
+            let inner = self.selected_text();
+            if raw_kind == Some("math") && sel.from() <= block_start && sel.to() >= block_end {
+                let trimmed = inner.trim();
+                if !trimmed.is_empty() && !trimmed.starts_with('$') {
+                    return format!("$$\n{trimmed}\n$$");
+                }
+            }
+            return inner;
         }
         let Ok(slice) = doc.slice(sel.from(), sel.to(), false) else {
             return self.selected_text();
@@ -3126,6 +3159,176 @@ impl ProseEngine {
         self.apply(tr)
     }
 
+    /// Read an attribute (`"color"` or `"backgroundColor"`) from the active `textStyle` mark.
+    pub fn active_text_style_attr(&self, attr: &str) -> Option<String> {
+        let sel = self.state.selection();
+        let mut found: Option<String> = None;
+        if sel.empty() {
+            if let Some(stored) = self.state.stored_marks() {
+                return stored
+                    .iter()
+                    .find(|m| m.ty().name() == "textStyle")
+                    .and_then(|m| m.attrs().get(attr))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+            }
+            if let Ok(rpos) = self.state.doc().resolve(sel.from()) {
+                return rpos
+                    .marks()
+                    .iter()
+                    .find(|m| m.ty().name() == "textStyle")
+                    .and_then(|m| m.attrs().get(attr))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+            }
+            return None;
+        }
+        self.state
+            .doc()
+            .nodes_between(sel.from(), sel.to(), &mut |node: &Node, _, _, _| {
+                if found.is_some() {
+                    return false;
+                }
+                if node.is_text()
+                    && let Some(val) = node
+                        .marks()
+                        .iter()
+                        .find(|m| m.ty().name() == "textStyle")
+                        .and_then(|m| m.attrs().get(attr))
+                        .and_then(Value::as_str)
+                {
+                    found = Some(val.to_owned());
+                    return false;
+                }
+                true
+            });
+        found
+    }
+
+    /// Set or clear the foreground text color (`color`) or background color (`backgroundColor`)
+    /// on the current selection via the `textStyle` mark.
+    pub fn set_text_style_color(&mut self, attr: &str, hex: Option<&str>) -> bool {
+        let other_attr = if attr == "color" {
+            "backgroundColor"
+        } else {
+            "color"
+        };
+        let other_val = self.active_text_style_attr(other_attr);
+        let mut map = serde_json::Map::new();
+        map.insert(
+            attr.to_owned(),
+            hex.map_or(Value::Null, |h| Value::String(h.to_owned())),
+        );
+        if let Some(other) = other_val {
+            map.insert(other_attr.to_owned(), Value::String(other));
+        }
+        let ok = self.run_command("setTextStyle", Value::Object(map));
+        if hex.is_none() {
+            let _ = self.run_command("removeEmptyTextStyle", Value::Null);
+        }
+        ok
+    }
+
+    /// Whether the current selection is inside an inline math span (`raw` with `kind == "math"`).
+    pub fn is_inline_math_active(&self) -> bool {
+        let sel = self.state.selection();
+        let mut found = false;
+        if sel.empty() {
+            if let Ok(rpos) = self.state.doc().resolve(sel.from()) {
+                return rpos.marks().iter().any(|m| {
+                    m.ty().name() == "raw"
+                        && m.attrs().get("kind").and_then(Value::as_str) == Some("math")
+                });
+            }
+            return false;
+        }
+        self.state
+            .doc()
+            .nodes_between(sel.from(), sel.to(), &mut |node: &Node, _, _, _| {
+                if node.is_text()
+                    && node.marks().iter().any(|m| {
+                        m.ty().name() == "raw"
+                            && m.attrs().get("kind").and_then(Value::as_str) == Some("math")
+                    })
+                {
+                    found = true;
+                    return false;
+                }
+                true
+            });
+        found
+    }
+
+    /// Toggle inline math (`$formula$`) around the current non-empty selection.
+    pub fn toggle_inline_math(&mut self) -> bool {
+        let sel = self.state.selection();
+        if sel.empty() {
+            return false;
+        }
+        let from = sel.from();
+        let to = sel.to();
+        let selected = self.state.doc().text_between(from, to, Some(""), None);
+        let trimmed = selected.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let schema = self.state.schema().clone();
+        let Some(raw_ty) = schema.mark_type("raw") else {
+            return false;
+        };
+        let is_math = self.is_inline_math_active()
+            || (trimmed.starts_with('$') && trimmed.ends_with('$') && trimmed.len() >= 3);
+        let mut tr = self.state.tr();
+        if is_math {
+            let inner = trimmed
+                .strip_prefix('$')
+                .and_then(|s| s.strip_suffix('$'))
+                .unwrap_or(trimmed);
+            let node = schema.text(inner, Vec::new());
+            if tr.replace_with(from, to, vec![node].into()).is_err() {
+                return false;
+            }
+            let new_to = from + inner.chars().count();
+            let next_sel = TextSelection::create(tr.doc(), from, Some(new_to));
+            tr.set_selection(next_sel);
+        } else {
+            let mut attrs = Attrs::new();
+            attrs.insert("kind".into(), Value::String("math".into()));
+            let Ok(mark) = raw_ty.create(Some(attrs)) else {
+                return false;
+            };
+            let wrapped = format!("${trimmed}$");
+            let node = schema.text(&wrapped, vec![mark]);
+            if tr.replace_with(from, to, vec![node].into()).is_err() {
+                return false;
+            }
+            let new_to = from + wrapped.chars().count();
+            let next_sel = TextSelection::create(tr.doc(), from, Some(new_to));
+            tr.set_selection(next_sel);
+        }
+        self.apply(tr)
+    }
+
+    /// Convert the current block into a display math (`$$ ... $$`) raw LaTeX block.
+    pub fn insert_math_block(&mut self) -> bool {
+        let schema = self.state.schema().clone();
+        let Some(code_ty) = schema.node_type("codeBlock") else {
+            return false;
+        };
+        let sel = self.state.selection();
+        let mut attrs = Attrs::new();
+        attrs.insert("language".into(), Value::String("latex".into()));
+        attrs.insert("raw".into(), Value::String("math".into()));
+        let mut tr = self.state.tr();
+        if tr
+            .set_block_type(sel.from(), sel.to(), &code_ty, Some(attrs))
+            .is_err()
+        {
+            return false;
+        }
+        self.apply(tr)
+    }
+
     /// Whether a mark (`"bold"`, `"italic"`, `"strike"`, `"code"`, `"highlight"`, `"link"`) is active.
     pub fn is_mark_active(&self, mark_name: &str) -> bool {
         let Some(ty) = self.state.schema().mark_type(mark_name) else {
@@ -3168,6 +3371,22 @@ impl ProseEngine {
             .doc()
             .resolve(self.state.selection().head())
             .is_ok_and(|rpos| rpos.parent().ty().name() == "codeBlock")
+    }
+
+    /// Whether the current non-empty selection overlaps the block at `node_pos`
+    /// (used to highlight non-text preview cards like math, mermaid, images, HTML,
+    /// frontmatter, footnotes, and horizontal rules on Ctrl+A or drag selection).
+    pub fn is_block_selected(&self, node_pos: usize) -> bool {
+        let sel = self.state.selection();
+        if sel.empty() {
+            return false;
+        }
+        let doc = self.state.doc();
+        let Some(node) = doc.node_at(node_pos) else {
+            return false;
+        };
+        let end = node_pos + node.node_size();
+        sel.from() < end && sel.to() > node_pos
     }
 
     /// Whether the caret is inside a raw passthrough block (`html`, `frontmatter`, `math`, etc.).
@@ -3600,6 +3819,134 @@ fn preview_label_for_node(node: &Node, list_kind: Option<&str>) -> String {
         out.push(if ch == '\n' { ' ' } else { ch });
     }
     out
+}
+
+/// Normalize LaTeX `\[ ... \]` (display math) and `\( ... \)` (inline math)
+/// delimiters commonly copied from ChatGPT, DeepSeek, Kimi, and academic pages
+/// into Markdown `$$ ... $$` / `$ ... $`, while leaving fenced and inline code
+/// spans untouched.
+fn normalize_latex_math_delimiters(input: &str) -> String {
+    if !input.contains("\\[") && !input.contains("\\(") {
+        return input.to_owned();
+    }
+    let mut out = String::with_capacity(input.len() + 16);
+    let bytes = input.as_bytes();
+    let mut i = 0usize;
+    let mut in_fence = false;
+    let mut fence_char = b'`';
+    let mut in_inline_code = false;
+
+    while i < bytes.len() {
+        let at_line_start = i == 0 || bytes[i - 1] == b'\n';
+        if !in_inline_code && at_line_start {
+            let mut j = i;
+            while j < bytes.len() && bytes[j] == b' ' {
+                j += 1;
+            }
+            if j + 3 <= bytes.len()
+                && ((bytes[j] == b'`' && bytes[j + 1] == b'`' && bytes[j + 2] == b'`')
+                    || (bytes[j] == b'~' && bytes[j + 1] == b'~' && bytes[j + 2] == b'~'))
+            {
+                let fc = bytes[j];
+                if !in_fence {
+                    in_fence = true;
+                    fence_char = fc;
+                } else if fc == fence_char {
+                    in_fence = false;
+                }
+                let line_end = input[i..].find('\n').map_or(bytes.len(), |off| i + off + 1);
+                out.push_str(&input[i..line_end]);
+                i = line_end;
+                continue;
+            }
+        }
+        if !in_fence && bytes[i] == b'`' {
+            in_inline_code = !in_inline_code;
+            out.push('`');
+            i += 1;
+            continue;
+        }
+        if !in_fence && !in_inline_code && bytes[i] == b'\\' && i + 1 < bytes.len() {
+            if bytes[i + 1] == b'['
+                && let Some(rel_end) = input[i + 2..].find("\\]")
+            {
+                let inner = input[i + 2..i + 2 + rel_end].trim();
+                if !inner.is_empty() {
+                    if !out.is_empty() && !out.ends_with('\n') {
+                        out.push('\n');
+                    }
+                    out.push_str("$$\n");
+                    out.push_str(inner);
+                    out.push_str("\n$$");
+                    let after = i + 2 + rel_end + 2;
+                    if after < bytes.len() && bytes[after] != b'\n' {
+                        out.push('\n');
+                    }
+                    i = after;
+                    continue;
+                }
+            } else if bytes[i + 1] == b'('
+                && let Some(rel_end) = input[i + 2..].find("\\)")
+            {
+                let inner = input[i + 2..i + 2 + rel_end].trim();
+                if !inner.is_empty() && !inner.contains('\n') {
+                    out.push('$');
+                    out.push_str(inner);
+                    out.push('$');
+                    i = i + 2 + rel_end + 2;
+                    continue;
+                }
+            }
+        }
+        let ch = input[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// True when `input` appears to contain paired `$ ... $` or `$$ ... $$` math
+/// delimiters (excluding currency amounts like `$5 and $10`).
+fn contains_math_delimiters(input: &str) -> bool {
+    if input.contains("$$") {
+        let mut parts = input.split("$$");
+        let _ = parts.next();
+        if let Some(mid) = parts.next()
+            && parts.next().is_some()
+            && !mid.trim().is_empty()
+        {
+            return true;
+        }
+    }
+    let bytes = input.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'$' && (i == 0 || bytes[i - 1] != b'\\') {
+            let start = i + 1;
+            if let Some(rel_end) = input[start..].find('$') {
+                let inner = &input[start..start + rel_end];
+                let after_idx = start + rel_end + 1;
+                let next_digit = input
+                    .get(after_idx..)
+                    .and_then(|s| s.chars().next())
+                    .is_some_and(|c| c.is_ascii_digit());
+                let has_tex = inner.contains('\\') || inner.contains('^') || inner.contains('_');
+                if !inner.trim().is_empty()
+                    && !next_digit
+                    && ((!inner.starts_with(char::is_whitespace)
+                        && !inner.ends_with(char::is_whitespace))
+                        || has_tex)
+                {
+                    return true;
+                }
+                i = after_idx;
+                continue;
+            }
+            break;
+        }
+        i += 1;
+    }
+    false
 }
 
 /// Heuristic: does pasted clipboard text look like structured HTML markup

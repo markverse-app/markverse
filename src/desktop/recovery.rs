@@ -37,13 +37,17 @@ impl Workbench {
         self.session_changed();
         if !self.ephemeral {
             c.add_recent_document(Path::new(&clean));
-            super::sync_os_jump_list(&self.recent, c);
+            super::sync_os_jump_list(&self.recent, self.prefs.language, c);
         }
     }
     pub(super) fn load_session(&mut self, w: &mut Window, c: &mut Context<Self>) {
         let Some(path) = session::path() else {
             self.session_loading = false;
-            self.session_error = Some("找不到本地恢复目录".into());
+            self.session_error = Some(
+                crate::i18n::t(self.prefs.language)
+                    .err_recovery_no_dir
+                    .into(),
+            );
             return;
         };
         let worker = c.background_executor().spawn(async move {
@@ -116,7 +120,8 @@ impl Workbench {
                                 if !d.dirty || same_source {
                                     continue;
                                 }
-                                let copy_name = format!("{} (恢复草稿)", d.name);
+                                let copy_name =
+                                    crate::i18n::t(s.prefs.language).recovered_draft_name(&d.name);
                                 s.add_tab(copy_name, d.source.clone(), None, w, c);
                                 let i = s.tabs.len() - 1;
                                 s.tabs[i].saved = Arc::from(d.original);
@@ -174,7 +179,7 @@ impl Workbench {
                         s.restoring = false;
                         s.session_changed();
                         if !s.ephemeral {
-                            super::sync_os_jump_list(&s.recent, c);
+                            super::sync_os_jump_list(&s.recent, s.prefs.language, c);
                         }
                         s.focus_writer(w, c);
                         if !state.folder.is_empty() && s.folder.is_none() {
@@ -182,7 +187,10 @@ impl Workbench {
                         }
                     }
                     Err(error) => {
-                        s.session_error = Some(format!("恢复文件未载入，已保留原文件：{error}"))
+                        s.session_error = Some(
+                            crate::i18n::t(s.prefs.language)
+                                .recovery_not_loaded(&error.to_string()),
+                        )
                     }
                 }
                 c.notify();
@@ -220,7 +228,7 @@ impl Workbench {
                         path.clear();
                     }
                     let name = if tab.name.trim().is_empty() {
-                        format!("未命名 {}.md", tab.id)
+                        crate::i18n::t(self.prefs.language).untitled_md(tab.id)
                     } else {
                         tab.name.clone()
                     };
@@ -316,23 +324,38 @@ impl Workbench {
             }
         }
         self.session_writing = true;
+        let err_closing = crate::i18n::t(self.prefs.language).err_recovery_closing;
         let worker = c.background_executor().spawn(async move {
             journal
                 .lock()
-                .map_err(|_| std::io::Error::other("恢复文件正在关闭"))?
+                .map_err(|_| std::io::Error::other(err_closing))?
                 .write(generation, state)
         });
-        c.spawn(async move|this,c|{
-            let result=worker.await;
-            let _=this.update(c,|s,c|{
-                s.session_writing=false;
+        c.spawn(async move |this, c| {
+            let result = worker.await;
+            let _ = this.update(c, |s, c| {
+                s.session_writing = false;
                 match result {
-                    Ok(())=>{s.session_saved=generation;if s.session_generation==generation {s.session_first_change=None;}s.checkpoint_due(c);},
-                    Err(error)=>{s.session_error=Some(format!("草稿未备份：{error}"));s.exit_after_checkpoint=false;s.panel=Some(Panel::Error(format!("草稿恢复文件写入失败，应用保持打开。\n\n{error}\n\n请先将未完成的文档另存为文件。")));s.panel_focus_pending=true;},
+                    Ok(()) => {
+                        s.session_saved = generation;
+                        if s.session_generation == generation {
+                            s.session_first_change = None;
+                        }
+                        s.checkpoint_due(c);
+                    }
+                    Err(error) => {
+                        let t = crate::i18n::t(s.prefs.language);
+                        let err_str = error.to_string();
+                        s.session_error = Some(t.recovery_not_backed_up(&err_str));
+                        s.exit_after_checkpoint = false;
+                        s.panel = Some(Panel::Error(t.recovery_write_failed_dialog(&err_str)));
+                        s.panel_focus_pending = true;
+                    }
                 }
                 c.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
     pub(super) fn keep_and_quit(&mut self, w: &mut Window, c: &mut Context<Self>) {
         if self.ephemeral {
@@ -346,7 +369,8 @@ impl Workbench {
             }
             self.show_panel(
                 Panel::Error(
-                    "副窗口不支持独立草稿暂存，请先保存未完成文档，或在退出对话框选择放弃修改。"
+                    crate::i18n::t(self.prefs.language)
+                        .err_recovery_secondary_window
                         .into(),
                 ),
                 w,
@@ -355,7 +379,11 @@ impl Workbench {
             return;
         }
         if self.session_loading {
-            self.notice = Some("正在读取恢复文件，请稍候".into());
+            self.notice = Some(
+                crate::i18n::t(self.prefs.language)
+                    .notice_recovery_loading
+                    .into(),
+            );
             c.notify();
             return;
         }
@@ -367,7 +395,9 @@ impl Workbench {
                 return;
             }
             self.show_panel(
-                Panel::Error(format!("尚不能退出并保留草稿：{error}\n请先保存文档。")),
+                Panel::Error(
+                    crate::i18n::t(self.prefs.language).recovery_cannot_exit_draft(&error),
+                ),
                 w,
                 c,
             );

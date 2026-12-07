@@ -52,23 +52,50 @@ impl ProseFont {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum UiLanguage {
     ZhCn,
+    ZhTw,
     En,
+    Ja,
+    Ko,
 }
 
 impl UiLanguage {
+    pub const ALL: [Self; 5] = [Self::ZhCn, Self::ZhTw, Self::En, Self::Ja, Self::Ko];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::ZhCn => "zh-CN",
+            Self::ZhTw => "zh-TW",
             Self::En => "en",
+            Self::Ja => "ja",
+            Self::Ko => "ko",
         }
     }
+
+    pub fn native_name(self) -> &'static str {
+        match self {
+            Self::ZhCn => "简体中文",
+            Self::ZhTw => "繁體中文",
+            Self::En => "English",
+            Self::Ja => "日本語",
+            Self::Ko => "한국어",
+        }
+    }
+
+    pub fn html_lang(self) -> &'static str {
+        self.as_str()
+    }
+
     pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "zh-CN" | "zh" => Some(Self::ZhCn),
-            "en" | "en-US" => Some(Self::En),
+        let normalized = s.trim().replace('_', "-").to_ascii_lowercase();
+        match normalized.as_str() {
+            "zh-cn" | "zh-hans" | "zh-sg" | "zh" => Some(Self::ZhCn),
+            "zh-tw" | "zh-hant" | "zh-hk" | "zh-mo" => Some(Self::ZhTw),
+            "en" | "en-us" | "en-gb" => Some(Self::En),
+            "ja" | "ja-jp" => Some(Self::Ja),
+            "ko" | "ko-kr" => Some(Self::Ko),
             _ => None,
         }
     }
@@ -436,7 +463,7 @@ impl Default for Preferences {
             code_size: 14,
             column: 720,
             sidebar_width: SIDEBAR_WIDTH_DEFAULT,
-            open_in_preview: true,
+            open_in_preview: false,
             reading_ribbon: true,
             toc_auto_open: true,
             hide_md_ext: true,
@@ -1195,5 +1222,28 @@ mod tests {
         let (_, reloaded) = Store::load(path).unwrap();
         assert!(reloaded.focus_mode);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ui_language_round_trip_and_aliases() {
+        for lang in UiLanguage::ALL {
+            assert_eq!(UiLanguage::parse(lang.as_str()), Some(lang));
+            assert!(!lang.native_name().is_empty());
+            let prefs = Preferences {
+                language: lang,
+                ..Default::default()
+            };
+            let encoded = prefs.encode();
+            let parsed = Preferences::parse(&encoded).unwrap();
+            assert_eq!(parsed.language, lang);
+        }
+        assert_eq!(UiLanguage::parse("zh"), Some(UiLanguage::ZhCn));
+        assert_eq!(UiLanguage::parse("zh_Hans"), Some(UiLanguage::ZhCn));
+        assert_eq!(UiLanguage::parse("zh-HK"), Some(UiLanguage::ZhTw));
+        assert_eq!(UiLanguage::parse("zh_Hant"), Some(UiLanguage::ZhTw));
+        assert_eq!(UiLanguage::parse("en-US"), Some(UiLanguage::En));
+        assert_eq!(UiLanguage::parse("ja-JP"), Some(UiLanguage::Ja));
+        assert_eq!(UiLanguage::parse("ko_KR"), Some(UiLanguage::Ko));
+        assert_eq!(UiLanguage::parse("fr-FR"), None);
     }
 }

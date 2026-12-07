@@ -1,7 +1,8 @@
 //! MarkVerse native UI component kit (`src/desktop/ui/`).
 //!
-//! Wraps low-level `gpui_kit` primitives into cohesive, tactile, 16-palette-aware
-//! controls with consistent motion curves, focus halos, and keyboard ergonomics.
+//! Thin semantic wrappers around `gpui_kit` native components (`Button`, `Switch`,
+//! `Input`, `Textarea`, `Alert`, `Kbd`, `TabBar`, `Separator`, `FocusTrapElement`)
+//! harmonized with MarkVerse's 16 theme palettes.
 
 pub(crate) mod button;
 pub(crate) mod dialog;
@@ -24,8 +25,3 @@ pub(crate) use segmented::UiSegmented;
 pub(crate) use select::{SelectEntry, UiSelectPopover, UiSelectTrigger};
 pub(crate) use stepper::UiStepper;
 pub(crate) use switch::UiSwitch;
-
-use std::time::Duration;
-
-pub(crate) const MOTION_FAST: Duration = Duration::from_millis(100);
-pub(crate) const MOTION_UI: Duration = Duration::from_millis(140);

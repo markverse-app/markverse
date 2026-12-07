@@ -238,6 +238,9 @@ pub enum Changed {
         temperature_cap: Option<f32>,
         abort: crate::ai::AbortHandle,
     },
+    EnterWriteMode,
+    AskAiSelection,
+    ReadOnlyHint,
 }
 impl EventEmitter<Changed> for Writer {}
 
@@ -273,6 +276,7 @@ pub struct Writer {
     pub image_cache: crate::media::RemoteImageCache,
     pub load_remote_images: bool,
     pub ai_enabled: bool,
+    pub language: crate::preferences::UiLanguage,
     focus: FocusHandle,
     pub(super) scroll: ScrollHandle,
     layout: Vec<Row>,
@@ -290,6 +294,11 @@ pub struct Writer {
     pub(super) inline_ai_morph: Option<(std::time::Instant, f32, f32)>,
     pub(super) inline_ai_refine_morph: Option<(std::time::Instant, f32, f32)>,
     inline_ai_prompt_sub: Option<Subscription>,
+    pub(super) text_color_picker:
+        Option<Entity<gpui_kit::component::color_picker::ColorPickerState>>,
+    pub(super) bg_color_picker: Option<Entity<gpui_kit::component::color_picker::ColorPickerState>>,
+    pub(super) bubble_color_open: bool,
+    _color_picker_subs: Vec<Subscription>,
     pub(super) ghost_ink: Option<crate::ai::GhostInkSession>,
     pub(super) ai_generation: u64,
     pub(super) ai_settle_flash: Option<(usize, std::time::Instant)>,
@@ -328,6 +337,7 @@ struct Row {
     thematic_break: bool,
     table_index: Option<usize>,
     image_index: Option<usize>,
+    line_no: Option<usize>,
 }
 
 pub struct BlockEntry {
@@ -341,7 +351,7 @@ pub struct BlockEntry {
     pub suffix: &'static str,
 }
 
-pub const BLOCKS: [BlockEntry; 13] = [
+pub const BLOCKS: [BlockEntry; 14] = [
     BlockEntry {
         group: "基础块",
         icon: "paragraph",
@@ -488,11 +498,89 @@ pub const BLOCKS: [BlockEntry; 13] = [
         prefix: "",
         suffix: "",
     },
+    BlockEntry {
+        group: "插入",
+        icon: "math",
+        title: "数学公式",
+        description: "LaTeX 块级公式，支持实时 2D 排版预览",
+        keywords: "数学公式 公式 math latex equation formula $$ tex",
+        hint: "$$",
+        prefix: "$$\n",
+        suffix: "\n$$",
+    },
 ];
 
 /// Display order for the grouped `/` Slash Menu (Style -> Lists -> Insert),
 /// preserving `BLOCKS` indices and top Style muscle-memory positions.
-const SLASH_ORDER: [usize; 13] = [0, 1, 2, 3, 6, 4, 5, 8, 12, 11, 7, 10, 9];
+const SLASH_ORDER: [usize; 14] = [0, 1, 2, 3, 6, 4, 5, 8, 12, 11, 7, 13, 10, 9];
+
+pub fn localized_block_group(index: usize, lang: crate::preferences::UiLanguage) -> &'static str {
+    let t = crate::i18n::t(lang);
+    match BLOCKS.get(index).map(|b| b.group).unwrap_or("") {
+        "基础块" => t.slash_group_basic,
+        "列表" => t.slash_group_list,
+        "插入" => t.slash_group_insert,
+        other => other,
+    }
+}
+
+pub fn localized_block_title(index: usize, lang: crate::preferences::UiLanguage) -> &'static str {
+    let t = crate::i18n::t(lang);
+    match index {
+        0 => t.block_p_title,
+        1 => t.ph_heading_1,
+        2 => t.ph_heading_2,
+        3 => t.ph_heading_3,
+        4 => t.block_ul_title,
+        5 => t.block_ol_title,
+        6 => t.block_quote_title,
+        7 => t.block_code_title,
+        8 => t.block_task_title,
+        9 => t.block_hr_title,
+        10 => t.block_table_title,
+        11 => t.block_image_title,
+        12 => t.block_ai_title,
+        13 => t.block_math_title,
+        _ => BLOCKS.get(index).map(|b| b.title).unwrap_or(""),
+    }
+}
+
+pub fn localized_block_desc(index: usize, lang: crate::preferences::UiLanguage) -> &'static str {
+    let t = crate::i18n::t(lang);
+    match index {
+        0 => t.block_p_desc,
+        1 => t.block_h1_desc,
+        2 => t.block_h2_desc,
+        3 => t.block_h3_desc,
+        4 => t.block_ul_desc,
+        5 => t.block_ol_desc,
+        6 => t.block_quote_desc,
+        7 => t.block_code_desc,
+        8 => t.block_task_desc,
+        9 => t.block_hr_desc,
+        10 => t.block_table_desc,
+        11 => t.block_image_desc,
+        12 => t.block_ai_desc,
+        13 => t.block_math_desc,
+        _ => BLOCKS.get(index).map(|b| b.description).unwrap_or(""),
+    }
+}
+
+pub fn localized_table_op(op: usize, lang: crate::preferences::UiLanguage) -> &'static str {
+    let t = crate::i18n::t(lang);
+    match op {
+        0 => t.table_op_row_below,
+        1 => t.table_op_row_above,
+        2 => t.table_op_row_delete,
+        3 => t.table_op_col_right,
+        4 => t.table_op_col_left,
+        5 => t.table_op_col_delete,
+        6 => t.table_op_align_left,
+        7 => t.table_op_align_center,
+        8 => t.table_op_align_right,
+        _ => TABLE_OPS.get(op).map(|b| b.1).unwrap_or(""),
+    }
+}
 
 /// Table operations, offered by the format menu while the caret is in a
 /// table. Indices passed to `block` start at `BLOCKS.len()`.
@@ -558,6 +646,7 @@ impl Writer {
             image_cache: crate::media::RemoteImageCache::new(false),
             load_remote_images: false,
             ai_enabled: false,
+            language: crate::preferences::UiLanguage::ZhCn,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             layout: vec![],
@@ -574,6 +663,10 @@ impl Writer {
             inline_ai_morph: None,
             inline_ai_refine_morph: None,
             inline_ai_prompt_sub: None,
+            text_color_picker: None,
+            bg_color_picker: None,
+            bubble_color_open: false,
+            _color_picker_subs: Vec::new(),
             ghost_ink: None,
             ai_generation: 0,
             ai_settle_flash: None,
@@ -676,6 +769,119 @@ impl Writer {
             self.after_prose_edit(window, cx);
         }
         self.focus(window, cx);
+    }
+
+    pub(super) fn sync_color_pickers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let parse_hsla = |hex: &str| -> Option<Hsla> {
+            let s = hex.trim().strip_prefix('#')?;
+            let val = match s.len() {
+                3 => {
+                    let r = u8::from_str_radix(&s[0..1], 16).ok()? * 0x11;
+                    let g = u8::from_str_radix(&s[1..2], 16).ok()? * 0x11;
+                    let b = u8::from_str_radix(&s[2..3], 16).ok()? * 0x11;
+                    ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
+                }
+                6 => u32::from_str_radix(s, 16).ok()?,
+                8 => u32::from_str_radix(&s[..6], 16).ok()?,
+                _ => return None,
+            };
+            Some(rgb(val).into())
+        };
+        let fg = self
+            .prose
+            .active_text_style_attr("color")
+            .as_deref()
+            .and_then(parse_hsla);
+        let bg = self
+            .prose
+            .active_text_style_attr("backgroundColor")
+            .as_deref()
+            .and_then(parse_hsla);
+        if let Some(picker) = &self.text_color_picker {
+            picker.update(cx, |st, c| match fg {
+                Some(col) => st.set_value(col, window, c),
+                None => st.clear_value(window, c),
+            });
+        }
+        if let Some(picker) = &self.bg_color_picker {
+            picker.update(cx, |st, c| match bg {
+                Some(col) => st.set_value(col, window, c),
+                None => st.clear_value(window, c),
+            });
+        }
+    }
+
+    pub(super) fn prose_set_text_style_color(
+        &mut self,
+        attr: &str,
+        hex: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.read_only && self.prose.set_text_style_color(attr, hex) {
+            self.after_prose_edit(window, cx);
+        }
+        self.sync_color_pickers(window, cx);
+        self.focus(window, cx);
+    }
+
+    pub(super) fn prose_reset_text_style_colors(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.read_only {
+            let _ = self
+                .prose
+                .run_command("unsetTextStyle", serde_json::Value::Null);
+            self.after_prose_edit(window, cx);
+        }
+        self.sync_color_pickers(window, cx);
+        self.focus(window, cx);
+    }
+
+    pub(super) fn prose_toggle_inline_math(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.read_only && self.prose.toggle_inline_math() {
+            self.after_prose_edit(window, cx);
+        }
+        self.focus(window, cx);
+    }
+
+    pub(super) fn ensure_color_pickers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui_kit::component::color_picker::{ColorPickerEvent, ColorPickerState};
+
+        if self.text_color_picker.is_some() {
+            return;
+        }
+        let hsla_to_hex = |color: Hsla| {
+            let rgba = Rgba::from(color);
+            let ch = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
+            format!("#{:02X}{:02X}{:02X}", ch(rgba.r), ch(rgba.g), ch(rgba.b))
+        };
+        let fg_state = cx.new(|c| ColorPickerState::new(window, c));
+        let bg_state = cx.new(|c| ColorPickerState::new(window, c));
+        let fg_sub = cx.subscribe_in(
+            &fg_state,
+            window,
+            move |s, _, ev: &ColorPickerEvent, w, c| {
+                let ColorPickerEvent::Change(color) = ev;
+                let hex = color.map(hsla_to_hex);
+                s.prose_set_text_style_color("color", hex.as_deref(), w, c);
+            },
+        );
+        let bg_sub = cx.subscribe_in(
+            &bg_state,
+            window,
+            move |s, _, ev: &ColorPickerEvent, w, c| {
+                let ColorPickerEvent::Change(color) = ev;
+                let hex = color.map(hsla_to_hex);
+                s.prose_set_text_style_color("backgroundColor", hex.as_deref(), w, c);
+            },
+        );
+        self.text_color_picker = Some(fg_state);
+        self.bg_color_picker = Some(bg_state);
+        self._color_picker_subs.push(fg_sub);
+        self._color_picker_subs.push(bg_sub);
     }
     pub(super) fn request_remote_image(
         &mut self,
@@ -860,10 +1066,11 @@ impl Writer {
         if let Some((_, item_idx, unit_idx)) = list_item_override {
             session = session.with_list_item(unit_idx, item_idx);
         }
+        let t = crate::i18n::t(self.language);
         let placeholder = if session.is_draft() {
-            "告诉 AI 想写什么，或直接回车智能起草…"
+            t.inline_ai_ph_draft
         } else {
-            "告诉 AI 怎么改，或直接回车智能优化…"
+            t.inline_ai_ph_edit
         };
         if self.inline_ai_prompt.is_none() {
             let input = cx.new(|c| {
@@ -891,6 +1098,7 @@ impl Writer {
         } else if let Some(input) = &self.inline_ai_prompt {
             input.update(cx, |st, c| {
                 st.set_value("", window, c);
+                st.set_placeholder(placeholder, window, c);
             });
         }
         self.inline_ai = Some(session);
@@ -1537,7 +1745,7 @@ impl Writer {
             if self.is_prose_mode() {
                 if self.slash.is_some() {
                     self.prose.delete_slash_prefix();
-                    if matches!(index, 0 | 1 | 2 | 3 | 6 | 7 | 9 | 10) {
+                    if matches!(index, 0 | 1 | 2 | 3 | 6 | 7 | 9 | 10 | 13) {
                         self.prose.lift_out_of_list();
                     }
                 }
@@ -1588,6 +1796,7 @@ impl Writer {
                         self.open_inline_ai(None, window, cx);
                         return;
                     }
+                    13 => self.prose.insert_math_block(),
                     op if op >= BLOCKS.len() => match op - BLOCKS.len() {
                         0 => self
                             .prose
@@ -2163,6 +2372,10 @@ impl Writer {
         }
         cx.notify();
     }
+    pub(super) fn copy_current_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.copy(false, window, cx);
+    }
+
     fn copy(&mut self, cut: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.uses_prose_canvas() {
             if let Some(img_pos) = self.selected_image {
@@ -2359,6 +2572,9 @@ impl EntityInputHandler for Writer {
         cx: &mut Context<Self>,
     ) {
         if self.read_only {
+            if !text.is_empty() {
+                cx.emit(Changed::ReadOnlyHint);
+            }
             return;
         }
         self.caret_placed = true;
@@ -2479,6 +2695,9 @@ impl EntityInputHandler for Writer {
         cx: &mut Context<Self>,
     ) {
         if self.read_only {
+            if !text.is_empty() {
+                cx.emit(Changed::ReadOnlyHint);
+            }
             return;
         }
         self.caret_placed = true;
@@ -2650,7 +2869,7 @@ impl Render for Writer {
         let mut root = div()
             .id("writer")
             .role(Role::MultilineTextInput)
-            .aria_label("Markdown 文档")
+            .aria_label(crate::i18n::t(self.language).canvas_aria)
             .key_context("MarkVerseWriter")
             .track_focus(&self.focus)
             .relative()
@@ -3026,7 +3245,7 @@ impl Render for Writer {
         let box_w = if is_prose_canvas {
             self.column + 172.
         } else {
-            self.column + 96.
+            self.column.max(880.) + 96.
         };
         // Optical window-compensated centering: gently pull the prose column toward the
         // true window center when asymmetric side chrome (sidebar/TOC on left, or future
@@ -3079,6 +3298,25 @@ impl Render for Writer {
                         }
                     }))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+                    .on_key_down(cx.listener(|s, ev: &KeyDownEvent, _, c| {
+                        if !s.read_only {
+                            return;
+                        }
+                        let m = &ev.keystroke.modifiers;
+                        if m.control || m.platform || m.alt {
+                            return;
+                        }
+                        let key = ev.keystroke.key.as_str();
+                        let is_edit_key = matches!(key, "backspace" | "delete" | "enter")
+                            || ev
+                                .keystroke
+                                .key_char
+                                .as_deref()
+                                .is_some_and(|ch| !ch.is_empty() && ch != " ");
+                        if is_edit_key {
+                            c.emit(Changed::ReadOnlyHint);
+                        }
+                    }))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(|_, event: &MouseDownEvent, _, c| {
@@ -3152,17 +3390,29 @@ impl Render for Writer {
                                                     .flex_wrap()
                                                     .items_center()
                                                     .gap(px(18.))
-                                                    .child(kbd("/", "插入标题、表格、代码"))
+                                                    .child(kbd(
+                                                        "/",
+                                                        crate::i18n::t(self.language)
+                                                            .hint_slash_insert,
+                                                    ))
                                                     .child(kbd(
                                                         if cfg!(target_os = "macos") {
                                                             "⌘P"
                                                         } else {
                                                             "Ctrl+P"
                                                         },
-                                                        "命令面板",
+                                                        crate::i18n::t(self.language)
+                                                            .hint_command_palette,
                                                     ))
-                                                    .child(kbd("F8", "段落聚焦"))
-                                                    .child(kbd("F9", "打字机模式")),
+                                                    .child(kbd(
+                                                        "F8",
+                                                        crate::i18n::t(self.language).hint_focus,
+                                                    ))
+                                                    .child(kbd(
+                                                        "F9",
+                                                        crate::i18n::t(self.language)
+                                                            .hint_typewriter,
+                                                    )),
                                             )
                                         },
                                     ),
@@ -3172,14 +3422,20 @@ impl Render for Writer {
         let viewport = self.scroll.bounds();
         if is_prose_canvas {
             if is_prose {
-                if let Some(bubble) =
-                    super::prose_view::render_prose_bubble_menu(self, viewport, window, cx)
-                {
-                    root = root.child(bubble);
+                if self.prose.selection().empty() {
+                    self.bubble_color_open = false;
                 }
-                if let Some(ghost) = super::prose_view::render_block_drag_ghost(self, viewport) {
-                    root = root.child(ghost);
-                }
+                self.ensure_color_pickers(window, cx);
+            }
+            if let Some(bubble) =
+                super::prose_view::render_prose_bubble_menu(self, viewport, window, cx)
+            {
+                root = root.child(bubble);
+            }
+            if is_prose
+                && let Some(ghost) = super::prose_view::render_block_drag_ghost(self, viewport)
+            {
+                root = root.child(ghost);
             }
         } else {
             for row in self.layout.iter().filter(|r| {
@@ -3203,9 +3459,9 @@ impl Render for Writer {
                             .left(row.origin.x - viewport.left() - px(36.))
                             .top(box_top)
                             .accessibility_label(if checked {
-                                "标记为未完成"
+                                crate::i18n::t(self.language).task_mark_incomplete
                             } else {
-                                "标记为完成"
+                                crate::i18n::t(self.language).task_mark_complete
                             })
                             .child(
                                 div()
@@ -3238,7 +3494,7 @@ impl Render for Writer {
                 {
                     let index = *index;
                     let label = if language.is_empty() {
-                        "纯文本".to_owned()
+                        crate::i18n::t(self.language).code_plain_text.to_owned()
                     } else {
                         language.clone()
                     };
@@ -3268,7 +3524,7 @@ impl Render for Writer {
                                     .text_color(rgb(p.muted))
                                     .font_family(cx.theme().mono_font_family.clone())
                                     .label(label)
-                                    .tooltip("设置代码语言")
+                                    .tooltip(crate::i18n::t(self.language).code_set_language)
                                     .on_click(
                                         cx.listener(move |_, _, _, c| c.emit(Changed::Code(index))),
                                     ),
@@ -3300,9 +3556,9 @@ impl Render for Writer {
                                                             .with_size(px(13.)),
                                                     )
                                                     .child(if copied {
-                                                        "已复制"
+                                                        crate::i18n::t(self.language).copied
                                                     } else {
-                                                        "复制"
+                                                        crate::i18n::t(self.language).copy
                                                     }),
                                             )
                                             .on_click(cx.listener(move |s, _, w, c| {
@@ -3331,7 +3587,9 @@ impl Render for Writer {
                                             .rounded(px(6.))
                                             .text_size(px(11.5))
                                             .text_color(rgb(p.muted))
-                                            .label("继续写作")
+                                            .label(
+                                                crate::i18n::t(self.language).code_continue_writing,
+                                            )
                                             .on_click(cx.listener(move |s, _, w, c| {
                                                 if !s.read_only {
                                                     s.editor.continue_code(index);
@@ -3409,24 +3667,56 @@ impl Render for Writer {
                                     .shadow_sm()
                                     .child(make_btn(
                                         ("tbl-row-down", ti),
-                                        "+行",
-                                        "下方插入行 (Enter)",
+                                        crate::i18n::t(self.language).table_legacy_add_row,
+                                        crate::i18n::t(self.language).table_row_below,
                                         0,
                                     ))
-                                    .child(make_btn(("tbl-row-del", ti), "-行", "删除当前行", 2))
+                                    .child(make_btn(
+                                        ("tbl-row-del", ti),
+                                        crate::i18n::t(self.language).table_legacy_del_row,
+                                        crate::i18n::t(self.language).table_row_delete,
+                                        2,
+                                    ))
                                     .child(div().w(px(1.)).h(px(14.)).mx(px(3.)).bg(rgb(p.edge)))
-                                    .child(make_btn(("tbl-col-right", ti), "+列", "右侧插入列", 3))
-                                    .child(make_btn(("tbl-col-del", ti), "-列", "删除当前列", 5))
+                                    .child(make_btn(
+                                        ("tbl-col-right", ti),
+                                        crate::i18n::t(self.language).table_legacy_add_col,
+                                        crate::i18n::t(self.language).table_col_right,
+                                        3,
+                                    ))
+                                    .child(make_btn(
+                                        ("tbl-col-del", ti),
+                                        crate::i18n::t(self.language).table_legacy_del_col,
+                                        crate::i18n::t(self.language).table_col_delete,
+                                        5,
+                                    ))
                                     .child(div().w(px(1.)).h(px(14.)).mx(px(3.)).bg(rgb(p.edge)))
-                                    .child(make_btn(("tbl-align-l", ti), "左", "本列左对齐", 6))
-                                    .child(make_btn(("tbl-align-c", ti), "中", "本列居中", 7))
-                                    .child(make_btn(("tbl-align-r", ti), "右", "本列右对齐", 8))
+                                    .child(make_btn(
+                                        ("tbl-align-l", ti),
+                                        crate::i18n::t(self.language).table_legacy_left,
+                                        crate::i18n::t(self.language).table_align_left,
+                                        6,
+                                    ))
+                                    .child(make_btn(
+                                        ("tbl-align-c", ti),
+                                        crate::i18n::t(self.language).table_legacy_center,
+                                        crate::i18n::t(self.language).table_align_center,
+                                        7,
+                                    ))
+                                    .child(make_btn(
+                                        ("tbl-align-r", ti),
+                                        crate::i18n::t(self.language).table_legacy_right,
+                                        crate::i18n::t(self.language).table_align_right,
+                                        8,
+                                    ))
                                     .child(
                                         div()
                                             .pl(px(8.))
                                             .text_size(px(11.))
                                             .text_color(rgb(p.muted))
-                                            .child("Tab 切格"),
+                                            .child(
+                                                crate::i18n::t(self.language).table_legacy_tab_hint,
+                                            ),
                                     ),
                             );
                         } else if let Some(table) =
@@ -3653,9 +3943,9 @@ impl Render for Writer {
                         .child(
                             div().text_size(px(11.5)).text_color(rgb(p.muted)).child(
                                 if is_remote {
-                                    "远程图片默认不自动联网加载 · 点击编辑源码"
+                                    crate::i18n::t(self.language).img_legacy_remote_disabled
                                 } else {
-                                    "未找到本地图片文件 · 点击编辑路径"
+                                    crate::i18n::t(self.language).img_legacy_local_not_found
                                 },
                             ),
                         )
@@ -3692,7 +3982,7 @@ impl Render for Writer {
                         div()
                             .id("bubble-menu")
                             .role(Role::Toolbar)
-                            .aria_label("快捷格式")
+                            .aria_label(crate::i18n::t(self.language).bubble_aria)
                             .occlude()
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .absolute()
@@ -3712,7 +4002,10 @@ impl Render for Writer {
                                 IconButton::new(
                                     "bubble-bold",
                                     "bold",
-                                    super::platform::labeled_shortcut("加粗", "B"),
+                                    super::platform::labeled_shortcut(
+                                        crate::i18n::t(self.language).fmt_bold,
+                                        "B",
+                                    ),
                                     bp,
                                 )
                                 .compact()
@@ -3722,7 +4015,10 @@ impl Render for Writer {
                                 IconButton::new(
                                     "bubble-italic",
                                     "italic",
-                                    super::platform::labeled_shortcut("斜体", "I"),
+                                    super::platform::labeled_shortcut(
+                                        crate::i18n::t(self.language).fmt_italic,
+                                        "I",
+                                    ),
                                     bp,
                                 )
                                 .compact()
@@ -3732,7 +4028,10 @@ impl Render for Writer {
                                 IconButton::new(
                                     "bubble-strike",
                                     "strikethrough",
-                                    super::platform::labeled_shift_shortcut("删除线", "X"),
+                                    super::platform::labeled_shift_shortcut(
+                                        crate::i18n::t(self.language).fmt_strike,
+                                        "X",
+                                    ),
                                     bp,
                                 )
                                 .compact()
@@ -3742,7 +4041,10 @@ impl Render for Writer {
                                 IconButton::new(
                                     "bubble-code",
                                     "code",
-                                    super::platform::labeled_shortcut("行内代码", "E"),
+                                    super::platform::labeled_shortcut(
+                                        crate::i18n::t(self.language).fmt_inline_code,
+                                        "E",
+                                    ),
                                     bp,
                                 )
                                 .compact()
@@ -3753,7 +4055,10 @@ impl Render for Writer {
                                 IconButton::new(
                                     "bubble-h1",
                                     "h1",
-                                    super::platform::labeled_shortcut("一级标题", "1"),
+                                    super::platform::labeled_shortcut(
+                                        crate::i18n::t(self.language).fmt_h1,
+                                        "1",
+                                    ),
                                     bp,
                                 )
                                 .compact()
@@ -3763,7 +4068,10 @@ impl Render for Writer {
                                 IconButton::new(
                                     "bubble-h2",
                                     "h2",
-                                    super::platform::labeled_shortcut("二级标题", "2"),
+                                    super::platform::labeled_shortcut(
+                                        crate::i18n::t(self.language).fmt_h2,
+                                        "2",
+                                    ),
                                     bp,
                                 )
                                 .compact()
@@ -3773,7 +4081,10 @@ impl Render for Writer {
                                 IconButton::new(
                                     "bubble-h3",
                                     "h3",
-                                    super::platform::labeled_shortcut("三级标题", "3"),
+                                    super::platform::labeled_shortcut(
+                                        crate::i18n::t(self.language).fmt_h3,
+                                        "3",
+                                    ),
                                     bp,
                                 )
                                 .compact()
@@ -3784,7 +4095,10 @@ impl Render for Writer {
                                 IconButton::new(
                                     "bubble-link",
                                     "link",
-                                    super::platform::labeled_shortcut("编辑链接", "K"),
+                                    super::platform::labeled_shortcut(
+                                        crate::i18n::t(self.language).fmt_edit_link,
+                                        "K",
+                                    ),
                                     bp,
                                 )
                                 .compact()
@@ -3907,7 +4221,7 @@ impl Render for Writer {
                         .items_center()
                         .text_size(px(12.5))
                         .text_color(rgb(sp.muted))
-                        .child("没有匹配的块类型"),
+                        .child(crate::i18n::t(self.language).slash_no_match),
                 );
             }
             let mut last_group = "";
@@ -3928,7 +4242,7 @@ impl Render for Writer {
                                 a: 0.72,
                                 ..rgb(sp.muted).into()
                             })
-                            .child(b.group),
+                            .child(localized_block_group(index, self.language)),
                     );
                 }
                 let is_selected = position == selected;
@@ -3950,7 +4264,7 @@ impl Render for Writer {
                                 .rounded(px(6.))
                                 .justify_start()
                                 .when(is_selected, |btn| btn.bg(rgb(sp.hover)))
-                                .accessibility_label(b.title)
+                                .accessibility_label(localized_block_title(index, self.language))
                                 .child(
                                     div()
                                         .w_full()
@@ -3980,7 +4294,7 @@ impl Render for Writer {
                                                 .font_weight(FontWeight::NORMAL)
                                                 .text_color(rgb(sp.ink))
                                                 .text_ellipsis()
-                                                .child(b.title),
+                                                .child(localized_block_title(index, self.language)),
                                         )
                                         .when(!b.hint.is_empty(), |d| {
                                             d.child(
@@ -4169,7 +4483,7 @@ impl Element for Surface {
             let mut prev_code = false;
             let mut prev_table: Option<usize> = None;
             let mut shaped = vec![];
-            for line in text.split('\n') {
+            for (line_idx, line) in text.split('\n').enumerate() {
                 let heading = view.editor.heading_at(start);
                 let block = view.editor.block_at(start);
                 let code = matches!(block, Block::Code { .. });
@@ -4220,11 +4534,15 @@ impl Element for Surface {
                     && matches!(block, Block::Paragraph)
                     && heading == 0
                     && is_thematic_break(line);
-                let gutter = match &block {
-                    Block::List { depth, .. } => px(36. + *depth as f32 * 24.),
-                    Block::Quote { depth } => px(16. + (*depth).saturating_sub(1) as f32 * 20.),
-                    Block::Code { .. } => px(16.),
-                    _ => px(0.),
+                let gutter = if source_mode {
+                    px(52.)
+                } else {
+                    match &block {
+                        Block::List { depth, .. } => px(36. + *depth as f32 * 24.),
+                        Block::Quote { depth } => px(16. + (*depth).saturating_sub(1) as f32 * 20.),
+                        Block::Code { .. } => px(16.),
+                        _ => px(0.),
+                    }
                 };
                 let line_width =
                     (width - gutter - if code { px(16.) } else { px(0.) }).max(px(40.));
@@ -4241,18 +4559,24 @@ impl Element for Surface {
                 let table_visual = table_index.is_some() && table_index != active_table;
                 let image_visual =
                     image_index.is_some() && !(sel_head >= start && sel_head <= start + line.len());
-                let font_size = px(view.prose_size
-                    * if code || table_index.is_some() {
-                        0.88
-                    } else {
-                        match heading {
-                            1 => 2.0,
-                            2 => 1.48,
-                            3 => 1.24,
-                            _ => 1.,
-                        }
-                    });
-                let line_height = if let (Some(ti), true) = (table_index, table_visual) {
+                let font_size = if source_mode {
+                    px(view.code_size.clamp(12., 18.))
+                } else {
+                    px(view.prose_size
+                        * if code || table_index.is_some() {
+                            0.88
+                        } else {
+                            match heading {
+                                1 => 2.0,
+                                2 => 1.48,
+                                3 => 1.24,
+                                _ => 1.,
+                            }
+                        })
+                };
+                let line_height = if source_mode {
+                    font_size * 1.62
+                } else if let (Some(ti), true) = (table_index, table_visual) {
                     let t = &projection.syntax.tables[ti];
                     if t.head.start <= src_start && src_start < t.head.end {
                         px(40.)
@@ -4311,11 +4635,11 @@ impl Element for Surface {
                 }
                 let shown: SharedString = if text.is_empty() {
                     match heading {
-                        1 => "一级标题",
-                        2 => "二级标题",
-                        3 => "三级标题",
-                        4..=6 => "标题",
-                        _ => "写点什么，或输入 / 插入格式",
+                        1 => crate::i18n::current().fmt_h1,
+                        2 => crate::i18n::current().fmt_h2,
+                        3 => crate::i18n::current().fmt_h3,
+                        4..=6 => crate::i18n::current().ph_heading,
+                        _ => crate::i18n::current().ph_legacy_empty,
                     }
                     .into()
                 } else if line.is_empty() {
@@ -4369,7 +4693,9 @@ impl Element for Surface {
                 };
                 let mut runs = Vec::new();
                 if !line.is_empty() {
-                    if let Block::Code { index, .. } = &block {
+                    if source_mode {
+                        runs = source_markdown_runs(line, &base_run, view.palette, dimmed);
+                    } else if let Block::Code { index, .. } = &block {
                         let mut cursor = start;
                         for (range, color, bold, italic) in
                             view.code_tokens(*index, start..start + line.len())
@@ -4517,6 +4843,7 @@ impl Element for Surface {
                             thematic_break,
                             table_index,
                             image_index,
+                            line_no: source_mode.then_some(line_idx + 1),
                         });
                         top += height;
                     }
@@ -4600,13 +4927,79 @@ impl Element for Surface {
         let caret_visible =
             writer.caret_placed && writer.blink_on && !writer.read_only && focus.is_focused(window);
         let read_only = writer.read_only;
-        let active_table = if writer.editor.source_mode() {
+        let source_mode = writer.editor.source_mode();
+        let active_table = if source_mode {
             None
         } else {
             writer
                 .editor
                 .table_at(writer.editor.document.selection().head)
         };
+
+        if source_mode {
+            // Subtle vertical gutter hairline separating line numbers from source text
+            window.paint_quad(fill(
+                Bounds::new(
+                    point(bounds.left() + px(40.), bounds.top()),
+                    size(px(1.), bounds.size.height),
+                ),
+                Hsla {
+                    a: if p.dark { 0.45 } else { 0.55 },
+                    ..rgb(p.edge).into()
+                },
+            ));
+            let gutter_font = gpui_kit::font(cx.theme().mono_font_family.clone());
+            let gutter_size = px((writer.code_size - 2.0).clamp(10.5, 13.0));
+            for row in rows.iter() {
+                let is_active =
+                    selection.head >= row.range.start && selection.head <= row.range.end;
+                if is_active {
+                    window.paint_quad(fill(
+                        Bounds::new(
+                            point(bounds.left() + px(42.), row.origin.y),
+                            size((bounds.size.width - px(42.)).max(px(0.)), row.height),
+                        ),
+                        p.accent_soft(if p.dark { 0.10 } else { 0.055 }),
+                    ));
+                }
+                if let Some(no) = row.line_no {
+                    let num_str: SharedString = no.to_string().into();
+                    let num_color: Hsla = if is_active {
+                        rgb(p.accent).into()
+                    } else {
+                        Hsla {
+                            a: if p.dark { 0.52 } else { 0.58 },
+                            ..rgb(p.muted).into()
+                        }
+                    };
+                    let run = TextRun {
+                        len: num_str.len(),
+                        font: gutter_font.clone(),
+                        color: num_color,
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    if let Ok(shaped) = window.text_system().shape_text(
+                        num_str,
+                        gutter_size,
+                        &[run],
+                        Some(px(34.)),
+                        None,
+                    ) && let Some(line_shape) = shaped.into_iter().next()
+                    {
+                        let _ = line_shape.paint(
+                            point(bounds.left(), row.origin.y),
+                            row.line_height,
+                            TextAlign::Right,
+                            None,
+                            window,
+                            cx,
+                        );
+                    }
+                }
+            }
+        }
 
         // Paint unified rounded cards for contiguous code blocks & active editable tables
         let mut i = 0;
@@ -4785,6 +5178,231 @@ impl Element for Surface {
             window.paint_quad(fill(caret, rgb(p.accent)));
         }
     }
+}
+
+fn source_markdown_runs(line: &str, base: &TextRun, p: Palette, dimmed: bool) -> Vec<TextRun> {
+    let tint = |hex: u32, alpha: f32| {
+        let mut c: Hsla = rgb(hex).into();
+        c.a = if dimmed { alpha * 0.26 } else { alpha };
+        c
+    };
+    let make_run = |len: usize, color: Hsla, weight: Option<FontWeight>, italic: bool| {
+        let mut r = base.clone();
+        r.len = len;
+        r.color = color;
+        if let Some(w) = weight {
+            r.font.weight = w;
+        }
+        if italic {
+            r.font.style = FontStyle::Italic;
+        }
+        r
+    };
+
+    let bytes = line.as_bytes();
+    let indent = bytes
+        .iter()
+        .take_while(|&&b| b == b' ' || b == b'\t')
+        .count();
+    let rest = &line[indent..];
+
+    // 1. ATX Headings (`# Title`)
+    let hashes = rest.bytes().take_while(|&b| b == b'#').count();
+    if (1..=6).contains(&hashes) && rest.as_bytes().get(hashes) == Some(&b' ') {
+        let prefix_len = indent + hashes + 1;
+        let mut out = vec![make_run(
+            prefix_len,
+            tint(p.muted, 0.65),
+            Some(FontWeight::SEMIBOLD),
+            false,
+        )];
+        if line.len() > prefix_len {
+            out.push(make_run(
+                line.len() - prefix_len,
+                tint(p.accent, 0.96),
+                Some(FontWeight::SEMIBOLD),
+                false,
+            ));
+        }
+        return out;
+    }
+
+    // 2. Code fences (``` / ~~~)
+    if rest.starts_with("```") || rest.starts_with("~~~") {
+        let fence_ch = rest.as_bytes()[0];
+        let fence_len = rest.bytes().take_while(|&b| b == fence_ch).count();
+        let split = indent + fence_len;
+        let mut out = vec![make_run(split, tint(p.accent, 0.90), None, false)];
+        if line.len() > split {
+            out.push(make_run(
+                line.len() - split,
+                tint(p.muted, 0.85),
+                None,
+                true,
+            ));
+        }
+        return out;
+    }
+
+    // 3. Blockquotes (`> `)
+    if rest.starts_with('>') {
+        let mut q = 0usize;
+        while q < rest.len() && matches!(rest.as_bytes()[q], b'>' | b' ') {
+            q += 1;
+        }
+        let split = indent + q;
+        let mut out = vec![make_run(split, tint(p.accent, 0.85), None, false)];
+        if line.len() > split {
+            out.push(make_run(
+                line.len() - split,
+                tint(p.muted, 0.92),
+                None,
+                false,
+            ));
+        }
+        return out;
+    }
+
+    // 4. Table rows (`| ... |`)
+    if rest.starts_with('|') {
+        let is_delim = rest
+            .bytes()
+            .all(|b| matches!(b, b'|' | b'-' | b':' | b' ' | b'\t'));
+        if is_delim {
+            return vec![make_run(line.len(), tint(p.muted, 0.58), None, false)];
+        }
+        let mut out = Vec::new();
+        let mut cur = 0usize;
+        for (i, ch) in line.char_indices() {
+            if ch == '|' {
+                if i > cur {
+                    out.push(make_run(i - cur, base.color, None, false));
+                }
+                out.push(make_run(1, tint(p.muted, 0.62), None, false));
+                cur = i + 1;
+            }
+        }
+        if cur < line.len() {
+            out.push(make_run(line.len() - cur, base.color, None, false));
+        }
+        return out;
+    }
+
+    // 5. List / task markers (`- [ ] `, `- `, `1. `) + inline syntax highlights
+    let mut out = Vec::new();
+    let mut cursor = 0usize;
+    let marker_len = if let Some(after) = rest
+        .strip_prefix("- [ ] ")
+        .or_else(|| rest.strip_prefix("- [x] "))
+        .or_else(|| rest.strip_prefix("- [X] "))
+        .or_else(|| rest.strip_prefix("* [ ] "))
+        .or_else(|| rest.strip_prefix("* [x] "))
+    {
+        Some(rest.len() - after.len())
+    } else if rest.starts_with("- ") || rest.starts_with("* ") || rest.starts_with("+ ") {
+        Some(2)
+    } else {
+        let digits = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if digits > 0
+            && rest.as_bytes().get(digits) == Some(&b'.')
+            && rest.as_bytes().get(digits + 1) == Some(&b' ')
+        {
+            Some(digits + 2)
+        } else {
+            None
+        }
+    };
+    if let Some(mlen) = marker_len {
+        let split = indent + mlen;
+        out.push(make_run(
+            split,
+            tint(p.accent, 0.88),
+            Some(FontWeight::MEDIUM),
+            false,
+        ));
+        cursor = split;
+    }
+
+    // Inline scan for `<html ...>`, `` `code` ``, `**bold**`, `[label](url)`
+    let tag_color = tint(if p.dark { 0x7EB8DA } else { 0x2E6B8A }, 0.92);
+    let code_color = tint(p.accent, 0.95);
+    let link_color = tint(p.accent, 0.90);
+    let muted_punct = tint(p.muted, 0.72);
+    let mut i = cursor;
+    while i < bytes.len() {
+        if bytes[i] == b'`'
+            && let Some(rel_end) = line[i + 1..].find('`')
+        {
+            let end = i + 1 + rel_end + 1;
+            if i > cursor {
+                out.push(make_run(i - cursor, base.color, None, false));
+            }
+            let mut r = make_run(end - i, code_color, None, false);
+            r.background_color = Some(Hsla {
+                a: if dimmed { 0.18 } else { 0.55 },
+                ..rgb(p.hover).into()
+            });
+            out.push(r);
+            cursor = end;
+            i = end;
+            continue;
+        }
+        if bytes[i] == b'<'
+            && bytes
+                .get(i + 1)
+                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'/')
+            && let Some(rel_end) = line[i + 1..].find('>')
+        {
+            let end = i + 1 + rel_end + 1;
+            if i > cursor {
+                out.push(make_run(i - cursor, base.color, None, false));
+            }
+            out.push(make_run(end - i, tag_color, None, false));
+            cursor = end;
+            i = end;
+            continue;
+        }
+        if i + 3 < bytes.len()
+            && bytes[i] == b'*'
+            && bytes[i + 1] == b'*'
+            && let Some(rel_end) = line[i + 2..].find("**")
+        {
+            let end = i + 2 + rel_end + 2;
+            if i > cursor {
+                out.push(make_run(i - cursor, base.color, None, false));
+            }
+            out.push(make_run(2, muted_punct, None, false));
+            if rel_end > 0 {
+                out.push(make_run(rel_end, base.color, Some(FontWeight::BOLD), false));
+            }
+            out.push(make_run(2, muted_punct, None, false));
+            cursor = end;
+            i = end;
+            continue;
+        }
+        if bytes[i] == b'['
+            && let Some(rel_mid) = line[i + 1..].find("](")
+            && let Some(rel_close) = line[i + 1 + rel_mid + 2..].find(')')
+        {
+            let mid = i + 1 + rel_mid;
+            let end = mid + 2 + rel_close + 1;
+            if i > cursor {
+                out.push(make_run(i - cursor, base.color, None, false));
+            }
+            out.push(make_run(mid + 1 - i, link_color, None, false));
+            out.push(make_run(end - (mid + 1), muted_punct, None, false));
+            cursor = end;
+            i = end;
+            continue;
+        }
+        // Advance to next UTF-8 char boundary
+        let ch_len = line[i..].chars().next().map_or(1, char::len_utf8);
+        i += ch_len;
+    }
+    if cursor < line.len() {
+        out.push(make_run(line.len() - cursor, base.color, None, false));
+    }
+    out
 }
 
 fn is_thematic_break(line: &str) -> bool {

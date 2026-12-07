@@ -14,14 +14,13 @@ use crate::{
         AbortHandle, AiError, AiManager, ChatAttachment, ChatRole, ContextKind, StreamEvent,
         ai_preset, extract_insertable_markdown,
     },
-    preferences::UiLanguage,
     storage,
 };
 use gpui_kit::base::Disableable;
 use gpui_kit::{
     component::{
         Sizable,
-        button::{Button, ButtonCustomVariant, ButtonVariants},
+        button::{Button, ButtonVariants},
         scroll::ScrollableElement,
     },
     prelude::*,
@@ -102,7 +101,7 @@ impl Workbench {
         if content.trim().is_empty() {
             return;
         }
-        let label = format!("当前文档 · {}", tab.name);
+        let label = crate::i18n::t(self.prefs.language).ai_ctx_doc_label(&tab.name);
         self.ai_chat.add_attachment(ChatAttachment {
             id: format!("tab:{}", tab.id),
             kind: ContextKind::ActiveDocument,
@@ -125,15 +124,16 @@ impl Workbench {
             let r = writer.editor.selection().range();
             writer.editor.text().get(r).unwrap_or_default().to_owned()
         };
+        let t = crate::i18n::t(self.prefs.language);
         if sel_md.trim().is_empty() {
-            self.notice = Some("请先在文档中选中一段文字".into());
+            self.notice = Some(t.notice_ai_select_text_first.into());
             c.notify();
             return;
         }
         self.ai_chat.add_attachment(ChatAttachment {
             id: "selection".into(),
             kind: ContextKind::Selection,
-            label: "当前选区".into(),
+            label: t.ai_ctx_selection.into(),
             path: tab_path,
             content: sel_md,
         });
@@ -187,7 +187,9 @@ impl Workbench {
                         });
                     }
                     Err(e) => {
-                        s.notice = Some(format!("读取上下文文件失败：{e}"));
+                        s.notice = Some(
+                            crate::i18n::t(s.prefs.language).ai_ctx_read_failed(&e.to_string()),
+                        );
                     }
                 }
                 c.notify();
@@ -358,22 +360,23 @@ impl Workbench {
         if md.is_empty() {
             return;
         }
+        let t = crate::i18n::t(self.prefs.language);
         if mode == ChatApplyMode::NewNote {
-            let name = format!("未命名 {}.md", self.tabs.len() + 1);
+            let name = t.untitled_md(self.tabs.len() + 1);
             self.add_tab(name, md, None, w, c);
-            self.notice = Some("已根据 AI 回复新建文档".into());
+            self.notice = Some(t.notice_ai_created_note.into());
             self.focus_writer(w, c);
             c.notify();
             return;
         }
         let Some(writer) = self.active_writer() else {
-            self.notice = Some("请先新建或打开文档再插入内容".into());
+            self.notice = Some(t.notice_ai_need_doc.into());
             c.notify();
             return;
         };
         let read_only = writer.read(c).read_only;
         if read_only {
-            self.notice = Some("预览模式下禁止写入原稿，请先切换到写作模式".into());
+            self.notice = Some(t.notice_ai_preview_readonly.into());
             c.notify();
             return;
         }
@@ -410,8 +413,8 @@ impl Workbench {
         });
         if applied {
             self.notice = Some(match mode {
-                ChatApplyMode::ReplaceSelection => "已替换当前选区（Ctrl+Z 可单步撤销）".into(),
-                _ => "已插入到文档光标处（Ctrl+Z 可单步撤销）".into(),
+                ChatApplyMode::ReplaceSelection => t.notice_ai_replaced_selection.into(),
+                _ => t.notice_ai_inserted_caret.into(),
             });
             c.notify();
         }
@@ -425,7 +428,7 @@ impl Workbench {
     ) -> impl IntoElement {
         let p = self.p();
         let fp = p.floating();
-        let en = self.prefs.language == UiLanguage::En;
+        let t = crate::i18n::t(self.prefs.language);
         let preset = ai_preset(self.prefs.ai.preset);
         let active_model = if self.prefs.ai.model.trim().is_empty() {
             preset.default_model
@@ -490,27 +493,16 @@ impl Workbench {
                             .text_size(px(13.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p.ink))
-                            .child(if en { "AI Studio" } else { "AI 伴写" }),
+                            .child(t.ai_drawer_title),
                     )
                     .child(
                         Button::new("ai-drawer-model-pill")
+                            .outline()
                             .h(px(23.))
                             .px(px(8.))
                             .rounded_full()
-                            .tooltip(if en {
-                                "Configure AI model & provider"
-                            } else {
-                                "点击切换模型或配置 API Key"
-                            })
-                            .custom(
-                                ButtonCustomVariant::new(cx)
-                                    .color(rgb(p.paper).into())
-                                    .foreground(rgb(p.muted).into())
-                                    .hover(rgb(p.hover).into())
-                                    .active(rgb(p.pressed).into()),
-                            )
-                            .bg(rgb(p.paper))
-                            .border_1()
+                            .tooltip(t.ai_drawer_config_tip)
+                            .text_color(rgb(p.muted))
                             .border_color(Hsla {
                                 a: 0.65,
                                 ..rgb(p.edge).into()
@@ -551,32 +543,16 @@ impl Workbench {
                     .gap(px(2.))
                     .flex_shrink_0()
                     .child(
-                        button(
-                            "ai-drawer-new",
-                            "plus",
-                            if en { "New chat" } else { "新建对话" },
-                            p,
-                            cx,
-                        )
-                        .compact()
-                        .quiet()
-                        .on_click(cx.listener(|s, _, _, c| s.clear_ai_chat(c))),
+                        button("ai-drawer-new", "plus", t.ai_drawer_new_chat, p, cx)
+                            .compact()
+                            .quiet()
+                            .on_click(cx.listener(|s, _, _, c| s.clear_ai_chat(c))),
                     )
                     .child(
-                        button(
-                            "ai-drawer-close",
-                            "close",
-                            if en {
-                                "Close drawer"
-                            } else {
-                                "收起 AI 抽屉"
-                            },
-                            p,
-                            cx,
-                        )
-                        .compact()
-                        .quiet()
-                        .on_click(cx.listener(|s, _, w, c| s.toggle_ai_drawer(w, c))),
+                        button("ai-drawer-close", "close", t.ai_drawer_close_tip, p, cx)
+                            .compact()
+                            .quiet()
+                            .on_click(cx.listener(|s, _, w, c| s.toggle_ai_drawer(w, c))),
                     ),
             );
 
@@ -593,61 +569,32 @@ impl Workbench {
             .gap(px(14.));
 
         if self.ai_chat.turns.is_empty() {
-            let starters: [(&str, &str, &str, &str); 4] = if en {
-                [
-                    (
-                        "sparkles",
-                        "Distill key insights",
-                        "Condense core arguments & takeaways",
-                        "请帮我提炼当前文档的核心观点与结构摘要。",
-                    ),
-                    (
-                        "edit",
-                        "Refine logic & clarity",
-                        "Tighten flow, catch gaps & polish phrasing",
-                        "请检查当前文档的逻辑衔接与表达，给出具体改进建议。",
-                    ),
-                    (
-                        "task-list",
-                        "Extract action items",
-                        "Turn discussion into a Markdown checklist",
-                        "请从当前文档中提取清晰的待办清单（使用 Markdown 任务列表格式）。",
-                    ),
-                    (
-                        "outline",
-                        "Expand structure",
-                        "Draft a crisp outline or next section",
-                        "请结合当前文档脉络，帮我梳理结构大纲并给出下一节写作建议。",
-                    ),
-                ]
-            } else {
-                [
-                    (
-                        "sparkles",
-                        "提炼核心要点",
-                        "浓缩长文脉络、论点与关键结论",
-                        "请帮我提炼当前文档的核心观点与结构摘要。",
-                    ),
-                    (
-                        "edit",
-                        "润色逻辑与表达",
-                        "检查衔接断层，给出精炼改写建议",
-                        "请检查当前文档的逻辑衔接与表达，给出具体改进建议。",
-                    ),
-                    (
-                        "task-list",
-                        "提取行动待办",
-                        "自动梳理为可勾选的 Markdown 清单",
-                        "请从当前文档中提取清晰的待办清单（使用 Markdown 任务列表格式）。",
-                    ),
-                    (
-                        "outline",
-                        "续写与大纲构思",
-                        "顺着当前思路规划下一章节与要点",
-                        "请结合当前文档脉络，帮我梳理结构大纲并给出下一节写作建议。",
-                    ),
-                ]
-            };
+            let starters: [(&str, &str, &str, &str); 4] = [
+                (
+                    "sparkles",
+                    t.ai_starter_1_title,
+                    t.ai_starter_1_desc,
+                    t.ai_starter_1_prompt,
+                ),
+                (
+                    "edit",
+                    t.ai_starter_2_title,
+                    t.ai_starter_2_desc,
+                    t.ai_starter_2_prompt,
+                ),
+                (
+                    "task-list",
+                    t.ai_starter_3_title,
+                    t.ai_starter_3_desc,
+                    t.ai_starter_3_prompt,
+                ),
+                (
+                    "outline",
+                    t.ai_starter_4_title,
+                    t.ai_starter_4_desc,
+                    t.ai_starter_4_prompt,
+                ),
+            ];
             let mut starter_cards = div().w_full().flex().flex_col().gap(px(8.));
             for (idx, (ic, title, desc, prompt)) in starters.into_iter().enumerate() {
                 let prompt_owned = prompt.to_owned();
@@ -777,11 +724,7 @@ impl Workbench {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(p.ink))
                                     .text_center()
-                                    .child(if en {
-                                        "What shall we refine today?"
-                                    } else {
-                                        "今天想一起打磨什么？"
-                                    }),
+                                    .child(t.ai_drawer_welcome),
                             )
                             .child(
                                 div()
@@ -796,11 +739,7 @@ impl Workbench {
                                     })
                                     .text_size(px(11.))
                                     .text_color(rgb(p.muted))
-                                    .child(if en {
-                                        "Local-first · Only reads @ attached notes"
-                                    } else {
-                                        "本地隐私优先 · 仅读取 @ 显式挂载的上下文"
-                                    }),
+                                    .child(t.ai_drawer_privacy_note),
                             ),
                     )
                     .child(starter_cards),
@@ -894,9 +833,9 @@ impl Workbench {
                                                 .with_size(px(11.)),
                                             )
                                             .child(if turn.show_reasoning {
-                                                "收起思考过程"
+                                                t.ai_reasoning_hide
                                             } else {
-                                                "展开思考过程"
+                                                t.ai_reasoning_show
                                             }),
                                     )
                                     .when(turn.show_reasoning, |d| {
@@ -936,7 +875,7 @@ impl Workbench {
                                     .text_size(px(12.))
                                     .text_color(rgb(p.muted))
                                     .child(icon("sparkles").with_size(px(13.)))
-                                    .child("正在思索并流式生成…"),
+                                    .child(t.ai_streaming_placeholder),
                             );
                         }
 
@@ -966,7 +905,7 @@ impl Workbench {
                                         d.child(
                                             UiButton::new(
                                                 ("chat-insert", turn_id),
-                                                if en { "Insert" } else { "插入光标" },
+                                                t.ai_btn_insert,
                                                 p,
                                             )
                                             .scale(ButtonScale::Sm)
@@ -988,7 +927,7 @@ impl Workbench {
                                                 d.child(
                                                     UiButton::new(
                                                         ("chat-replace", turn_id),
-                                                        if en { "Replace" } else { "替换选区" },
+                                                        t.ai_btn_replace,
                                                         p,
                                                     )
                                                     .scale(ButtonScale::Sm)
@@ -1008,7 +947,7 @@ impl Workbench {
                                     .child(
                                         UiButton::new(
                                             ("chat-new-note", turn_id),
-                                            if en { "New Note" } else { "新建笔记" },
+                                            t.ai_btn_new_note,
                                             p,
                                         )
                                         .scale(ButtonScale::Sm)
@@ -1025,23 +964,21 @@ impl Workbench {
                                         ),
                                     )
                                     .child(
-                                        UiButton::new(
-                                            ("chat-copy", turn_id),
-                                            if en { "Copy" } else { "复制" },
-                                            p,
-                                        )
-                                        .scale(ButtonScale::Sm)
-                                        .tone(ButtonTone::Ghost)
-                                        .icon("copy")
-                                        .on_click(
-                                            cx.listener(move |s, _, _, c| {
+                                        UiButton::new(("chat-copy", turn_id), t.copy, p)
+                                            .scale(ButtonScale::Sm)
+                                            .tone(ButtonTone::Ghost)
+                                            .icon("copy")
+                                            .on_click(cx.listener(move |s, _, _, c| {
                                                 c.write_to_clipboard(ClipboardItem::new_string(
                                                     reply_copy.clone(),
                                                 ));
-                                                s.notice = Some("已复制 AI 回复".into());
+                                                s.notice = Some(
+                                                    crate::i18n::t(s.prefs.language)
+                                                        .notice_copied_ai_reply
+                                                        .into(),
+                                                );
                                                 c.notify();
-                                            }),
-                                        ),
+                                            })),
                                     ),
                             );
                         }
@@ -1145,11 +1082,7 @@ impl Workbench {
                     picker_row(
                         ElementId::from("ctx-add-selection"),
                         "edit",
-                        if en {
-                            "Current selection".into()
-                        } else {
-                            "当前选区".into()
-                        },
+                        t.ai_ctx_selection.into(),
                         None,
                         false,
                     )
@@ -1161,7 +1094,7 @@ impl Workbench {
                 let tid = format!("tab:{}", tab.id);
                 let attached = self.ai_chat.has_attachment(&tid);
                 let hint = if t_idx == self.active {
-                    Some(if en { "Active" } else { "当前" }.to_owned())
+                    Some(t.active_badge.to_owned())
                 } else {
                     None
                 };
@@ -1230,15 +1163,14 @@ impl Workbench {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(div().text_size(px(11.)).text_color(rgb(fp.muted)).child(
-                                if en {
-                                    "Attach context (@)"
-                                } else {
-                                    "添加对话上下文（@）"
-                                },
-                            ))
                             .child(
-                                button("ctx-picker-close", "close", "关闭", fp, cx)
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(fp.muted))
+                                    .child(t.ai_ctx_picker_title),
+                            )
+                            .child(
+                                button("ctx-picker-close", "close", t.close, fp, cx)
                                     .compact()
                                     .quiet()
                                     .on_click(cx.listener(|s, _, _, c| {
@@ -1280,22 +1212,16 @@ impl Workbench {
                         div()
                             .max_w(px(150.))
                             .text_ellipsis()
-                            .child(format!("{} ({count}字)", att.label)),
+                            .child(t.ai_ctx_chars_badge(&att.label, count)),
                     )
                     .child(
                         Button::new(("ai-ctx-rm", idx))
+                            .ghost()
                             .size(px(16.))
                             .p(px(0.))
                             .rounded(px(4.))
-                            .accessibility_label("移除上下文")
-                            .custom(
-                                ButtonCustomVariant::new(cx)
-                                    .color(transparent_black())
-                                    .foreground(rgb(p.muted).into())
-                                    .hover(rgb(p.hover).into())
-                                    .active(rgb(p.pressed).into()),
-                            )
-                            .bg(transparent_black())
+                            .accessibility_label(t.ai_ctx_remove_aria)
+                            .text_color(rgb(p.muted))
                             .child(icon("close").with_size(px(10.)))
                             .on_click(cx.listener(move |s, _, _, c| {
                                 s.ai_chat.remove_attachment(&att_id);
@@ -1355,7 +1281,7 @@ impl Workbench {
                             .child(
                                 UiTextArea::new("ai-chat-composer", &self.ai_chat_input, p)
                                     .height(66.)
-                                    .aria_label("AI 对话输入"),
+                                    .aria_label(t.ai_chat_input_aria),
                             ),
                     )
                     .child(
@@ -1371,30 +1297,24 @@ impl Workbench {
                                     .items_center()
                                     .gap(px(4.))
                                     .child(
-                                        UiButton::new(
-                                            "ai-ctx-trigger",
-                                            if en { "@ Context" } else { "@ 上下文" },
-                                            p,
-                                        )
-                                        .scale(ButtonScale::Sm)
-                                        .tone(if self.ai_context_picker_open {
-                                            ButtonTone::Secondary
-                                        } else {
-                                            ButtonTone::Ghost
-                                        })
-                                        .on_click(
-                                            cx.listener(|s, _, _, c| {
+                                        UiButton::new("ai-ctx-trigger", t.ai_ctx_btn, p)
+                                            .scale(ButtonScale::Sm)
+                                            .tone(if self.ai_context_picker_open {
+                                                ButtonTone::Secondary
+                                            } else {
+                                                ButtonTone::Ghost
+                                            })
+                                            .on_click(cx.listener(|s, _, _, c| {
                                                 s.ai_context_picker_open =
                                                     !s.ai_context_picker_open;
                                                 c.notify();
-                                            }),
-                                        ),
+                                            })),
                                     )
                                     .when(!active_doc_attached, |d| {
                                         d.child(
                                             UiButton::new(
                                                 "ai-quick-attach-doc",
-                                                if en { "+ Doc" } else { "+ 当前文档" },
+                                                t.ai_ctx_add_doc,
                                                 p,
                                             )
                                             .scale(ButtonScale::Sm)
@@ -1416,45 +1336,25 @@ impl Workbench {
                                     .child({
                                         let can_send =
                                             !self.ai_chat_input.read(cx).value().trim().is_empty();
-                                        let (btn_bg, btn_fg, btn_hover, btn_active) =
-                                            if self.ai_chat_busy {
-                                                (
-                                                    Hsla::from(rgb(p.hover)),
-                                                    Hsla::from(rgb(p.ink)),
-                                                    Hsla::from(rgb(p.pressed)),
-                                                    Hsla::from(rgb(p.pressed)),
-                                                )
-                                            } else if can_send {
-                                                (
-                                                    Hsla::from(rgb(p.accent)),
-                                                    Hsla::from(rgb(0xffffff)),
-                                                    Hsla {
-                                                        a: 0.88,
-                                                        ..rgb(p.accent).into()
-                                                    },
-                                                    Hsla::from(rgb(p.accent)),
-                                                )
-                                            } else {
-                                                (
-                                                    Hsla::from(rgb(p.hover)),
-                                                    Hsla::from(rgb(p.muted)),
-                                                    Hsla::from(rgb(p.hover)),
-                                                    Hsla::from(rgb(p.hover)),
-                                                )
-                                            };
-                                        Button::new("ai-chat-send-btn")
+                                        let is_primary = !self.ai_chat_busy && can_send;
+                                        let btn_fg: Hsla = if is_primary {
+                                            rgb(p.on_accent()).into()
+                                        } else if self.ai_chat_busy {
+                                            rgb(p.ink).into()
+                                        } else {
+                                            rgb(p.muted).into()
+                                        };
+                                        let send_btn = Button::new("ai-chat-send-btn")
                                             .h(px(28.))
                                             .px(px(12.))
                                             .rounded_full()
-                                            .bg(btn_bg)
-                                            .disabled(!self.ai_chat_busy && !can_send)
-                                            .custom(
-                                                ButtonCustomVariant::new(cx)
-                                                    .color(btn_bg)
-                                                    .foreground(btn_fg)
-                                                    .hover(btn_hover)
-                                                    .active(btn_active),
-                                            )
+                                            .disabled(!self.ai_chat_busy && !can_send);
+                                        let send_btn = if is_primary {
+                                            send_btn.primary()
+                                        } else {
+                                            send_btn.secondary()
+                                        };
+                                        send_btn
                                             .child(
                                                 div()
                                                     .flex()
@@ -1472,11 +1372,9 @@ impl Workbench {
                                                         .with_size(px(12.5)),
                                                     )
                                                     .child(if self.ai_chat_busy {
-                                                        if en { "Stop" } else { "停止" }
-                                                    } else if en {
-                                                        "Send"
+                                                        t.stop
                                                     } else {
-                                                        "发送"
+                                                        t.send
                                                     }),
                                             )
                                             .on_click(cx.listener(|s, _, w, c| {

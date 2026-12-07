@@ -274,6 +274,92 @@ pub fn list_folder_with_options(folder: &Path, prune_empty: bool) -> io::Result<
     Ok(result)
 }
 
+/// Moves a file or directory to the OS Recycle Bin / Trash instead of permanently unlinking it.
+pub fn move_to_trash(path: &Path) -> io::Result<()> {
+    if !path.try_exists()? {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "文件不存在"));
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let script = if path.is_dir() {
+            "Add-Type -AssemblyName Microsoft.VisualBasic; \
+             [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory(\
+             $env:MV_TRASH_TARGET, 'OnlyErrorDialogs', 'SendToRecycleBin')"
+        } else {
+            "Add-Type -AssemblyName Microsoft.VisualBasic; \
+             [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile(\
+             $env:MV_TRASH_TARGET, 'OnlyErrorDialogs', 'SendToRecycleBin')"
+        };
+        let output = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .env("MV_TRASH_TARGET", path)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()?;
+        if !output.status.success() {
+            let err = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            return Err(io::Error::other(if err.is_empty() {
+                "无法移动到回收站".to_owned()
+            } else {
+                err
+            }));
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::Command;
+
+        let output = Command::new("osascript")
+            .args([
+                "-e",
+                "on run argv",
+                "-e",
+                "tell application \"Finder\" to delete POSIX file (item 1 of argv)",
+                "-e",
+                "end run",
+                "--",
+            ])
+            .arg(path)
+            .output()?;
+        if !output.status.success() {
+            let err = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            return Err(io::Error::other(if err.is_empty() {
+                "无法移动到废纸篓".to_owned()
+            } else {
+                err
+            }));
+        }
+        Ok(())
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        use std::process::Command;
+
+        let gio = Command::new("gio").arg("trash").arg(path).output();
+        match gio {
+            Ok(out) if out.status.success() => return Ok(()),
+            _ => {}
+        }
+        let put = Command::new("trash-put").arg(path).output()?;
+        if !put.status.success() {
+            let err = String::from_utf8_lossy(&put.stderr).trim().to_owned();
+            return Err(io::Error::other(if err.is_empty() {
+                "无法移动到回收站".to_owned()
+            } else {
+                err
+            }));
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

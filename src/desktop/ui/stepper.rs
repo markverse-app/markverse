@@ -2,7 +2,7 @@ use crate::desktop::{assets::icon, theme::Palette};
 use gpui_kit::{
     component::{
         Disableable, Sizable,
-        button::{Button, ButtonCustomVariant, ButtonVariants},
+        button::{Button, ButtonVariants},
     },
     prelude::*,
     *,
@@ -11,8 +11,8 @@ use std::rc::Rc;
 
 type StepHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-/// Integrated bordered numeric stepper (`-  16 px  +`) with crisp micro-dividers,
-/// fixed-width value readout, and clean disabled boundaries.
+/// Integrated bordered numeric stepper (`-  16 px  +`) using native GPUI Kit
+/// ghost [`Button`] controls with fixed-width value readout and disabled bounds.
 #[derive(IntoElement)]
 pub(crate) struct UiStepper {
     dec_id: ElementId,
@@ -65,7 +65,7 @@ impl UiStepper {
 }
 
 impl RenderOnce for UiStepper {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, _cx: &mut App) -> impl IntoElement {
         let p = self.palette;
         let divider = Hsla {
             a: 0.55,
@@ -78,15 +78,8 @@ impl RenderOnce for UiStepper {
                         enabled: bool,
                         is_left: bool,
                         handler: Option<StepHandler>| {
-            let fg: Hsla = if enabled {
-                rgb(p.ink).into()
-            } else {
-                Hsla {
-                    a: 0.35,
-                    ..rgb(p.muted).into()
-                }
-            };
             let mut b = Button::new(id)
+                .ghost()
                 .w(px(28.))
                 .h(px(28.))
                 .p(px(0.))
@@ -95,21 +88,6 @@ impl RenderOnce for UiStepper {
                 .disabled(!enabled)
                 .accessibility_label(label.clone())
                 .tooltip(label)
-                .custom(
-                    ButtonCustomVariant::new(cx)
-                        .color(transparent_black())
-                        .foreground(fg)
-                        .hover(if enabled {
-                            rgb(p.hover).into()
-                        } else {
-                            transparent_black()
-                        })
-                        .active(if enabled {
-                            rgb(p.pressed).into()
-                        } else {
-                            transparent_black()
-                        }),
-                )
                 .child(icon(glyph).with_size(px(13.)));
             if let Some(cb) = handler {
                 b = b.on_click(move |ev, w, c| cb(ev, w, c));

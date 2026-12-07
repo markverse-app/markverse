@@ -20,9 +20,9 @@ The development profile enables light optimization to keep native view construct
 
 ## Packaging
 
-macOS: `scripts/bundle-macos.sh` creates `build/MarkVerse.app`; add `--preview` for `build/MarkVerse GPUI Preview.app`, or `--release` for optimization. Normal ID: `dev.markverse.app`; isolated preview: `dev.markverse.writing-preview`. Only the normal bundle registers Markdown types. The script never launches an app.
+macOS: `scripts/bundle-macos.sh` creates `build/MarkVerse.app`; add `--preview` for `build/MarkVerse GPUI Preview.app`, or `--release` for optimization. Normal ID: `dev.markverse.app`; isolated preview: `dev.markverse.writing-preview`. Only the normal bundle uses the native binary directly and registers Markdown types (`.md`, `.markdown`, `.mdown`, `.mkd`, `.mdx`) in `Info.plist`; users can also set MarkVerse as default from Settings -> Files & Shortcuts. The script never launches an app.
 
-Windows: `scripts/bundle-windows.ps1` (optional `-Release`) creates a portable folder/ZIP. Its optional `register-markdown.ps1` adds a current-user Open With registration without changing the default editor.
+Windows: `scripts/bundle-windows.ps1` (optional `-Release`) creates a portable folder/ZIP. Its optional `register-markdown.ps1` (and the Windows Settings -> Files & Shortcuts entry) adds current-user Open With and Windows Default Apps registration (`HKCU\Software\Classes` + `HKCU\Software\RegisteredApplications`, with `-OpenDefaultApps` and `-Unregister` flags) without forcibly overriding the default editor.
 
 Linux: `scripts/bundle-linux.sh` (optional `--release`) creates a portable directory with desktop-entry/icon assets. Installing that entry is a separate user choice. Scripts build on their native host; no cross-compilation claim.
 

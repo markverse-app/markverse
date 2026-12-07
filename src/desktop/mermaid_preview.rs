@@ -342,6 +342,7 @@ pub(super) fn render_mermaid_preview(
         }
     };
 
+    let selected = writer.prose.is_block_selected(node_pos);
     Some(
         div()
             .id(("mermaid-preview", node_pos))
@@ -352,7 +353,11 @@ pub(super) fn render_mermaid_preview(
             .px(px(16.))
             .py(px(14.))
             .rounded(px(9.))
-            .bg(rgb(p.rail))
+            .bg(if selected {
+                p.selection_bg()
+            } else {
+                rgb(p.rail).into()
+            })
             .border_1()
             .border_color(Hsla {
                 a: 0.55,
@@ -397,7 +402,7 @@ pub(super) fn render_mermaid_preview(
                         .text_color(rgb(p.muted))
                         .opacity(0.)
                         .group_hover(group_id, |s| s.opacity(1.))
-                        .child("Mermaid · 点击编辑"),
+                        .child(crate::i18n::current().mermaid_click_edit),
                 )
             })
             .into_any_element(),

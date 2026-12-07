@@ -6,6 +6,14 @@
 //! using MarkVerse's embedded Markdown document icon (`markverse.exe, 1`) and
 //! standard user tasks (`新建窗口` with `markverse.exe, 0`).
 
+pub mod file_assoc;
+
+pub use file_assoc::{
+    FileAssociationStatus, MARKDOWN_EXTENSIONS, MARKDOWN_PROG_ID, REGISTERED_APP_NAME,
+    file_association_status, open_default_apps_settings, register_markdown_associations,
+    unregister_markdown_associations,
+};
+
 use std::path::PathBuf;
 
 /// A taskbar Jump List task entry (`title`, `description`, `cli_args`).

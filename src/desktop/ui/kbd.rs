@@ -1,5 +1,9 @@
 use crate::desktop::theme::{Palette, mix_rgb};
-use gpui_kit::{component::ActiveTheme, prelude::*, *};
+use gpui_kit::{
+    component::{ActiveTheme, kbd::Kbd},
+    prelude::*,
+    *,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum KbdTone {
@@ -9,10 +13,7 @@ pub(crate) enum KbdTone {
     Keycap,
 }
 
-/// MarkVerse keyboard shortcut badge (`UiKbd`).
-///
-/// Renders platform-native shortcuts (`⌘S`, `⇧⌘M`, `Ctrl+Shift+M`, `F8`, `Esc`)
-/// with crisp tabular alignment, hairline borders, and 16-palette contrast harmony.
+/// MarkVerse keyboard shortcut badge backed by GPUI Kit's native [`Kbd`].
 #[derive(IntoElement)]
 pub(crate) struct UiKbd {
     label: SharedString,
@@ -52,73 +53,50 @@ impl UiKbd {
 impl RenderOnce for UiKbd {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = self.palette;
+        let is_keycap = matches!(self.tone, KbdTone::Keycap);
         let (height, pad_x, font_sz, radius) = if self.compact {
             (18.0_f32, 4.5_f32, 10.0_f32, 4.0_f32)
+        } else if is_keycap {
+            (21.0_f32, 6.5_f32, 10.5_f32, 5.0_f32)
         } else {
-            match self.tone {
-                KbdTone::Subtle => (19.0_f32, 5.5_f32, 10.5_f32, 4.5_f32),
-                KbdTone::Keycap => (21.0_f32, 6.5_f32, 10.5_f32, 5.0_f32),
-            }
+            (19.0_f32, 5.5_f32, 10.5_f32, 4.5_f32)
         };
 
-        let (bg, border, fg): (Hsla, Hsla, Hsla) = match self.tone {
-            KbdTone::Subtle => {
-                let surface = if self.active {
-                    mix_rgb(p.paper, p.ink, if p.dark { 0.08 } else { 0.04 })
-                } else {
-                    mix_rgb(p.paper, p.rail, if p.dark { 0.65 } else { 0.72 })
-                };
-                let bg: Hsla = rgb(surface).into();
-                let border = Hsla {
-                    a: if self.active {
-                        if p.dark { 0.90 } else { 0.95 }
-                    } else if p.dark {
-                        0.68
-                    } else {
-                        0.82
-                    },
-                    ..rgb(p.edge).into()
-                };
-                let fg = if self.active {
-                    Hsla {
-                        a: 0.92,
-                        ..rgb(p.ink).into()
-                    }
-                } else {
-                    Hsla {
-                        a: 0.84,
-                        ..rgb(p.muted).into()
-                    }
-                };
-                (bg, border, fg)
-            }
-            KbdTone::Keycap => {
-                let bg: Hsla = rgb(p.paper).into();
-                let border: Hsla = rgb(p.edge).into();
-                let fg: Hsla = rgb(p.muted).into();
-                (bg, border, fg)
-            }
-        };
-
-        let is_keycap = matches!(self.tone, KbdTone::Keycap);
-        div()
-            .flex_shrink_0()
+        let mut kbd = Kbd::label(self.label)
+            .when(is_keycap, |k| k.outline().shadow_xs())
             .h(px(height))
             .min_w(px(height))
             .px(px(pad_x))
+            .py(px(0.))
             .rounded(px(radius))
-            .bg(bg)
-            .border_1()
-            .border_color(border)
-            .when(is_keycap, |d| d.shadow_xs())
             .flex()
             .items_center()
             .justify_center()
             .font_family(cx.theme().mono_font_family.clone())
             .text_size(px(font_sz))
-            .font_weight(FontWeight::NORMAL)
-            .text_color(fg)
-            .whitespace_nowrap()
-            .child(self.label)
+            .whitespace_nowrap();
+
+        if !is_keycap {
+            let border = Hsla {
+                a: if self.active {
+                    if p.dark { 0.90 } else { 0.95 }
+                } else if p.dark {
+                    0.68
+                } else {
+                    0.82
+                },
+                ..rgb(p.edge).into()
+            };
+            kbd = kbd.border_1().border_color(border);
+            if self.active {
+                let surface = mix_rgb(p.paper, p.ink, if p.dark { 0.08 } else { 0.04 });
+                kbd = kbd.bg(rgb(surface)).text_color(Hsla {
+                    a: 0.92,
+                    ..rgb(p.ink).into()
+                });
+            }
+        }
+
+        kbd
     }
 }

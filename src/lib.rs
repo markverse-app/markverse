@@ -1,10 +1,13 @@
 //! MarkVerse's source-preserving native model and optional GPUI desktop client.
 //! Source/history and text-service contracts can be tested without a renderer.
 
+rust_i18n::i18n!("locales", fallback = "en");
+
 pub mod ai;
 pub mod document;
 pub mod editing;
 pub mod export;
+pub mod i18n;
 pub mod markdown;
 pub(crate) mod mdast_tree;
 pub mod media;

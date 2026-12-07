@@ -4476,6 +4476,7 @@ dependencies = [
  "markverse-win-jumplist",
  "pulldown-cmark",
  "regex",
+ "rust-i18n",
  "serde",
  "serde_json",
  "sha2 0.10.9",

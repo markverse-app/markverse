@@ -16,7 +16,7 @@
 
 <p>
   <a href="https://github.com/markverse-app/markverse/actions/workflows/rust.yml"><img src="https://github.com/markverse-app/markverse/actions/workflows/rust.yml/badge.svg" alt="CI" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-2f6398.svg" alt="Apache-2.0 许可证" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-2f6398.svg" alt="MIT 许可证" /></a>
   <a href="rust-toolchain.toml"><img src="https://img.shields.io/badge/Rust-1.100-b45309.svg?logo=rust&logoColor=white" alt="Rust 1.100" /></a>
   <img src="https://img.shields.io/badge/macOS%20%7C%20Windows%20%7C%20Linux-555555.svg" alt="支持平台" />
   <a href="https://cnb.cool/xddcode/markverse"><img src="https://img.shields.io/badge/CNB-国内镜像-F76945.svg" alt="CNB 国内镜像" /></a>
@@ -150,4 +150,4 @@ cargo build --locked --release
 
 ## 开源协议
 
-采用 [Apache-2.0](LICENSE) 协议开源。署名与第三方材料见 [NOTICE](NOTICE)、[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [THIRD_PARTY.md](THIRD_PARTY.md)。MarkVerse 名称与 Logo 不以 Apache-2.0 授权。
+采用 [MIT](LICENSE) 协议开源。署名与第三方材料见 [NOTICE](NOTICE)、[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [THIRD_PARTY.md](THIRD_PARTY.md)。MarkVerse 名称与 Logo 不以 MIT 授权。

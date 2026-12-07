@@ -74,6 +74,10 @@ pub struct MarkdownNames {
     pub task_checked: String,
     /// Highlights (`highlight`), written `==text==`.
     pub highlight: String,
+    /// Underlines (`underline`), written `<u>text</u>`.
+    pub underline: String,
+    /// Inline text / background color (`textStyle`), written `<span style="...">text</span>`.
+    pub text_style: String,
     /// Markdown kept as source (`raw`), written verbatim.
     pub raw: String,
 }
@@ -103,6 +107,8 @@ impl Default for MarkdownNames {
             task_item: "taskItem".into(),
             task_checked: "checked".into(),
             highlight: "highlight".into(),
+            underline: "underline".into(),
+            text_style: "textStyle".into(),
             raw: "raw".into(),
         }
     }
@@ -126,13 +132,15 @@ impl MarkdownNames {
         ]
     }
 
-    fn mark_names(&self) -> [&str; 6] {
+    fn mark_names(&self) -> [&str; 8] {
         [
             &self.strong,
             &self.emphasis,
             &self.code,
             &self.link,
             &self.highlight,
+            &self.underline,
+            &self.text_style,
             &self.raw,
         ]
     }
@@ -707,8 +715,50 @@ impl<'a> Reader<'a> {
         }
         self.depth.set(self.depth.get() + 1);
         let mut out = Vec::new();
-        for node in nodes {
-            self.inline(node, marks, &mut out);
+        let n = self.names;
+        let mut stack: Vec<(InlineHtmlMark, Vec<Mark>)> = Vec::new();
+        let mut current = marks.to_vec();
+        for (idx, node) in nodes.iter().enumerate() {
+            if let mdast::Node::Html(h) = node {
+                let trimmed = h.value.trim();
+                if is_open_u_tag(trimmed)
+                    && self.schema.mark_type(&n.underline).is_some()
+                    && has_matching_close_tag(&nodes[idx + 1..], InlineHtmlMark::Underline)
+                {
+                    stack.push((InlineHtmlMark::Underline, current.clone()));
+                    current = self.with_mark(&current, &n.underline, Attrs::new());
+                    continue;
+                }
+                if is_close_u_tag(trimmed)
+                    && stack
+                        .last()
+                        .is_some_and(|(k, _)| *k == InlineHtmlMark::Underline)
+                {
+                    if let Some((_, prev)) = stack.pop() {
+                        current = prev;
+                    }
+                    continue;
+                }
+                if let Some(attrs) = parse_open_span_style(trimmed)
+                    && self.schema.mark_type(&n.text_style).is_some()
+                    && has_matching_close_tag(&nodes[idx + 1..], InlineHtmlMark::SpanStyle)
+                {
+                    stack.push((InlineHtmlMark::SpanStyle, current.clone()));
+                    current = self.with_mark(&current, &n.text_style, attrs);
+                    continue;
+                }
+                if is_close_span_tag(trimmed)
+                    && stack
+                        .last()
+                        .is_some_and(|(k, _)| *k == InlineHtmlMark::SpanStyle)
+                {
+                    if let Some((_, prev)) = stack.pop() {
+                        current = prev;
+                    }
+                    continue;
+                }
+            }
+            self.inline(node, &current, &mut out);
         }
         self.depth.set(self.depth.get() - 1);
         out
@@ -741,16 +791,23 @@ impl<'a> Reader<'a> {
                 let source = self
                     .slice(node)
                     .map_or_else(|| format!("${}$", m.value), str::to_owned);
-                // As the source view reads it: no space inside the dollars and
-                // no digit after them (`$5 and $10` is prices, not math).
+                // Accept `$$ ... $$` unconditionally (spaces inside display fences are valid LaTeX).
+                // For single `$ ... $`, reject prices like `$5 and $10` while allowing
+                // `$ \frac{a}{b} $` when unmistakable LaTeX syntax (`\`, `^`, `_`) is present.
                 let next = node
                     .position()
                     .and_then(|p| self.source.get(p.end.offset..))
                     .and_then(|rest| rest.chars().next());
-                let math = !m.value.is_empty()
-                    && !m.value.starts_with(char::is_whitespace)
-                    && !m.value.ends_with(char::is_whitespace)
-                    && !next.is_some_and(|c| c.is_ascii_digit());
+                let is_double =
+                    source.starts_with("$$") && source.ends_with("$$") && source.len() >= 5;
+                let has_tex_signal =
+                    m.value.contains('\\') || m.value.contains('^') || m.value.contains('_');
+                let math = !m.value.trim().is_empty()
+                    && (is_double
+                        || (!next.is_some_and(|c| c.is_ascii_digit())
+                            && ((!m.value.starts_with(char::is_whitespace)
+                                && !m.value.ends_with(char::is_whitespace))
+                                || has_tex_signal)));
                 if math {
                     self.raw_inline("math", &source, marks, out);
                 } else {
@@ -1361,6 +1418,10 @@ impl Writer<'_> {
             "~~".into()
         } else if name == n.highlight {
             "==".into()
+        } else if name == n.underline {
+            "<u>".into()
+        } else if name == n.text_style {
+            format_span_style_open(&mark.attrs)
         } else if name == n.link {
             "[".into()
         } else {
@@ -1369,7 +1430,17 @@ impl Writer<'_> {
     }
 
     fn close(&self, mark: &Mark) -> String {
-        if mark.ty.name() == self.names.link {
+        let n = self.names;
+        let name = mark.ty.name();
+        if name == n.underline {
+            "</u>".into()
+        } else if name == n.text_style {
+            if format_span_style_open(&mark.attrs).is_empty() {
+                String::new()
+            } else {
+                "</span>".into()
+            }
+        } else if name == n.link {
             let attr = |k: &str| {
                 mark.attrs
                     .get(k)
@@ -1393,6 +1464,117 @@ impl Writer<'_> {
         } else {
             self.open(mark)
         }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InlineHtmlMark {
+    Underline,
+    SpanStyle,
+}
+
+fn is_open_u_tag(s: &str) -> bool {
+    s.eq_ignore_ascii_case("<u>")
+}
+
+fn is_close_u_tag(s: &str) -> bool {
+    s.eq_ignore_ascii_case("</u>")
+}
+
+fn is_close_span_tag(s: &str) -> bool {
+    s.eq_ignore_ascii_case("</span>")
+}
+
+fn parse_open_span_style(s: &str) -> Option<Attrs> {
+    if !(s.len() > 7 && s[..5].eq_ignore_ascii_case("<span") && s.ends_with('>')) {
+        return None;
+    }
+    let inner = &s[5..s.len() - 1];
+    let lower = inner.to_ascii_lowercase();
+    let style_pos = lower.find("style=")?;
+    let after = inner[style_pos + 6..].trim_start();
+    let quote = after.chars().next().filter(|&c| c == '"' || c == '\'')?;
+    let rest = &after[1..];
+    let end = rest.find(quote)?;
+    let decls = &rest[..end];
+    let mut attrs = Attrs::new();
+    for part in decls.split(';') {
+        let Some((k, v)) = part.split_once(':') else {
+            continue;
+        };
+        let key = k.trim().to_ascii_lowercase();
+        let val = v.trim();
+        if val.is_empty() || val.contains(['"', '\'', '<', '>']) {
+            continue;
+        }
+        match key.as_str() {
+            "color" => {
+                attrs.insert("color".into(), Value::String(val.to_owned()));
+            }
+            "background-color" => {
+                attrs.insert("backgroundColor".into(), Value::String(val.to_owned()));
+            }
+            _ => {}
+        }
+    }
+    if attrs.is_empty() { None } else { Some(attrs) }
+}
+
+fn has_matching_close_tag(rest: &[mdast::Node], kind: InlineHtmlMark) -> bool {
+    let mut depth = 0usize;
+    for node in rest {
+        if let mdast::Node::Html(h) = node {
+            let trimmed = h.value.trim();
+            match kind {
+                InlineHtmlMark::Underline => {
+                    if is_open_u_tag(trimmed) {
+                        depth += 1;
+                    } else if is_close_u_tag(trimmed) {
+                        if depth == 0 {
+                            return true;
+                        }
+                        depth -= 1;
+                    }
+                }
+                InlineHtmlMark::SpanStyle => {
+                    if trimmed.len() > 5
+                        && trimmed[..5].eq_ignore_ascii_case("<span")
+                        && trimmed.ends_with('>')
+                    {
+                        depth += 1;
+                    } else if is_close_span_tag(trimmed) {
+                        if depth == 0 {
+                            return true;
+                        }
+                        depth -= 1;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn format_span_style_open(attrs: &Attrs) -> String {
+    let mut parts = Vec::new();
+    if let Some(color) = attrs
+        .get("color")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(format!("color:{color}"));
+    }
+    if let Some(bg) = attrs
+        .get("backgroundColor")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(format!("background-color:{bg}"));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("<span style=\"{}\">", parts.join(";"))
     }
 }
 
@@ -1723,19 +1905,19 @@ mod tests {
         let schema = starter::schema();
         let f = MarkdownFormat::default();
         assert!(!f.is_lossless_for(&schema));
-        let underline = schema.mark("underline", None).unwrap();
+        let subscript = schema.mark("subscript", None).unwrap();
         let para = schema
             .node(
                 "paragraph",
                 None,
-                Fragment::from(vec![schema.text("u", vec![underline])]),
+                Fragment::from(vec![schema.text("u", vec![subscript])]),
                 Vec::new(),
             )
             .unwrap();
         let doc = schema
             .node("doc", None, Fragment::from(vec![para]), Vec::new())
             .unwrap();
-        assert_eq!(f.losses(&doc), vec!["underline".to_string()]);
+        assert_eq!(f.losses(&doc), vec!["subscript".to_string()]);
         assert_eq!(f.serialize(&doc).unwrap(), "u\n");
         let plain = f.parse(&schema, "plain").unwrap();
         assert!(f.losses(&plain).is_empty());

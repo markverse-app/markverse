@@ -172,8 +172,9 @@ pub fn init(cx: &mut App) {
     ]);
 }
 #[cfg(not(target_os = "windows"))]
-pub(super) fn dock_menu_items() -> Vec<MenuItem> {
-    vec![MenuItem::action("新建窗口", NewWindow)]
+pub(super) fn dock_menu_items(lang: crate::preferences::UiLanguage) -> Vec<MenuItem> {
+    let t = crate::i18n::t(lang);
+    vec![MenuItem::action(t.menu_new_window, NewWindow)]
 }
 
 pub(super) fn normalize_recent_path(raw: &str) -> String {
@@ -212,23 +213,25 @@ pub(super) fn dedup_recent_paths(entries: Vec<String>, limit: usize) -> Vec<Stri
     out
 }
 
-pub(super) fn sync_os_jump_list(recent: &[String], cx: &App) {
+pub(super) fn sync_os_jump_list(recent: &[String], lang: crate::preferences::UiLanguage, cx: &App) {
     #[cfg(target_os = "windows")]
     {
+        let t = crate::i18n::t(lang);
         let files: Vec<std::path::PathBuf> = dedup_recent_paths(recent.to_vec(), 10)
             .into_iter()
             .map(std::path::PathBuf::from)
             .collect();
         let tasks = vec![markverse_win_jumplist::JumpTask {
-            title: "新建窗口".into(),
-            description: "打开一个新的 MarkVerse 窗口".into(),
+            title: t.menu_new_window.into(),
+            description: t.menu_new_window_desc.into(),
             args: "--new-window".into(),
         }];
+        let category = t.jumplist_recent;
         cx.background_executor()
             .spawn(async move {
                 if let Err(err) = markverse_win_jumplist::update_jump_list(
                     "dev.markverse.app",
-                    "最近",
+                    category,
                     &files,
                     &tasks,
                 ) {
@@ -239,8 +242,56 @@ pub(super) fn sync_os_jump_list(recent: &[String], cx: &App) {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (recent, cx);
+        let _ = (recent, lang, cx);
     }
+}
+
+pub(super) fn apply_menus(lang: crate::preferences::UiLanguage, cx: &mut App) {
+    crate::i18n::set_locale(lang);
+    let t = crate::i18n::t(lang);
+    #[cfg(not(target_os = "windows"))]
+    cx.set_dock_menu(dock_menu_items(lang));
+    cx.set_menus([
+        Menu::new("MarkVerse").items([
+            MenuItem::action(t.menu_settings, Appearance),
+            MenuItem::separator(),
+            MenuItem::action(t.menu_quit, Quit),
+        ]),
+        Menu::new(t.menu_file).items([
+            MenuItem::action(t.menu_new_doc, NewDocument),
+            MenuItem::action(t.menu_new_window, NewWindow),
+            MenuItem::separator(),
+            MenuItem::action(t.menu_open_doc, OpenDocument),
+            MenuItem::action(t.menu_open_folder, OpenFolder),
+            MenuItem::separator(),
+            MenuItem::action(t.menu_save, SaveDocument),
+            MenuItem::action(t.menu_save_as, SaveAsDocument),
+            MenuItem::action(t.menu_export_html, ExportHtml),
+            MenuItem::separator(),
+            MenuItem::action(t.menu_close_doc, CloseDocument),
+        ]),
+        Menu::new(t.menu_edit).items([
+            MenuItem::action(t.menu_undo, writer::Undo),
+            MenuItem::action(t.menu_redo, writer::Redo),
+            MenuItem::separator(),
+            MenuItem::action(t.menu_cut, writer::Cut),
+            MenuItem::action(t.menu_copy, writer::Copy),
+            MenuItem::action(t.menu_paste, writer::Paste),
+            MenuItem::action(t.menu_select_all, writer::SelectAll),
+            MenuItem::separator(),
+            MenuItem::action(t.menu_find_replace, Search),
+        ]),
+        Menu::new(t.menu_view).items([
+            MenuItem::action(t.menu_toggle_sidebar, ToggleSidebar),
+            MenuItem::action(t.menu_ai_drawer, ToggleAiDrawer),
+            MenuItem::action(t.menu_toggle_source, ToggleSource),
+            MenuItem::separator(),
+            MenuItem::action(t.menu_paragraph_focus, ToggleParagraphFocus),
+            MenuItem::action(t.menu_typewriter, ToggleTypewriter),
+            MenuItem::separator(),
+            MenuItem::action(t.menu_command_palette, CommandPalette),
+        ]),
+    ]);
 }
 
 pub fn options(cx: &App) -> WindowOptions {
@@ -337,56 +388,16 @@ pub fn run() {
         });
         if !preview {
             #[cfg(not(target_os = "windows"))]
-            cx.set_dock_menu(dock_menu_items());
+            cx.set_dock_menu(dock_menu_items(crate::preferences::UiLanguage::ZhCn));
             #[cfg(target_os = "windows")]
-            sync_os_jump_list(&[], cx);
+            sync_os_jump_list(&[], crate::preferences::UiLanguage::ZhCn, cx);
         }
         cx.set_quit_mode(if cfg!(target_os = "macos") {
             QuitMode::Explicit
         } else {
             QuitMode::LastWindowClosed
         });
-        cx.set_menus([
-            Menu::new("MarkVerse").items([
-                MenuItem::action("设置…", Appearance),
-                MenuItem::separator(),
-                MenuItem::action("退出 MarkVerse", Quit),
-            ]),
-            Menu::new("文件").items([
-                MenuItem::action("新建文档", NewDocument),
-                MenuItem::action("新建窗口", NewWindow),
-                MenuItem::separator(),
-                MenuItem::action("打开文档…", OpenDocument),
-                MenuItem::action("打开文件夹…", OpenFolder),
-                MenuItem::separator(),
-                MenuItem::action("保存", SaveDocument),
-                MenuItem::action("另存为…", SaveAsDocument),
-                MenuItem::action("导出为 HTML…", ExportHtml),
-                MenuItem::separator(),
-                MenuItem::action("关闭文档", CloseDocument),
-            ]),
-            Menu::new("编辑").items([
-                MenuItem::action("撤销", writer::Undo),
-                MenuItem::action("重做", writer::Redo),
-                MenuItem::separator(),
-                MenuItem::action("剪切", writer::Cut),
-                MenuItem::action("复制", writer::Copy),
-                MenuItem::action("粘贴", writer::Paste),
-                MenuItem::action("全选", writer::SelectAll),
-                MenuItem::separator(),
-                MenuItem::action("查找与替换", Search),
-            ]),
-            Menu::new("视图").items([
-                MenuItem::action("切换文件栏", ToggleSidebar),
-                MenuItem::action("AI 伴写对话", ToggleAiDrawer),
-                MenuItem::action("切换 Markdown 源码", ToggleSource),
-                MenuItem::separator(),
-                MenuItem::action("段落聚焦模式", ToggleParagraphFocus),
-                MenuItem::action("打字机模式", ToggleTypewriter),
-                MenuItem::separator(),
-                MenuItem::action("全局命令面板…", CommandPalette),
-            ]),
-        ]);
+        apply_menus(crate::preferences::UiLanguage::ZhCn, cx);
         let mut options = options(cx);
         if preview {
             options.app_id = Some("dev.markverse.writing-preview".into());

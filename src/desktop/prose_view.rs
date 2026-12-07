@@ -18,8 +18,9 @@ use crate::rich_editor::model::{Node, utf16_len};
 use gpui_kit::{
     base::motion::{Presence, Transition},
     component::{
-        ActiveTheme, Sizable,
-        button::{Button, ButtonCustomVariant, ButtonVariants},
+        ActiveTheme, Selectable, Sizable,
+        button::{Button, ButtonVariants},
+        color_picker::ColorPicker,
     },
     prelude::*,
     *,
@@ -48,6 +49,8 @@ pub(super) struct TextBlockLayout {
 pub(super) enum PillKind {
     Code,
     Highlight,
+    Math,
+    BgColor(u32),
 }
 
 #[derive(Clone)]
@@ -463,9 +466,12 @@ struct StyledSpan {
     strike: bool,
     underline: bool,
     code: bool,
+    math: bool,
+    math_delim: bool,
     highlight: bool,
     link: bool,
     color_override: Option<u32>,
+    bg_override: Option<u32>,
 }
 
 impl Element for TextBlockElement {
@@ -627,9 +633,19 @@ impl Element for TextBlockElement {
                         if sp.italic {
                             r_font.style = FontStyle::Italic;
                         }
-                        let mut color = if let Some(rgb_val) = sp.color_override {
+                        if sp.math {
+                            r_font = font(mono_font.clone());
+                            r_font.fallbacks = code_fallbacks.clone();
+                            r_font.style = FontStyle::Italic;
+                        }
+                        let mut color: Hsla = if let Some(rgb_val) = sp.color_override {
                             rgb(rgb_val).into()
-                        } else if sp.link {
+                        } else if sp.math_delim {
+                            Hsla {
+                                a: if dimmed { 0.14 } else { 0.36 },
+                                ..rgb(p.accent).into()
+                            }
+                        } else if sp.math || sp.link {
                             rgb(p.accent).into()
                         } else if sp.code {
                             rgb(p.heading_ink()).into()
@@ -646,7 +662,26 @@ impl Element for TextBlockElement {
                         }
                         // Record compact rounded pill ranges (painted at glyph height in `paint()`,
                         // avoiding ugly full-line-height rectangles from TextRun::background_color)
-                        if sp.highlight {
+                        if let Some(bg_hex) = sp.bg_override {
+                            if let Some((last_r, kind)) = line_pills.last_mut()
+                                && *kind == PillKind::BgColor(bg_hex)
+                                && last_r.end == line_off
+                            {
+                                last_r.end = line_off + take;
+                            } else {
+                                line_pills
+                                    .push((line_off..line_off + take, PillKind::BgColor(bg_hex)));
+                            }
+                        } else if sp.math {
+                            if let Some((last_r, kind)) = line_pills.last_mut()
+                                && *kind == PillKind::Math
+                                && last_r.end == line_off
+                            {
+                                last_r.end = line_off + take;
+                            } else {
+                                line_pills.push((line_off..line_off + take, PillKind::Math));
+                            }
+                        } else if sp.highlight {
                             if let Some((last_r, kind)) = line_pills.last_mut()
                                 && *kind == PillKind::Highlight
                                 && last_r.end == line_off
@@ -854,6 +889,23 @@ impl Element for TextBlockElement {
                 let bg = match kind {
                     PillKind::Code => p.code_bg(self.dimmed),
                     PillKind::Highlight => p.highlight_bg(self.dimmed),
+                    PillKind::Math => p.accent_soft(if self.dimmed {
+                        0.05
+                    } else if p.dark {
+                        0.16
+                    } else {
+                        0.09
+                    }),
+                    PillKind::BgColor(hex) => Hsla {
+                        a: if self.dimmed {
+                            0.18
+                        } else if p.dark {
+                            0.42
+                        } else {
+                            0.72
+                        },
+                        ..rgb(*hex).into()
+                    },
                 };
                 let mut y = a.y;
                 while y <= b.y {
@@ -1251,9 +1303,12 @@ fn collect_inline_spans(node: &Node) -> (String, Vec<StyledSpan>) {
                 strike: false,
                 underline: false,
                 code: false,
+                math: false,
+                math_delim: false,
                 highlight: false,
                 link: false,
                 color_override: None,
+                bg_override: None,
             };
             for mark in child.marks() {
                 match mark.ty().name() {
@@ -1264,10 +1319,52 @@ fn collect_inline_spans(node: &Node) -> (String, Vec<StyledSpan>) {
                     "code" => sp.code = true,
                     "highlight" => sp.highlight = true,
                     "link" => sp.link = true,
+                    "raw" if mark.attrs().get("kind").and_then(Value::as_str) == Some("math") => {
+                        sp.math = true;
+                    }
+                    "textStyle" => {
+                        if let Some(hex) = mark
+                            .attrs()
+                            .get("color")
+                            .and_then(Value::as_str)
+                            .and_then(parse_hex_rgb)
+                        {
+                            sp.color_override = Some(hex);
+                        }
+                        if let Some(hex) = mark
+                            .attrs()
+                            .get("backgroundColor")
+                            .and_then(Value::as_str)
+                            .and_then(parse_hex_rgb)
+                        {
+                            sp.bg_override = Some(hex);
+                        }
+                    }
                     _ => {}
                 }
             }
-            spans.push(sp);
+            if sp.math && s.starts_with('$') && s.ends_with('$') && s.len() >= 3 {
+                let delim_len = if s.starts_with("$$") && s.ends_with("$$") && s.len() >= 5 {
+                    2
+                } else {
+                    1
+                };
+                let mut open = sp.clone();
+                open.len = delim_len;
+                open.math_delim = true;
+                let mut body = sp.clone();
+                body.len = s.len() - delim_len * 2;
+                let mut close = sp;
+                close.len = delim_len;
+                close.math_delim = true;
+                spans.push(open);
+                spans.push(body);
+                spans.push(close);
+            } else if !sp.math && !sp.code && !sp.link && s.contains('$') {
+                push_spans_with_inline_math(s, sp, &mut spans);
+            } else {
+                spans.push(sp);
+            }
         } else if child.ty().name() == "hardBreak" {
             text.push('\n');
             spans.push(StyledSpan {
@@ -1277,13 +1374,454 @@ fn collect_inline_spans(node: &Node) -> (String, Vec<StyledSpan>) {
                 strike: false,
                 underline: false,
                 code: false,
+                math: false,
+                math_delim: false,
                 highlight: false,
                 link: false,
                 color_override: None,
+                bg_override: None,
             });
         }
     }
     (text, spans)
+}
+
+fn parse_hex_rgb(raw: &str) -> Option<u32> {
+    let s = raw.trim().strip_prefix('#')?;
+    match s.len() {
+        3 => {
+            let r = u8::from_str_radix(&s[0..1], 16).ok()? * 0x11;
+            let g = u8::from_str_radix(&s[1..2], 16).ok()? * 0x11;
+            let b = u8::from_str_radix(&s[2..3], 16).ok()? * 0x11;
+            Some(((r as u32) << 16) | ((g as u32) << 8) | (b as u32))
+        }
+        6 => u32::from_str_radix(s, 16).ok(),
+        8 => u32::from_str_radix(&s[..6], 16).ok(),
+        _ => None,
+    }
+}
+
+/// Split a plain text span around currency-safe inline `$...$` / `$$...$$` math
+/// expressions so hand-typed or plain-pasted LaTeX renders live without mutating
+/// document bytes.
+fn push_spans_with_inline_math(s: &str, base: StyledSpan, out: &mut Vec<StyledSpan>) {
+    let bytes = s.as_bytes();
+    let mut cursor = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'$' && (i == 0 || bytes[i - 1] != b'\\') {
+            let is_double = i + 1 < bytes.len() && bytes[i + 1] == b'$';
+            let delim = if is_double { "$$" } else { "$" };
+            let dlen = delim.len();
+            let search_from = i + dlen;
+            if let Some(rel_end) = s[search_from..].find(delim) {
+                let inner = &s[search_from..search_from + rel_end];
+                let end_idx = search_from + rel_end + dlen;
+                let next_digit = s
+                    .get(end_idx..)
+                    .and_then(|r| r.chars().next())
+                    .is_some_and(|c| c.is_ascii_digit());
+                let has_tex = inner.contains('\\') || inner.contains('^') || inner.contains('_');
+                let valid = !inner.trim().is_empty()
+                    && (is_double
+                        || (!next_digit
+                            && ((!inner.starts_with(char::is_whitespace)
+                                && !inner.ends_with(char::is_whitespace))
+                                || has_tex)));
+                if valid {
+                    if i > cursor {
+                        let mut before = base.clone();
+                        before.len = i - cursor;
+                        out.push(before);
+                    }
+                    let mut open = base.clone();
+                    open.len = dlen;
+                    open.math = true;
+                    open.math_delim = true;
+                    let mut body = base.clone();
+                    body.len = rel_end;
+                    body.math = true;
+                    let mut close = base.clone();
+                    close.len = dlen;
+                    close.math = true;
+                    close.math_delim = true;
+                    out.push(open);
+                    out.push(body);
+                    out.push(close);
+                    cursor = end_idx;
+                    i = end_idx;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    if cursor < s.len() {
+        let mut tail = base;
+        tail.len = s.len() - cursor;
+        out.push(tail);
+    }
+}
+
+/// True when an entire paragraph consists solely of a single `$...$` math span
+/// (including multi-line `$...\n...$` spans created via the inline-math action).
+fn is_standalone_math_paragraph(text: &str, runs_spec: &[StyledSpan]) -> bool {
+    let trimmed = text.trim();
+    if trimmed.len() < 3 || !trimmed.starts_with('$') || !trimmed.ends_with('$') {
+        return false;
+    }
+    let mut off = 0usize;
+    let mut saw_math = false;
+    for sp in runs_spec {
+        let end = (off + sp.len).min(text.len());
+        let slice = &text[off..end];
+        off = end;
+        if sp.math {
+            saw_math = true;
+        } else if !slice.trim().is_empty() {
+            return false;
+        }
+    }
+    saw_math
+}
+
+/// Split a non-math prose chunk into small wrappable tokens (words for Latin,
+/// short runs/clauses for CJK) so `flex_wrap` wraps naturally alongside inline math.
+fn split_wrappable_prose(s: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut cjk_run = 0usize;
+    let bytes = s.as_bytes();
+    let mut idx = 0usize;
+    while idx < bytes.len() {
+        let ch = s[idx..].chars().next().unwrap();
+        let clen = ch.len_utf8();
+        let next = idx + clen;
+        if ch.is_whitespace() {
+            if next > start {
+                out.push(&s[start..next]);
+                start = next;
+                cjk_run = 0;
+            }
+        } else if !ch.is_ascii() {
+            cjk_run += 1;
+            let is_punct = matches!(
+                ch,
+                '，' | '。' | '、' | '；' | '：' | '！' | '？' | '）' | '】' | '》' | '」'
+            );
+            if is_punct || cjk_run >= 4 {
+                out.push(&s[start..next]);
+                start = next;
+                cjk_run = 0;
+            }
+        } else if cjk_run > 0 {
+            out.push(&s[start..idx]);
+            start = idx;
+            cjk_run = 0;
+        }
+        idx = next;
+    }
+    if start < s.len() {
+        out.push(&s[start..]);
+    }
+    out
+}
+
+/// Render an unfocused paragraph containing inline `$...$` math spans as a
+/// live-rendered prose + 2D math flow. Clicking focuses the paragraph for editing.
+#[allow(clippy::too_many_arguments)]
+fn render_inline_math_paragraph(
+    writer: &Writer,
+    text: &str,
+    runs_spec: &[StyledSpan],
+    node_pos: usize,
+    font_size: Pixels,
+    line_height: Pixels,
+    base_weight: FontWeight,
+    text_color: Hsla,
+    in_table: bool,
+    p: Palette,
+    cx: &mut Context<Writer>,
+) -> AnyElement {
+    let prose_font = super::theme::resolve_prose_font(
+        writer.prose_font,
+        &writer.prose_font_family,
+        &writer.code_font_family,
+        cx,
+    );
+    let mono_font = cx.theme().mono_font_family.clone();
+    let fs_f32 = f32::from(font_size);
+
+    let mut lines: Vec<Vec<AnyElement>> = vec![Vec::new()];
+    let mut off = 0usize;
+    let mut i = 0usize;
+    while i < runs_spec.len() {
+        let sp = &runs_spec[i];
+        if sp.math {
+            let math_start = off;
+            while i < runs_spec.len() && runs_spec[i].math {
+                off = (off + runs_spec[i].len).min(text.len());
+                i += 1;
+            }
+            let raw_math = &text[math_start..off];
+            let ink = sp
+                .color_override
+                .map(|c| rgb(c).into())
+                .unwrap_or(text_color);
+            if let Some(cur) = lines.last_mut() {
+                let scroll_id = node_pos.wrapping_mul(10007).wrapping_add(math_start);
+                cur.push(super::math_preview::render_inline_math(
+                    scroll_id, raw_math, fs_f32, ink, cx,
+                ));
+            }
+            continue;
+        }
+
+        let end = (off + sp.len).min(text.len());
+        let slice = &text[off..end];
+        off = end;
+        i += 1;
+
+        for (li, part) in slice.split('\n').enumerate() {
+            if li > 0 {
+                lines.push(Vec::new());
+            }
+            if part.is_empty() {
+                continue;
+            }
+            let fg: Hsla = if let Some(c) = sp.color_override {
+                rgb(c).into()
+            } else if sp.link {
+                rgb(p.accent).into()
+            } else {
+                text_color
+            };
+            for tok in split_wrappable_prose(part) {
+                let mut el = div()
+                    .flex_shrink_0()
+                    .font_family(if sp.code {
+                        mono_font.clone()
+                    } else {
+                        prose_font.clone()
+                    })
+                    .text_size(if sp.code {
+                        px(fs_f32 * 0.88)
+                    } else {
+                        font_size
+                    })
+                    .line_height(line_height)
+                    .font_weight(if sp.bold {
+                        FontWeight::BOLD
+                    } else {
+                        base_weight
+                    })
+                    .text_color(fg)
+                    .when(sp.italic, |d| d.italic())
+                    .when(sp.underline || sp.link, |d| d.underline())
+                    .when(sp.strike, |d| d.line_through());
+                if sp.code {
+                    el = el.px(px(4.)).rounded(px(4.)).bg(Hsla {
+                        a: if p.dark { 0.65 } else { 0.80 },
+                        ..rgb(p.rail).into()
+                    });
+                } else if sp.highlight {
+                    el = el.px(px(2.)).rounded(px(3.)).bg(p.highlight_bg(false));
+                } else if let Some(bg) = sp.bg_override {
+                    el = el.px(px(2.)).rounded(px(3.)).bg(Hsla {
+                        a: if p.dark { 0.42 } else { 0.72 },
+                        ..rgb(bg).into()
+                    });
+                }
+                if let Some(cur) = lines.last_mut() {
+                    cur.push(el.child(tok.to_owned()).into_any_element());
+                }
+            }
+        }
+    }
+
+    let selected = writer.prose.is_block_selected(node_pos);
+    let mut box_el = div()
+        .id(("inline-math-para", node_pos))
+        .w_full()
+        .py(px(if in_table { 0. } else { 1. }))
+        .when(selected, |d| {
+            d.px(px(4.))
+                .mx(px(-4.))
+                .rounded(px(4.))
+                .bg(p.selection_bg())
+        })
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .when(!writer.read_only, |d| {
+            d.cursor_text()
+                .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                .on_click(cx.listener(move |s, _, w, c| {
+                    if !s.read_only && s.prose.focus_block(node_pos) {
+                        s.caret_placed = true;
+                        s.changed(w, c);
+                        s.focus(w, c);
+                    }
+                }))
+        });
+
+    for line_items in lines {
+        let mut row = div().w_full().flex().flex_row().flex_wrap().items_center();
+        for item in line_items {
+            row = row.child(item);
+        }
+        box_el = box_el.child(row);
+    }
+    box_el.into_any_element()
+}
+
+/// Unified LaTeX editor card used for both `$$ ... $$` math blocks and
+/// standalone `$ ... $` math paragraphs while actively focused, with syntax
+/// highlighting on top and a live 2D rendered preview underneath.
+#[allow(clippy::too_many_arguments)]
+fn render_math_editor_card(
+    writer: &Writer,
+    block_id: usize,
+    node_pos: usize,
+    content_start: usize,
+    content_end: usize,
+    text: String,
+    dimmed: bool,
+    p: Palette,
+    cx: &mut Context<Writer>,
+) -> AnyElement {
+    let runs_spec = collect_code_spans(writer, block_id, "latex", &text);
+    let font_size = px(writer.code_size.clamp(12., 18.));
+    let line_height = font_size * 1.62;
+    let copied = writer
+        .copied_code
+        .is_some_and(|(i, t)| i == node_pos && t.elapsed() < std::time::Duration::from_secs(2));
+    let inner_trimmed = super::math_preview::strip_math_fences(&text);
+    let copy_text = if inner_trimmed.is_empty() {
+        text.clone()
+    } else {
+        format!("$$\n{inner_trimmed}\n$$")
+    };
+    let live_preview =
+        super::math_preview::render_math_live_preview(writer, &text, node_pos, p, cx);
+
+    div()
+        .w_full()
+        .my(px(10.))
+        .bg(rgb(p.rail))
+        .border_1()
+        .border_color(Hsla {
+            a: 0.72,
+            ..rgb(p.accent).into()
+        })
+        .rounded(px(9.))
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .h(px(32.))
+                .px(px(8.))
+                .border_b_1()
+                .border_color(Hsla {
+                    a: 0.50,
+                    ..rgb(p.edge).into()
+                })
+                .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .px(px(6.))
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(p.muted))
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .child("LaTeX"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(2.))
+                        .child(
+                            Button::new(("copy-math", node_pos))
+                                .ghost()
+                                .h(px(24.))
+                                .px(px(7.))
+                                .rounded(px(5.))
+                                .text_size(px(11.5))
+                                .text_color(rgb(if copied { p.accent } else { p.muted }))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.))
+                                        .child(
+                                            icon(if copied { "check" } else { "copy" })
+                                                .with_size(px(12.5)),
+                                        )
+                                        .child(if copied {
+                                            crate::i18n::current().copied
+                                        } else {
+                                            crate::i18n::current().copy
+                                        }),
+                                )
+                                .on_click(cx.listener(move |s, _, w, c| {
+                                    c.write_to_clipboard(ClipboardItem::new_string(
+                                        copy_text.clone(),
+                                    ));
+                                    s.copied_code = Some((node_pos, std::time::Instant::now()));
+                                    c.notify();
+                                    s.focus(w, c);
+                                })),
+                        )
+                        .when(!writer.read_only, |d| {
+                            d.child(
+                                Button::new(("continue-math", node_pos))
+                                    .ghost()
+                                    .h(px(24.))
+                                    .px(px(7.))
+                                    .rounded(px(5.))
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(p.muted))
+                                    .label(crate::i18n::current().code_continue_writing)
+                                    .on_click(cx.listener(move |s, _, w, c| {
+                                        if !s.read_only && s.prose.continue_after_block(node_pos) {
+                                            s.after_prose_edit(w, c);
+                                        }
+                                        s.focus(w, c);
+                                    })),
+                            )
+                        }),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .px(px(12.))
+                .py(px(10.))
+                .child(TextBlockElement {
+                    writer: cx.entity(),
+                    layout: writer.prose_layout.clone(),
+                    content_start,
+                    content_end,
+                    text,
+                    runs_spec,
+                    placeholder: None,
+                    font_size,
+                    line_height,
+                    base_weight: FontWeight::NORMAL,
+                    is_code: true,
+                    soft_wrap: true,
+                    dimmed,
+                    align: TextAlign::Left,
+                    text_color: rgb(p.ink).into(),
+                }),
+        )
+        .child(live_preview)
+        .into_any_element()
 }
 
 /// Build `StyledSpan`s from `syntect` syntax highlighting for a code block.
@@ -1302,9 +1840,12 @@ fn collect_code_spans(writer: &Writer, block_id: usize, lang: &str, text: &str) 
             strike: false,
             underline: false,
             code: false,
+            math: false,
+            math_delim: false,
             highlight: false,
             link: false,
             color_override: None,
+            bg_override: None,
         }];
     };
     let mut out = Vec::new();
@@ -1318,9 +1859,12 @@ fn collect_code_spans(writer: &Writer, block_id: usize, lang: &str, text: &str) 
                 strike: false,
                 underline: false,
                 code: false,
+                math: false,
+                math_delim: false,
                 highlight: false,
                 link: false,
                 color_override: None,
+                bg_override: None,
             });
         }
         if tok.range.end > tok.range.start {
@@ -1331,9 +1875,12 @@ fn collect_code_spans(writer: &Writer, block_id: usize, lang: &str, text: &str) 
                 strike: false,
                 underline: false,
                 code: false,
+                math: false,
+                math_delim: false,
                 highlight: false,
                 link: false,
                 color_override: Some(tok.rgb),
+                bg_override: None,
             });
         }
         cursor = tok.range.end;
@@ -1346,9 +1893,12 @@ fn collect_code_spans(writer: &Writer, block_id: usize, lang: &str, text: &str) 
             strike: false,
             underline: false,
             code: false,
+            math: false,
+            math_delim: false,
             highlight: false,
             link: false,
             color_override: None,
+            bg_override: None,
         });
     }
     out
@@ -1363,16 +1913,17 @@ fn detect_callout(node: &Node, p: Palette) -> Option<(&'static str, u32, usize)>
     let txt = first.text_content();
     let leading_ws = txt.len() - txt.trim_start().len();
     let trimmed = &txt[leading_ws..];
+    let t = crate::i18n::current();
     let (marker, label, color) = if trimmed.starts_with("[!NOTE]") {
-        ("[!NOTE]", "说明 · NOTE", p.info())
+        ("[!NOTE]", t.callout_note, p.info())
     } else if trimmed.starts_with("[!TIP]") {
-        ("[!TIP]", "提示 · TIP", p.success())
+        ("[!TIP]", t.callout_tip, p.success())
     } else if trimmed.starts_with("[!IMPORTANT]") {
-        ("[!IMPORTANT]", "重要 · IMPORTANT", p.important())
+        ("[!IMPORTANT]", t.callout_important, p.important())
     } else if trimmed.starts_with("[!WARNING]") {
-        ("[!WARNING]", "注意 · WARNING", p.warning())
+        ("[!WARNING]", t.callout_warning, p.warning())
     } else if trimmed.starts_with("[!CAUTION]") {
-        ("[!CAUTION]", "警示 · CAUTION", p.danger())
+        ("[!CAUTION]", t.callout_caution, p.danger())
     } else {
         return None;
     };
@@ -1584,7 +2135,7 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
                                     div()
                                         .id(("blk-ai", unit_idx))
                                         .role(Role::Button)
-                                        .aria_label("AI 处理此块")
+                                        .aria_label(crate::i18n::current().handle_ai_block)
                                         .size(px(21.))
                                         .rounded(px(5.))
                                         .cursor_pointer()
@@ -1601,7 +2152,7 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
                                         })
                                         .tooltip(move |w, c| {
                                             gpui_kit::component::tooltip::Tooltip::new(
-                                                "AI 处理此块",
+                                                crate::i18n::current().handle_ai_block,
                                             )
                                             .build(w, c)
                                         })
@@ -1634,7 +2185,7 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
                                 div()
                                     .id(("blk-add", unit_idx))
                                     .role(Role::Button)
-                                    .aria_label("在下方插入块")
+                                    .aria_label(crate::i18n::current().handle_insert_below)
                                     .size(px(21.))
                                     .rounded(px(5.))
                                     .cursor_pointer()
@@ -1647,8 +2198,10 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
                                     })
                                     .hover(|s| s.bg(rgb(p.hover)).text_color(rgb(p.ink)))
                                     .tooltip(move |w, c| {
-                                        gpui_kit::component::tooltip::Tooltip::new("插入块 (/)")
-                                            .build(w, c)
+                                        gpui_kit::component::tooltip::Tooltip::new(
+                                            crate::i18n::current().handle_insert_slash,
+                                        )
+                                        .build(w, c)
                                     })
                                     .child(icon("plus").with_size(px(15.)))
                                     .on_mouse_down(
@@ -1669,7 +2222,7 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
                                 div()
                                     .id(("blk-grip", unit_idx))
                                     .role(Role::Button)
-                                    .aria_label("拖动排序")
+                                    .aria_label(crate::i18n::current().handle_drag_reorder)
                                     .size(px(21.))
                                     .rounded(px(5.))
                                     .flex()
@@ -1698,8 +2251,10 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
                                         .hover(|s| s.bg(rgb(p.hover)).text_color(rgb(p.ink)))
                                     })
                                     .tooltip(move |w, c| {
-                                        gpui_kit::component::tooltip::Tooltip::new("拖动排序")
-                                            .build(w, c)
+                                        gpui_kit::component::tooltip::Tooltip::new(
+                                            crate::i18n::current().handle_drag_reorder,
+                                        )
+                                        .build(w, c)
                                     })
                                     .child(icon("grip").with_size(px(15.)))
                                     .on_mouse_down(
@@ -2241,9 +2796,9 @@ pub(super) fn render_prose_canvas(writer: &Writer, cx: &mut Context<Writer>) -> 
                                     .p(px(0.))
                                     .rounded(px(5.))
                                     .accessibility_label(if checked {
-                                        "标记为未完成"
+                                        crate::i18n::current().task_mark_incomplete
                                     } else {
-                                        "标记为完成"
+                                        crate::i18n::current().task_mark_complete
                                     })
                                     .child(
                                         div()
@@ -2531,10 +3086,10 @@ fn render_block_node(
             }
             let placeholder = if text.is_empty() {
                 Some(SharedString::from(match level {
-                    1 => "标题 1",
-                    2 => "标题 2",
-                    3 => "标题 3",
-                    _ => "标题",
+                    1 => crate::i18n::current().ph_heading_1,
+                    2 => crate::i18n::current().ph_heading_2,
+                    3 => crate::i18n::current().ph_heading_3,
+                    _ => crate::i18n::current().ph_heading,
                 }))
             } else {
                 None
@@ -2589,7 +3144,7 @@ fn render_block_node(
                 content_start += bctx.hide_prefix_bytes;
             }
             let placeholder = if bctx.show_empty_placeholder && text.is_empty() {
-                Some(SharedString::from("写下第一句，或输入 / 插入内容…"))
+                Some(SharedString::from(crate::i18n::current().ph_prose_empty))
             } else {
                 None
             };
@@ -2625,6 +3180,49 @@ fn render_block_node(
             } else {
                 FontWeight::NORMAL
             };
+            let sel = writer.prose.selection();
+            let editing_para = writer.caret_placed
+                && !writer.read_only
+                && sel.from() >= node_pos
+                && sel.to() <= node_pos + node.node_size();
+            let standalone_math = inline_images.is_empty()
+                && !bctx.in_table
+                && is_standalone_math_paragraph(&text, &runs_spec);
+            if standalone_math {
+                if !editing_para {
+                    return super::math_preview::render_math_block_preview(
+                        writer, &text, node_pos, p, cx,
+                    );
+                }
+                let block_id = *code_idx;
+                *code_idx += 1;
+                return render_math_editor_card(
+                    writer,
+                    block_id,
+                    node_pos,
+                    content_start,
+                    content_end,
+                    text,
+                    dimmed,
+                    p,
+                    cx,
+                );
+            }
+            if !editing_para && inline_images.is_empty() && runs_spec.iter().any(|sp| sp.math) {
+                return render_inline_math_paragraph(
+                    writer,
+                    &text,
+                    &runs_spec,
+                    node_pos,
+                    font_size,
+                    line_height,
+                    base_weight,
+                    text_color,
+                    bctx.in_table,
+                    p,
+                    cx,
+                );
+            }
             let mut para_box = div()
                 .w_full()
                 .py(px(if bctx.in_table { 0. } else { 1. }))
@@ -2886,9 +3484,9 @@ fn render_block_node(
                                         .p(px(0.))
                                         .rounded(px(5.))
                                         .accessibility_label(if checked {
-                                            "标记为未完成"
+                                            crate::i18n::current().task_mark_incomplete
                                         } else {
-                                            "标记为完成"
+                                            crate::i18n::current().task_mark_complete
                                         })
                                         .child(
                                             div()
@@ -2942,6 +3540,7 @@ fn render_block_node(
             }
             if raw_kind == Some("frontmatter") && !editing_raw {
                 let entries = parse_frontmatter_entries(&text);
+                let selected = writer.prose.is_block_selected(node_pos);
                 let mut card = div()
                     .id(("raw-block-preview", node_pos))
                     .w_full()
@@ -2949,7 +3548,11 @@ fn render_block_node(
                     .px(px(14.))
                     .py(px(10.))
                     .rounded(px(9.))
-                    .bg(rgb(p.rail))
+                    .bg(if selected {
+                        p.selection_bg()
+                    } else {
+                        rgb(p.rail).into()
+                    })
                     .border_1()
                     .border_color(Hsla {
                         a: 0.55,
@@ -2978,7 +3581,7 @@ fn render_block_node(
                                     .text_size(px(11.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(rgb(p.muted))
-                                    .child("文档属性"),
+                                    .child(crate::i18n::current().frontmatter_label),
                             )
                             .when(!writer.read_only, |d| {
                                 d.child(
@@ -3054,17 +3657,38 @@ fn render_block_node(
                 }
                 return card.into_any_element();
             }
-            if raw_kind == Some("math") && !editing_raw {
-                return super::math_preview::render_math_block_preview(
-                    writer, &text, node_pos, p, cx,
+            if raw_kind == Some("math") {
+                if !editing_raw {
+                    return super::math_preview::render_math_block_preview(
+                        writer, &text, node_pos, p, cx,
+                    );
+                }
+                let content_start = node_pos + 1;
+                let content_end = content_start + node.content().size();
+                return render_math_editor_card(
+                    writer,
+                    block_id,
+                    node_pos,
+                    content_start,
+                    content_end,
+                    text,
+                    dimmed,
+                    p,
+                    cx,
                 );
             }
             if raw_kind == Some("footnote") && !editing_raw {
+                let selected = writer.prose.is_block_selected(node_pos);
                 let trimmed = text.trim();
                 let (label, body) = trimmed
                     .split_once("]:")
                     .map(|(l, b)| (format!("{l}]"), b.trim().to_owned()))
-                    .unwrap_or_else(|| ("脚注".into(), trimmed.to_owned()));
+                    .unwrap_or_else(|| {
+                        (
+                            crate::i18n::current().footnote_label.into(),
+                            trimmed.to_owned(),
+                        )
+                    });
                 return div()
                     .id(("footnote-preview", node_pos))
                     .w_full()
@@ -3072,9 +3696,13 @@ fn render_block_node(
                     .px(px(12.))
                     .py(px(8.))
                     .rounded(px(7.))
-                    .bg(Hsla {
-                        a: 0.42,
-                        ..rgb(p.rail).into()
+                    .bg(if selected {
+                        p.selection_bg()
+                    } else {
+                        Hsla {
+                            a: 0.42,
+                            ..rgb(p.rail).into()
+                        }
                     })
                     .border_l_2()
                     .border_color(rgb(p.edge))
@@ -3141,7 +3769,7 @@ fn render_block_node(
             let font_size = px(writer.code_size.clamp(12., 18.));
             let line_height = font_size * 1.62;
             let label = if lang.is_empty() {
-                "纯文本".to_owned()
+                crate::i18n::current().code_plain_text.to_owned()
             } else {
                 lang.clone()
             };
@@ -3219,7 +3847,7 @@ fn render_block_node(
                                 .text_color(rgb(p.muted))
                                 .font_family(cx.theme().mono_font_family.clone())
                                 .label(label)
-                                .tooltip("设置代码语言")
+                                .tooltip(crate::i18n::current().code_set_language)
                                 .on_click(
                                     cx.listener(move |_, _, _, c| c.emit(Changed::Code(node_pos))),
                                 )
@@ -3247,7 +3875,11 @@ fn render_block_node(
                                                     icon(if copied { "check" } else { "copy" })
                                                         .with_size(px(12.5)),
                                                 )
-                                                .child(if copied { "已复制" } else { "复制" }),
+                                                .child(if copied {
+                                                    crate::i18n::current().copied
+                                                } else {
+                                                    crate::i18n::current().copy
+                                                }),
                                         )
                                         .on_click(cx.listener(move |s, _, w, c| {
                                             c.write_to_clipboard(ClipboardItem::new_string(
@@ -3268,7 +3900,7 @@ fn render_block_node(
                                             .rounded(px(5.))
                                             .text_size(px(11.5))
                                             .text_color(rgb(p.muted))
-                                            .label("继续写作")
+                                            .label(crate::i18n::current().code_continue_writing)
                                             .on_click(cx.listener(move |s, _, w, c| {
                                                 if !s.read_only
                                                     && s.prose.continue_after_block(node_pos)
@@ -3304,7 +3936,7 @@ fn render_block_node(
                                     content_end,
                                     text,
                                     runs_spec,
-                                    placeholder: Some("输入代码…".into()),
+                                    placeholder: Some(crate::i18n::current().ph_code_empty.into()),
                                     font_size,
                                     line_height,
                                     base_weight: FontWeight::NORMAL,
@@ -3428,7 +4060,7 @@ fn render_block_node(
                         div()
                             .id(("pm-table-bar", my_table_id))
                             .role(Role::Toolbar)
-                            .aria_label("表格操作")
+                            .aria_label(crate::i18n::current().table_ops_aria)
                             .occlude()
                             .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
                             .on_scroll(|_, _, c| c.stop_propagation())
@@ -3446,21 +4078,21 @@ fn render_block_node(
                             .child(make_tbtn(
                                 ("pm-row-up", my_table_id),
                                 "row-above",
-                                "上方插入行",
+                                crate::i18n::current().table_row_above,
                                 "addRowBefore",
                                 false,
                             ))
                             .child(make_tbtn(
                                 ("pm-row-dn", my_table_id),
                                 "row-below",
-                                "下方插入行",
+                                crate::i18n::current().table_row_below,
                                 "addRowAfter",
                                 false,
                             ))
                             .child(make_tbtn(
                                 ("pm-row-rm", my_table_id),
                                 "row-delete",
-                                "删除当前行",
+                                crate::i18n::current().table_row_delete,
                                 "deleteRow",
                                 true,
                             ))
@@ -3468,21 +4100,21 @@ fn render_block_node(
                             .child(make_tbtn(
                                 ("pm-col-l", my_table_id),
                                 "col-before",
-                                "左侧插入列",
+                                crate::i18n::current().table_col_left,
                                 "addColumnBefore",
                                 false,
                             ))
                             .child(make_tbtn(
                                 ("pm-col-r", my_table_id),
                                 "col-after",
-                                "右侧插入列",
+                                crate::i18n::current().table_col_right,
                                 "addColumnAfter",
                                 false,
                             ))
                             .child(make_tbtn(
                                 ("pm-col-rm", my_table_id),
                                 "col-delete",
-                                "删除当前列",
+                                crate::i18n::current().table_col_delete,
                                 "deleteColumn",
                                 true,
                             ))
@@ -3490,7 +4122,7 @@ fn render_block_node(
                             .child(make_tbtn(
                                 ("pm-tbl-del", my_table_id),
                                 "trash",
-                                "删除整个表格",
+                                crate::i18n::current().table_delete,
                                 "deleteTable",
                                 true,
                             )),
@@ -3815,7 +4447,10 @@ pub(super) fn render_image_card(
         let sel = writer.prose.selection();
         let in_range_selection = !sel.empty() && sel.from() <= node_pos && node_pos < sel.to();
         let highlighted = is_selected || in_range_selection;
-        let show_caption = !alt.trim().is_empty() && alt.trim() != "图片";
+        let show_caption = !matches!(
+            alt.trim(),
+            "" | "图片" | "圖片" | "Image" | "画像" | "이미지"
+        );
 
         let cur_align = align.as_str();
         let make_align_btn = |id_tag: &'static str,
@@ -3862,7 +4497,7 @@ pub(super) fn render_image_card(
         let actions_bar = div()
             .id(("pm-img-actions", node_pos))
             .role(Role::Toolbar)
-            .aria_label("图片位置与操作")
+            .aria_label(crate::i18n::current().img_toolbar_aria)
             .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
             .mb(px(6.))
             .h(px(34.))
@@ -3878,41 +4513,41 @@ pub(super) fn render_image_card(
             .child(make_align_btn(
                 "img-align-l",
                 "align-left",
-                "左对齐（默认）",
+                crate::i18n::current().img_align_left,
                 None,
                 cur_align != "center" && cur_align != "right",
             ))
             .child(make_align_btn(
                 "img-align-c",
                 "align-center",
-                "居中对齐",
+                crate::i18n::current().img_align_center,
                 Some("center"),
                 cur_align == "center",
             ))
             .child(make_align_btn(
                 "img-align-r",
                 "align-right",
-                "右对齐",
+                crate::i18n::current().img_align_right,
                 Some("right"),
                 cur_align == "right",
             ))
             .child(div().w(px(1.)).h(px(16.)).mx(px(3.)).bg(rgb(fp.edge)))
             .child(make_width_btn(
                 "img-w-sm",
-                "小",
-                "紧凑宽度 (280px)",
+                crate::i18n::current().img_size_sm,
+                crate::i18n::current().img_size_sm_tip,
                 Some(280),
             ))
             .child(make_width_btn(
                 "img-w-md",
-                "中",
-                "适中宽度 (480px)",
+                crate::i18n::current().img_size_md,
+                crate::i18n::current().img_size_md_tip,
                 Some(480),
             ))
             .child(make_width_btn(
                 "img-w-auto",
-                "原宽",
-                "恢复原始自适应宽度",
+                crate::i18n::current().img_size_orig,
+                crate::i18n::current().img_size_orig_tip,
                 None,
             ))
             .child(div().w(px(1.)).h(px(16.)).mx(px(3.)).bg(rgb(fp.edge)))
@@ -3920,7 +4555,7 @@ pub(super) fn render_image_card(
                 IconButton::new(
                     ("img-zoom", node_pos),
                     "focus",
-                    "放大查看原图（也可双击）",
+                    crate::i18n::current().img_zoom_tip,
                     fp,
                 )
                 .compact()
@@ -3934,12 +4569,17 @@ pub(super) fn render_image_card(
                 })),
             )
             .child(
-                IconButton::new(("img-copy", node_pos), "copy", "复制图片地址", fp)
-                    .compact()
-                    .quiet()
-                    .on_click(cx.listener(move |_, _, _, c| {
-                        c.write_to_clipboard(ClipboardItem::new_string(copy_url.clone()));
-                    })),
+                IconButton::new(
+                    ("img-copy", node_pos),
+                    "copy",
+                    crate::i18n::current().dlg_copy_image_url,
+                    fp,
+                )
+                .compact()
+                .quiet()
+                .on_click(cx.listener(move |_, _, _, c| {
+                    c.write_to_clipboard(ClipboardItem::new_string(copy_url.clone()));
+                })),
             )
             .when_some(
                 (!writer.read_only).then_some(delete_pos).flatten(),
@@ -3949,7 +4589,7 @@ pub(super) fn render_image_card(
                             IconButton::new(
                                 ("img-del", node_pos),
                                 "trash",
-                                "删除图片 (Backspace)",
+                                crate::i18n::current().img_delete_tip,
                                 fp,
                             )
                             .compact()
@@ -4064,15 +4704,21 @@ pub(super) fn render_image_card(
             .into_any_element();
     }
 
+    let sel = writer.prose.selection();
+    let in_range_selection = !sel.empty() && sel.from() <= node_pos && node_pos < sel.to();
     let card = div()
         .id(("pm-img", node_pos))
         .relative()
         .w_full()
         .my(px(12.))
         .p(px(12.))
-        .bg(Hsla {
-            a: if p.dark { 0.55 } else { 0.65 },
-            ..rgb(p.rail).into()
+        .bg(if in_range_selection {
+            p.selection_bg()
+        } else {
+            Hsla {
+                a: if p.dark { 0.55 } else { 0.65 },
+                ..rgb(p.rail).into()
+            }
         })
         .border_1()
         .border_color(Hsla {
@@ -4109,7 +4755,7 @@ pub(super) fn render_image_card(
                 div()
                     .text_size(px(11.5))
                     .text_color(rgb(p.muted))
-                    .child("正在加载远程图片并缓存到本地…"),
+                    .child(crate::i18n::current().img_loading_remote),
             )
             .into_any_element()
     } else if remote_disabled {
@@ -4134,16 +4780,20 @@ pub(super) fn render_image_card(
                 div()
                     .text_size(px(11.5))
                     .text_color(rgb(p.muted))
-                    .child("已在设置中关闭远程图片自动加载"),
+                    .child(crate::i18n::current().img_remote_disabled),
             )
             .child(
-                UiButton::new(("img-load-once", node_pos), "加载此图片", p)
-                    .tone(ButtonTone::Secondary)
-                    .scale(ButtonScale::Sm)
-                    .on_click(cx.listener(move |s, _, _, c| {
-                        s.request_remote_image(fetch_url.clone(), true, c);
-                        c.notify();
-                    })),
+                UiButton::new(
+                    ("img-load-once", node_pos),
+                    crate::i18n::current().img_load_this,
+                    p,
+                )
+                .tone(ButtonTone::Secondary)
+                .scale(ButtonScale::Sm)
+                .on_click(cx.listener(move |s, _, _, c| {
+                    s.request_remote_image(fetch_url.clone(), true, c);
+                    c.notify();
+                })),
             )
             .into_any_element()
     } else if let Some(err) = remote_error {
@@ -4174,23 +4824,31 @@ pub(super) fn render_image_card(
                     .items_center()
                     .gap(px(6.))
                     .child(
-                        UiButton::new(("img-retry", node_pos), "重试加载", p)
-                            .tone(ButtonTone::Secondary)
-                            .scale(ButtonScale::Sm)
-                            .icon("refresh")
-                            .on_click(cx.listener(move |s, _, _, c| {
-                                s.request_remote_image(retry_url.clone(), true, c);
-                                c.notify();
-                            })),
+                        UiButton::new(
+                            ("img-retry", node_pos),
+                            crate::i18n::current().img_retry_load,
+                            p,
+                        )
+                        .tone(ButtonTone::Secondary)
+                        .scale(ButtonScale::Sm)
+                        .icon("refresh")
+                        .on_click(cx.listener(move |s, _, _, c| {
+                            s.request_remote_image(retry_url.clone(), true, c);
+                            c.notify();
+                        })),
                     )
                     .child(
-                        UiButton::new(("img-copy-err", node_pos), "复制链接", p)
-                            .tone(ButtonTone::Ghost)
-                            .scale(ButtonScale::Sm)
-                            .icon("copy")
-                            .on_click(cx.listener(move |_, _, _, c| {
-                                c.write_to_clipboard(ClipboardItem::new_string(copy_url.clone()));
-                            })),
+                        UiButton::new(
+                            ("img-copy-err", node_pos),
+                            crate::i18n::current().img_copy_link,
+                            p,
+                        )
+                        .tone(ButtonTone::Ghost)
+                        .scale(ButtonScale::Sm)
+                        .icon("copy")
+                        .on_click(cx.listener(move |_, _, _, c| {
+                            c.write_to_clipboard(ClipboardItem::new_string(copy_url.clone()));
+                        })),
                     ),
             )
             .into_any_element()
@@ -4244,9 +4902,9 @@ pub(super) fn render_image_card(
                             .text_color(rgb(p.muted))
                             .truncate()
                             .child(if is_other_remote {
-                                "暂不支持该协议"
+                                crate::i18n::current().img_unsupported_protocol
                             } else {
-                                "本地图片未找到"
+                                crate::i18n::current().img_local_not_found
                             }),
                     ),
             )
@@ -4257,16 +4915,22 @@ pub(super) fn render_image_card(
                         div()
                             .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
                             .child(
-                                UiButton::new(("img-missing-del", node_pos), "移除", p)
-                                    .tone(ButtonTone::Ghost)
-                                    .scale(ButtonScale::Sm)
-                                    .icon("trash")
-                                    .on_click(cx.listener(move |s, _, w, c| {
+                                UiButton::new(
+                                    ("img-missing-del", node_pos),
+                                    crate::i18n::current().remove,
+                                    p,
+                                )
+                                .tone(ButtonTone::Ghost)
+                                .scale(ButtonScale::Sm)
+                                .icon("trash")
+                                .on_click(cx.listener(
+                                    move |s, _, w, c| {
                                         if !s.read_only && s.prose.delete_block_at(dpos) {
                                             s.after_prose_edit(w, c);
                                         }
                                         s.focus(w, c);
-                                    })),
+                                    },
+                                )),
                             ),
                     )
                 },
@@ -4289,8 +4953,7 @@ pub(super) fn render_prose_bubble_menu(
     cx: &mut Context<Writer>,
 ) -> Option<AnyElement> {
     let sel = writer.prose.selection();
-    let active = !writer.read_only
-        && !sel.empty()
+    let active = !sel.empty()
         && writer.selected_image.is_none()
         && writer.inline_ai.is_none()
         && !writer.dragging
@@ -4313,7 +4976,11 @@ pub(super) fn render_prose_bubble_menu(
     let first = rects.first()?;
     let p = writer.palette;
     let bp = floating_palette(p);
-    let bubble_w = px(304.);
+    let bubble_w = if writer.read_only {
+        px(if writer.ai_enabled { 216. } else { 144. })
+    } else {
+        px(if writer.ai_enabled { 414. } else { 334. })
+    };
     let bubble_h = px(34.);
     let center_x = first.left() + first.size.width / 2. - viewport.left();
     let left = (center_x - bubble_w / 2.)
@@ -4337,172 +5004,582 @@ pub(super) fn render_prose_bubble_menu(
     };
     let top = base_top + px(lift);
 
+    if writer.read_only {
+        let t = crate::i18n::current();
+        return Some(
+            div()
+                .id("bubble-menu")
+                .role(Role::Toolbar)
+                .aria_label(t.bubble_aria)
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .absolute()
+                .left(left)
+                .top(top)
+                .opacity(presence.progress)
+                .h(bubble_h)
+                .px(px(5.))
+                .rounded(px(9.))
+                .bg(rgb(bp.paper))
+                .border_1()
+                .border_color(rgb(bp.edge))
+                .shadow_lg()
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .child(
+                    Button::new("bubble-ro-copy")
+                        .ghost()
+                        .h(px(26.))
+                        .px(px(8.))
+                        .rounded(px(6.))
+                        .text_color(rgb(bp.ink))
+                        .accessibility_label(t.copy)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .text_size(px(12.))
+                                .child(icon("copy").with_size(px(12.5)))
+                                .child(t.copy),
+                        )
+                        .on_click(cx.listener(|s, _, w, c| {
+                            s.copy_current_selection(w, c);
+                        })),
+                )
+                .when(writer.ai_enabled, |d| {
+                    d.child(div().w(px(1.)).h(px(16.)).mx(px(2.)).bg(rgb(bp.edge)))
+                        .child(
+                            Button::new("bubble-ro-ai")
+                                .ghost()
+                                .h(px(26.))
+                                .px(px(8.))
+                                .rounded(px(6.))
+                                .text_color(rgb(bp.ink))
+                                .accessibility_label(t.bubble_ask_ai)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.))
+                                        .text_size(px(12.))
+                                        .child(icon("sparkles").with_size(px(12.5)))
+                                        .child(t.bubble_ask_ai),
+                                )
+                                .on_click(cx.listener(|_, _, _, c| {
+                                    c.emit(Changed::AskAiSelection);
+                                })),
+                        )
+                })
+                .child(div().w(px(1.)).h(px(16.)).mx(px(2.)).bg(rgb(bp.edge)))
+                .child(
+                    Button::new("bubble-ro-edit")
+                        .ghost()
+                        .h(px(26.))
+                        .px(px(8.))
+                        .rounded(px(6.))
+                        .bg(bp.accent_soft(if bp.dark { 0.22 } else { 0.11 }))
+                        .text_color(rgb(bp.accent))
+                        .accessibility_label(t.switch_to_write_mode)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(icon("edit").with_size(px(12.)))
+                                .child(t.bubble_edit_mode),
+                        )
+                        .on_click(cx.listener(|_, _, _, c| {
+                            c.emit(Changed::EnterWriteMode);
+                        })),
+                )
+                .into_any_element(),
+        );
+    }
+
     let bold_on = writer.prose.is_mark_active("bold");
     let italic_on = writer.prose.is_mark_active("italic");
+    let underline_on = writer.prose.is_mark_active("underline");
     let strike_on = writer.prose.is_mark_active("strike");
     let code_on = writer.prose.is_mark_active("code");
+    let math_on = writer.prose.is_inline_math_active();
     let hl_on = writer.prose.is_mark_active("highlight");
     let h_level = writer.prose.active_heading_level();
     let link_on = writer.prose.is_mark_active("link");
 
-    Some(
+    let active_fg_hex = writer.prose.active_text_style_attr("color");
+    let active_bg_hex = writer.prose.active_text_style_attr("backgroundColor");
+    let active_fg_rgb = active_fg_hex.as_deref().and_then(parse_hex_rgb);
+    let active_bg_rgb = active_bg_hex.as_deref().and_then(parse_hex_rgb);
+    let color_open = writer.bubble_color_open;
+    let color_popover = color_open.then(|| {
+        const TEXT_SWATCHES: [(&str, u32); 7] = [
+            ("#64748B", 0x64748B),
+            ("#DC2626", 0xDC2626),
+            ("#EA580C", 0xEA580C),
+            ("#CA8A04", 0xCA8A04),
+            ("#16A34A", 0x16A34A),
+            ("#2563EB", 0x2563EB),
+            ("#7C3AED", 0x7C3AED),
+        ];
+        const BG_SWATCHES: [(&str, u32); 7] = [
+            ("#E2E8F0", 0xE2E8F0),
+            ("#FEE2E2", 0xFEE2E2),
+            ("#FFEDD5", 0xFFEDD5),
+            ("#FEF9C3", 0xFEF9C3),
+            ("#DCFCE7", 0xDCFCE7),
+            ("#DBEAFE", 0xDBEAFE),
+            ("#EDE9FE", 0xEDE9FE),
+        ];
+        let t = crate::i18n::current();
+        let make_row = |prefix: &'static str,
+                        attr: &'static str,
+                        swatches: &[(&'static str, u32)],
+                        current_rgb: Option<u32>,
+                        is_bg: bool| {
+            let mut row = div().flex().items_center().gap(px(5.));
+            row = row.child(
+                Button::new((prefix, 0usize))
+                    .ghost()
+                    .size(px(24.))
+                    .p(px(0.))
+                    .rounded(px(5.5))
+                    .bg(rgb(bp.paper))
+                    .border_1()
+                    .border_color(if current_rgb.is_none() {
+                        rgb(bp.accent)
+                    } else {
+                        rgb(bp.edge)
+                    })
+                    .child(if is_bg {
+                        icon("no-color")
+                            .with_size(px(14.))
+                            .text_color(rgb(bp.muted))
+                            .into_any_element()
+                    } else {
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(bp.ink))
+                            .child("A")
+                            .into_any_element()
+                    })
+                    .on_click(cx.listener(move |s, _, w, c| {
+                        s.prose_set_text_style_color(attr, None, w, c);
+                    })),
+            );
+            for (i, (hex_str, hex_u32)) in swatches.iter().enumerate() {
+                let selected = current_rgb == Some(*hex_u32);
+                let hex_val = *hex_str;
+                let swatch_bg: Hsla = if is_bg {
+                    rgb(*hex_u32).into()
+                } else {
+                    rgb(bp.paper).into()
+                };
+                row = row.child(
+                    Button::new((prefix, i + 1))
+                        .ghost()
+                        .size(px(24.))
+                        .p(px(0.))
+                        .rounded(px(5.5))
+                        .bg(swatch_bg)
+                        .border_1()
+                        .border_color(if selected {
+                            rgb(bp.accent)
+                        } else {
+                            rgb(bp.edge)
+                        })
+                        .child(if is_bg {
+                            div()
+                                .size(px(14.))
+                                .rounded(px(3.))
+                                .bg(rgb(*hex_u32))
+                                .into_any_element()
+                        } else {
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(*hex_u32))
+                                .child("A")
+                                .into_any_element()
+                        })
+                        .on_click(cx.listener(move |s, _, w, c| {
+                            s.prose_set_text_style_color(attr, Some(hex_val), w, c);
+                        })),
+                );
+            }
+            row
+        };
+
         div()
-            .id("bubble-menu")
-            .role(Role::Toolbar)
-            .aria_label("快捷格式")
+            .id("bubble-color-popover")
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation())
+            .mt(px(6.))
+            .p(px(10.))
+            .rounded(px(10.))
+            .bg(rgb(bp.paper))
+            .border_1()
+            .border_color(rgb(bp.edge))
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .gap(px(9.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(bp.muted))
+                                    .child(t.fmt_text_color),
+                            )
+                            .when_some(writer.text_color_picker.as_ref(), |d, picker| {
+                                d.child(
+                                    ColorPicker::new(picker)
+                                        .xsmall()
+                                        .accessibility_label(t.fmt_text_color),
+                                )
+                            }),
+                    )
+                    .child(make_row(
+                        "fg-sw",
+                        "color",
+                        &TEXT_SWATCHES,
+                        active_fg_rgb,
+                        false,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(bp.muted))
+                                    .child(t.fmt_bg_color),
+                            )
+                            .when_some(writer.bg_color_picker.as_ref(), |d, picker| {
+                                d.child(
+                                    ColorPicker::new(picker)
+                                        .xsmall()
+                                        .accessibility_label(t.fmt_bg_color),
+                                )
+                            }),
+                    )
+                    .child(make_row(
+                        "bg-sw",
+                        "backgroundColor",
+                        &BG_SWATCHES,
+                        active_bg_rgb,
+                        true,
+                    )),
+            )
+            .child(
+                Button::new("bubble-color-reset")
+                    .outline()
+                    .w_full()
+                    .h(px(28.))
+                    .rounded(px(6.5))
+                    .text_size(px(12.))
+                    .label(t.reset)
+                    .on_click(cx.listener(|s, _, w, c| {
+                        s.prose_reset_text_style_colors(w, c);
+                    })),
+            )
+    });
+
+    Some(
+        div()
+            .id("bubble-menu-wrap")
             .absolute()
             .left(left)
             .top(top)
             .opacity(presence.progress)
-            .h(bubble_h)
-            .px(px(4.))
             .flex()
-            .items_center()
-            .gap(px(1.))
-            .bg(rgb(bp.paper))
-            .border_1()
-            .border_color(rgb(bp.edge))
-            .rounded(px(8.))
-            .shadow_md()
+            .flex_col()
+            .items_start()
             .child(
-                IconButton::new(
-                    "bubble-bold",
-                    "bold",
-                    super::platform::labeled_shortcut("加粗", "B"),
-                    bp,
-                )
-                .compact()
-                .active(bold_on)
-                .on_click(cx.listener(|s, _, w, c| s.prose_cmd("toggleBold", Value::Null, w, c))),
-            )
-            .child(
-                IconButton::new(
-                    "bubble-italic",
-                    "italic",
-                    super::platform::labeled_shortcut("斜体", "I"),
-                    bp,
-                )
-                .compact()
-                .active(italic_on)
-                .on_click(cx.listener(|s, _, w, c| s.prose_cmd("toggleItalic", Value::Null, w, c))),
-            )
-            .child(
-                IconButton::new(
-                    "bubble-strike",
-                    "strikethrough",
-                    super::platform::labeled_shift_shortcut("删除线", "X"),
-                    bp,
-                )
-                .compact()
-                .active(strike_on)
-                .on_click(cx.listener(|s, _, w, c| s.prose_cmd("toggleStrike", Value::Null, w, c))),
-            )
-            .child(
-                IconButton::new(
-                    "bubble-code",
-                    "code",
-                    super::platform::labeled_shortcut("行内代码", "E"),
-                    bp,
-                )
-                .compact()
-                .active(code_on)
-                .on_click(cx.listener(|s, _, w, c| s.prose_cmd("toggleCode", Value::Null, w, c))),
-            )
-            .child(
-                IconButton::new("bubble-highlight", "highlight", "荧光笔高亮", bp)
-                    .compact()
-                    .active(hl_on)
-                    .on_click(
-                        cx.listener(|s, _, w, c| s.prose_cmd("toggleHighlight", Value::Null, w, c)),
-                    ),
-            )
-            .child(div().w(px(1.)).h(px(16.)).mx(px(3.)).bg(rgb(bp.edge)))
-            .child(
-                IconButton::new(
-                    "bubble-h1",
-                    "h1",
-                    super::platform::labeled_shortcut("一级标题", "1"),
-                    bp,
-                )
-                .compact()
-                .active(h_level == Some(1))
-                .on_click(cx.listener(|s, _, w, c| {
-                    s.prose_cmd("toggleHeading", json!({ "level": 1 }), w, c)
-                })),
-            )
-            .child(
-                IconButton::new(
-                    "bubble-h2",
-                    "h2",
-                    super::platform::labeled_shortcut("二级标题", "2"),
-                    bp,
-                )
-                .compact()
-                .active(h_level == Some(2))
-                .on_click(cx.listener(|s, _, w, c| {
-                    s.prose_cmd("toggleHeading", json!({ "level": 2 }), w, c)
-                })),
-            )
-            .child(
-                IconButton::new(
-                    "bubble-h3",
-                    "h3",
-                    super::platform::labeled_shortcut("三级标题", "3"),
-                    bp,
-                )
-                .compact()
-                .active(h_level == Some(3))
-                .on_click(cx.listener(|s, _, w, c| {
-                    s.prose_cmd("toggleHeading", json!({ "level": 3 }), w, c)
-                })),
-            )
-            .child(div().w(px(1.)).h(px(16.)).mx(px(3.)).bg(rgb(bp.edge)))
-            .child(
-                IconButton::new(
-                    "bubble-link",
-                    "link",
-                    super::platform::labeled_shortcut("编辑链接", "K"),
-                    bp,
-                )
-                .compact()
-                .active(link_on)
-                .on_click(cx.listener(|_, _, _, c| c.emit(Changed::Link))),
-            )
-            .when(writer.ai_enabled, |d| {
-                d.child(div().w(px(1.)).h(px(16.)).mx(px(3.)).bg(rgb(bp.edge)))
+                div()
+                    .id("bubble-menu")
+                    .role(Role::Toolbar)
+                    .aria_label(crate::i18n::current().bubble_aria)
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
+                    .h(bubble_h)
+                    .px(px(4.))
+                    .flex()
+                    .items_center()
+                    .gap(px(1.))
+                    .bg(rgb(bp.paper))
+                    .border_1()
+                    .border_color(rgb(bp.edge))
+                    .rounded(px(8.))
+                    .shadow_md()
                     .child(
-                        Button::new("bubble-ai")
-                            .h(px(26.))
-                            .px(px(8.))
-                            .rounded(px(6.))
-                            .accessibility_label("魔法棒")
-                            .tooltip(super::platform::labeled_shift_shortcut("魔法棒", "K"))
-                            .custom(
-                                ButtonCustomVariant::new(cx)
-                                    .color(bp.accent_soft(if bp.dark { 0.22 } else { 0.11 }))
-                                    .foreground(rgb(bp.accent).into())
-                                    .hover(bp.accent_soft(if bp.dark { 0.32 } else { 0.18 }))
-                                    .active(bp.accent_soft(if bp.dark { 0.42 } else { 0.24 })),
+                        IconButton::new(
+                            "bubble-bold",
+                            "bold",
+                            super::platform::labeled_shortcut(crate::i18n::current().fmt_bold, "B"),
+                            bp,
+                        )
+                        .compact()
+                        .active(bold_on)
+                        .on_click(
+                            cx.listener(|s, _, w, c| s.prose_cmd("toggleBold", Value::Null, w, c)),
+                        ),
+                    )
+                    .child(
+                        IconButton::new(
+                            "bubble-italic",
+                            "italic",
+                            super::platform::labeled_shortcut(
+                                crate::i18n::current().fmt_italic,
+                                "I",
+                            ),
+                            bp,
+                        )
+                        .compact()
+                        .active(italic_on)
+                        .on_click(
+                            cx.listener(|s, _, w, c| {
+                                s.prose_cmd("toggleItalic", Value::Null, w, c)
+                            }),
+                        ),
+                    )
+                    .child(
+                        IconButton::new(
+                            "bubble-underline",
+                            "underline",
+                            super::platform::labeled_shortcut(
+                                crate::i18n::current().fmt_underline,
+                                "U",
+                            ),
+                            bp,
+                        )
+                        .compact()
+                        .active(underline_on)
+                        .on_click(cx.listener(|s, _, w, c| {
+                            s.prose_cmd("toggleUnderline", Value::Null, w, c)
+                        })),
+                    )
+                    .child(
+                        IconButton::new(
+                            "bubble-strike",
+                            "strikethrough",
+                            super::platform::labeled_shift_shortcut(
+                                crate::i18n::current().fmt_strike,
+                                "X",
+                            ),
+                            bp,
+                        )
+                        .compact()
+                        .active(strike_on)
+                        .on_click(
+                            cx.listener(|s, _, w, c| {
+                                s.prose_cmd("toggleStrike", Value::Null, w, c)
+                            }),
+                        ),
+                    )
+                    .child(
+                        IconButton::new(
+                            "bubble-code",
+                            "code",
+                            super::platform::labeled_shortcut(
+                                crate::i18n::current().fmt_inline_code,
+                                "E",
+                            ),
+                            bp,
+                        )
+                        .compact()
+                        .active(code_on)
+                        .on_click(
+                            cx.listener(|s, _, w, c| s.prose_cmd("toggleCode", Value::Null, w, c)),
+                        ),
+                    )
+                    .child(
+                        IconButton::new(
+                            "bubble-math",
+                            "math",
+                            crate::i18n::current().fmt_inline_math,
+                            bp,
+                        )
+                        .compact()
+                        .active(math_on)
+                        .on_click(cx.listener(|s, _, w, c| s.prose_toggle_inline_math(w, c))),
+                    )
+                    .child(
+                        IconButton::new(
+                            "bubble-highlight",
+                            "highlight",
+                            crate::i18n::current().fmt_highlight,
+                            bp,
+                        )
+                        .compact()
+                        .active(hl_on)
+                        .on_click(cx.listener(|s, _, w, c| {
+                            s.prose_cmd("toggleHighlight", Value::Null, w, c)
+                        })),
+                    )
+                    .child(
+                        Button::new("bubble-color")
+                            .ghost()
+                            .selected(
+                                color_open || active_fg_rgb.is_some() || active_bg_rgb.is_some(),
                             )
-                            .bg(bp.accent_soft(if bp.dark { 0.22 } else { 0.11 }))
+                            .size(px(26.))
+                            .p(px(0.))
+                            .rounded(px(6.))
+                            .flex_shrink_0()
+                            .accessibility_label(crate::i18n::current().fmt_text_color)
+                            .tooltip(format!(
+                                "{} / {}",
+                                crate::i18n::current().fmt_text_color,
+                                crate::i18n::current().fmt_bg_color
+                            ))
+                            .when_some(active_bg_rgb, |b, bg| {
+                                b.bg(Hsla {
+                                    a: if bp.dark { 0.40 } else { 0.65 },
+                                    ..rgb(bg).into()
+                                })
+                            })
                             .child(
                                 div()
                                     .flex()
+                                    .flex_col()
                                     .items_center()
-                                    .gap(px(4.))
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(icon("wand").with_size(px(13.)))
-                                    .child("魔法棒"),
+                                    .justify_center()
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .line_height(px(13.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(active_fg_rgb.unwrap_or(bp.ink)))
+                                            .child("A"),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(12.))
+                                            .h(px(2.))
+                                            .rounded_full()
+                                            .bg(rgb(active_fg_rgb.unwrap_or(bp.accent))),
+                                    ),
                             )
-                            .on_click(
-                                cx.listener(|s, _, w, c| s.open_inline_ai_mode(None, false, w, c)),
-                            ),
+                            .on_click(cx.listener(|s, _, w, c| {
+                                s.bubble_color_open = !s.bubble_color_open;
+                                if s.bubble_color_open {
+                                    s.sync_color_pickers(w, c);
+                                }
+                                c.notify();
+                            })),
                     )
-            })
+                    .child(div().w(px(1.)).h(px(16.)).mx(px(3.)).bg(rgb(bp.edge)))
+                    .child(
+                        IconButton::new(
+                            "bubble-h1",
+                            "h1",
+                            super::platform::labeled_shortcut(crate::i18n::current().fmt_h1, "1"),
+                            bp,
+                        )
+                        .compact()
+                        .active(h_level == Some(1))
+                        .on_click(cx.listener(|s, _, w, c| {
+                            s.prose_cmd("toggleHeading", json!({ "level": 1 }), w, c)
+                        })),
+                    )
+                    .child(
+                        IconButton::new(
+                            "bubble-h2",
+                            "h2",
+                            super::platform::labeled_shortcut(crate::i18n::current().fmt_h2, "2"),
+                            bp,
+                        )
+                        .compact()
+                        .active(h_level == Some(2))
+                        .on_click(cx.listener(|s, _, w, c| {
+                            s.prose_cmd("toggleHeading", json!({ "level": 2 }), w, c)
+                        })),
+                    )
+                    .child(
+                        IconButton::new(
+                            "bubble-h3",
+                            "h3",
+                            super::platform::labeled_shortcut(crate::i18n::current().fmt_h3, "3"),
+                            bp,
+                        )
+                        .compact()
+                        .active(h_level == Some(3))
+                        .on_click(cx.listener(|s, _, w, c| {
+                            s.prose_cmd("toggleHeading", json!({ "level": 3 }), w, c)
+                        })),
+                    )
+                    .child(div().w(px(1.)).h(px(16.)).mx(px(3.)).bg(rgb(bp.edge)))
+                    .child(
+                        IconButton::new(
+                            "bubble-link",
+                            "link",
+                            super::platform::labeled_shortcut(
+                                crate::i18n::current().fmt_edit_link,
+                                "K",
+                            ),
+                            bp,
+                        )
+                        .compact()
+                        .active(link_on)
+                        .on_click(cx.listener(|_, _, _, c| c.emit(Changed::Link))),
+                    )
+                    .when(writer.ai_enabled, |d| {
+                        d.child(div().w(px(1.)).h(px(16.)).mx(px(3.)).bg(rgb(bp.edge)))
+                            .child(
+                                Button::new("bubble-ai")
+                                    .ghost()
+                                    .h(px(26.))
+                                    .px(px(8.))
+                                    .rounded(px(6.))
+                                    .accessibility_label(crate::i18n::current().bubble_magic_wand)
+                                    .tooltip(super::platform::labeled_shift_shortcut(
+                                        crate::i18n::current().bubble_magic_wand,
+                                        "K",
+                                    ))
+                                    .bg(bp.accent_soft(if bp.dark { 0.22 } else { 0.11 }))
+                                    .text_color(rgb(bp.accent))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(4.))
+                                            .text_size(px(12.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(icon("wand").with_size(px(13.)))
+                                            .child(crate::i18n::current().bubble_magic_wand),
+                                    )
+                                    .on_click(cx.listener(|s, _, w, c| {
+                                        s.open_inline_ai_mode(None, false, w, c)
+                                    })),
+                            )
+                    }),
+            )
+            .children(color_popover)
             .into_any_element(),
     )
 }
@@ -4569,8 +5646,6 @@ pub(super) fn render_slash_preview_card(
     p: Palette,
     mono_font: SharedString,
 ) -> AnyElement {
-    let title = entry.title;
-    let description = entry.description;
     let hint = entry.hint;
     let sp = floating_palette(p);
     let bar = |w: f32, h: f32, alpha: f32| {
@@ -4606,7 +5681,7 @@ pub(super) fn render_slash_preview_card(
                     .text_size(px(21.))
                     .font_weight(FontWeight::BOLD)
                     .text_color(rgb(sp.ink))
-                    .child("章节大标题"),
+                    .child(crate::i18n::current().slash_preview_h1),
             )
             .child(bar(148., 5., 0.28))
             .child(bar(112., 5., 0.22))
@@ -4621,7 +5696,7 @@ pub(super) fn render_slash_preview_card(
                     .text_size(px(16.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(sp.ink))
-                    .child("二级小节标题"),
+                    .child(crate::i18n::current().slash_preview_h2),
             )
             .child(bar(144., 5., 0.28))
             .child(bar(106., 5., 0.22))
@@ -4636,7 +5711,7 @@ pub(super) fn render_slash_preview_card(
                     .text_size(px(14.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(sp.ink))
-                    .child("三级段落标题"),
+                    .child(crate::i18n::current().slash_preview_h3),
             )
             .child(bar(140., 5., 0.28))
             .child(bar(98., 5., 0.22))
@@ -4780,6 +5855,29 @@ pub(super) fn render_slash_preview_card(
             .child(div().w_full().h(px(1.5)).bg(rgb(sp.edge)))
             .child(bar(108., 5., 0.28))
             .into_any_element(),
+        // 13: Math block
+        13 => div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(5.))
+            .text_color(rgb(sp.ink))
+            .child(
+                div()
+                    .text_size(px(16.))
+                    .italic()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child("E = mc²"),
+            )
+            .child(
+                div()
+                    .ml(px(6.))
+                    .text_size(px(17.))
+                    .text_color(rgb(sp.accent))
+                    .child("∑"),
+            )
+            .into_any_element(),
         // 10: Table
         _ => div()
             .w_full()
@@ -4903,7 +6001,10 @@ pub(super) fn render_slash_preview_card(
                                 .text_size(px(12.5))
                                 .font_weight(FontWeight::NORMAL)
                                 .text_color(rgb(sp.ink))
-                                .child(title),
+                                .child(super::writer::localized_block_title(
+                                    block_index,
+                                    crate::i18n::current_lang(),
+                                )),
                         )
                         .child(
                             div()
@@ -4925,7 +6026,10 @@ pub(super) fn render_slash_preview_card(
                             a: 0.85,
                             ..rgb(sp.muted).into()
                         })
-                        .child(description),
+                        .child(super::writer::localized_block_desc(
+                            block_index,
+                            crate::i18n::current_lang(),
+                        )),
                 ),
         )
         .into_any_element()
@@ -5730,9 +6834,9 @@ fn render_inline_ai_panel(
             // No awkward `< 快捷` / `自定义` two-mode toggle!
             let border_a = if fp.dark { 0.46 } else { 0.30 };
             let primary_btn_label = if session.is_draft() {
-                "生成"
+                crate::i18n::current().inline_ai_generate
             } else {
-                "优化"
+                crate::i18n::current().inline_ai_optimize
             };
 
             let input_bar = div()
@@ -5757,7 +6861,7 @@ fn render_inline_ai_panel(
                             .id("inline-ai-prompt-wrap")
                             .flex_1()
                             .min_w_0()
-                            .aria_label("AI 写作指令")
+                            .aria_label(crate::i18n::current().inline_ai_input_aria)
                             .child(
                                 gpui_kit::component::input::Textarea::new(input)
                                     .appearance(false)
@@ -5792,7 +6896,7 @@ fn render_inline_ai_panel(
                                 .active(move |s| s.bg(rgb(fp.accent_pressed())))
                                 .tooltip(|w, c| {
                                     gpui_kit::component::tooltip::Tooltip::new(
-                                        "Enter 执行（留空则智能优化）· Shift+Enter 换行",
+                                        crate::i18n::current().inline_ai_hint_enter,
                                     )
                                     .build(w, c)
                                 })
@@ -5814,8 +6918,10 @@ fn render_inline_ai_panel(
                                 .text_color(rgb(fp.muted))
                                 .hover(move |s| s.bg(rgb(fp.hover)).text_color(rgb(fp.ink)))
                                 .tooltip(|w, c| {
-                                    gpui_kit::component::tooltip::Tooltip::new("关闭 (Esc)")
-                                        .build(w, c)
+                                    gpui_kit::component::tooltip::Tooltip::new(
+                                        crate::i18n::current().close_esc,
+                                    )
+                                    .build(w, c)
                                 })
                                 .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
                                 .on_click(cx.listener(|s, _, w, c| s.dismiss_inline_ai(w, c)))
@@ -5831,9 +6937,18 @@ fn render_inline_ai_panel(
                 .pl(px(6.));
             if session.is_draft() {
                 for (idx, (label, prompt)) in [
-                    ("智能起草", "根据上下文起草一段清晰自然的 Markdown 正文"),
-                    ("生成大纲", "根据当前主题生成结构清晰的二级/三级标题大纲"),
-                    ("对比表格", "根据上下文整理一张简洁的 Markdown 对比表格"),
+                    (
+                        crate::i18n::current().inline_ai_chip_draft,
+                        crate::i18n::current().inline_ai_chip_draft_prompt,
+                    ),
+                    (
+                        crate::i18n::current().inline_ai_chip_outline,
+                        crate::i18n::current().inline_ai_chip_outline_prompt,
+                    ),
+                    (
+                        crate::i18n::current().inline_ai_chip_table,
+                        crate::i18n::current().inline_ai_chip_table_prompt,
+                    ),
                 ]
                 .into_iter()
                 .enumerate()
@@ -5883,17 +6998,19 @@ fn render_inline_ai_panel(
                     );
                 }
             } else {
-                for (idx, (act, short_lbl)) in
-                    InlineAiAction::smart_chips_for(&session.original_text)
-                        .into_iter()
-                        .enumerate()
+                for (idx, (act, short_lbl)) in InlineAiAction::smart_chips_for_lang(
+                    &session.original_text,
+                    crate::i18n::current_lang(),
+                )
+                .into_iter()
+                .enumerate()
                 {
                     let is_primary = act == InlineAiAction::AutoOptimize;
                     let action = act.clone();
                     let tip = if is_primary {
-                        "交给 Agent 自主诊断脏缩进、错别字、术语与表达并一次性优化".to_owned()
+                        crate::i18n::current().inline_ai_smart_tooltip.to_owned()
                     } else {
-                        act.label_zh().to_owned()
+                        act.label_for(crate::i18n::current_lang()).to_owned()
                     };
                     quick_row = quick_row.child(
                         div()
@@ -5955,7 +7072,7 @@ fn render_inline_ai_panel(
             let dot_alpha = breath(*started_at);
             let is_thinking = matches!(session.phase, InlineAiPhase::Thinking { .. });
             let label = if session.display_label.trim().is_empty() {
-                "AI 写作"
+                crate::i18n::current().block_ai_title
             } else {
                 session.display_label.trim()
             };
@@ -5980,7 +7097,7 @@ fn render_inline_ai_panel(
                     } else {
                         last_line.to_owned()
                     };
-                    (!tail.is_empty()).then(|| format!("思考 · {tail}"))
+                    (!tail.is_empty()).then(|| crate::i18n::current().inline_ai_thinking(&tail))
                 } else {
                     None
                 };
@@ -5990,15 +7107,15 @@ fn render_inline_ai_panel(
                 snippet
             } else if is_thinking {
                 if elapsed < 1.2 {
-                    format!("通读语境 · {label}")
+                    crate::i18n::current().inline_ai_reading(label)
                 } else if elapsed < 3.2 {
-                    format!("推敲措辞 · {label}")
+                    crate::i18n::current().inline_ai_crafting(label)
                 } else {
-                    format!("正在{label}…")
+                    crate::i18n::current().inline_ai_running(label)
                 }
             } else {
                 let chars = session.proposal.chars().count();
-                format!("正在落笔 · {label} · {chars} 字")
+                crate::i18n::current().inline_ai_writing(label, chars)
             };
 
             let timer_text = format!("{elapsed:.1}s");
@@ -6054,7 +7171,7 @@ fn render_inline_ai_panel(
                                 .hover(move |s| s.bg(rgb(fp.hover)).text_color(rgb(fp.ink)))
                                 .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
                                 .on_click(cx.listener(|s, _, w, c| s.dismiss_inline_ai(w, c)))
-                                .child("停止"),
+                                .child(crate::i18n::current().stop),
                         )
                         .when(!reduced, |d| {
                             d.child(render_capsule_edge_shimmer(fp, elapsed))
@@ -6105,7 +7222,7 @@ fn render_inline_ai_panel(
                                     .active(move |s| s.bg(rgb(fp.accent_pressed())))
                                     .tooltip(|w, c| {
                                         gpui_kit::component::tooltip::Tooltip::new(
-                                            "采纳并替换 (Tab)",
+                                            crate::i18n::current().inline_ai_accept_tip,
                                         )
                                         .build(w, c)
                                     })
@@ -6116,7 +7233,7 @@ fn render_inline_ai_panel(
                                         cx.listener(|s, _, w, c| s.accept_inline_ai(false, w, c)),
                                     )
                                     .child(icon("check").with_size(px(12.)))
-                                    .child("采纳"),
+                                    .child(crate::i18n::current().inline_ai_accept),
                             )
                             .when(!session.is_draft(), |d| {
                                 d.child(
@@ -6135,7 +7252,7 @@ fn render_inline_ai_panel(
                                         .hover(move |s| s.bg(rgb(fp.hover)))
                                         .tooltip(|w, c| {
                                             gpui_kit::component::tooltip::Tooltip::new(
-                                                "保留原文并追加到下方",
+                                                crate::i18n::current().inline_ai_append_tip,
                                             )
                                             .build(w, c)
                                         })
@@ -6147,7 +7264,7 @@ fn render_inline_ai_panel(
                                                 s.accept_inline_ai(true, w, c)
                                             }),
                                         )
-                                        .child("追加"),
+                                        .child(crate::i18n::current().inline_ai_append),
                                 )
                             })
                             .child(
@@ -6169,7 +7286,7 @@ fn render_inline_ai_panel(
                                     })
                                     .on_click(cx.listener(|s, _, w, c| s.retry_inline_ai(w, c)))
                                     .child(icon("refresh").with_size(px(11.5)))
-                                    .child("换一版"),
+                                    .child(crate::i18n::current().inline_ai_retry_variant),
                             )
                             .when(!session.is_draft(), |d| {
                                 let diff_on = writer.inline_ai_diff_open;
@@ -6200,7 +7317,7 @@ fn render_inline_ai_panel(
                                         })
                                         .tooltip(|w, c| {
                                             gpui_kit::component::tooltip::Tooltip::new(
-                                                "切换原文增删对比视图",
+                                                crate::i18n::current().inline_ai_diff_tip,
                                             )
                                             .build(w, c)
                                         })
@@ -6210,7 +7327,7 @@ fn render_inline_ai_panel(
                                         .on_click(
                                             cx.listener(|s, _, _, c| s.toggle_inline_ai_diff(c)),
                                         )
-                                        .child("对比"),
+                                        .child(crate::i18n::current().inline_ai_diff),
                                 )
                             })
                             .child(
@@ -6234,7 +7351,7 @@ fn render_inline_ai_panel(
                                         s.set_inline_ai_refine_open(true, w, c)
                                     }))
                                     .child(icon("edit").with_size(px(11.)))
-                                    .child("微调"),
+                                    .child(crate::i18n::current().inline_ai_refine),
                             ),
                     )
                     .child(
@@ -6256,8 +7373,10 @@ fn render_inline_ai_panel(
                                     .text_color(rgb(fp.muted))
                                     .hover(move |s| s.bg(rgb(fp.hover)).text_color(rgb(fp.ink)))
                                     .tooltip(|w, c| {
-                                        gpui_kit::component::tooltip::Tooltip::new("放弃 (Esc)")
-                                            .build(w, c)
+                                        gpui_kit::component::tooltip::Tooltip::new(
+                                            crate::i18n::current().inline_ai_discard_tip,
+                                        )
+                                        .build(w, c)
                                     })
                                     .on_mouse_down(MouseButton::Left, |_, _, c| {
                                         c.stop_propagation()
@@ -6287,7 +7406,7 @@ fn render_inline_ai_panel(
                                 .id("inline-ai-refine-wrap")
                                 .flex_1()
                                 .min_w_0()
-                                .aria_label("继续微调指令")
+                                .aria_label(crate::i18n::current().inline_ai_refine_aria)
                                 .child(
                                     gpui_kit::component::input::Textarea::new(input)
                                         .appearance(false)
@@ -6322,7 +7441,7 @@ fn render_inline_ai_panel(
                                     .on_click(cx.listener(|s, _, w, c| {
                                         s.set_inline_ai_refine_open(false, w, c)
                                     }))
-                                    .child("‹ 返回"),
+                                    .child(crate::i18n::current().inline_ai_back),
                             )
                             .child(
                                 div()
@@ -6343,7 +7462,7 @@ fn render_inline_ai_panel(
                                     .active(move |s| s.bg(rgb(fp.accent_pressed())))
                                     .tooltip(|w, c| {
                                         gpui_kit::component::tooltip::Tooltip::new(
-                                            "Enter 微调 · Shift+Enter 换行",
+                                            crate::i18n::current().inline_ai_refine_hint,
                                         )
                                         .build(w, c)
                                     })
@@ -6354,7 +7473,7 @@ fn render_inline_ai_panel(
                                         cx.listener(|s, _, w, c| s.submit_inline_ai_input(w, c)),
                                     )
                                     .child(icon("sparkles").with_size(px(11.5)))
-                                    .child("微调"),
+                                    .child(crate::i18n::current().inline_ai_refine),
                             ),
                     )
             };
@@ -6429,7 +7548,7 @@ fn render_inline_ai_panel(
                 ),
             )
             .child(
-                UiButton::new("inline-ai-err-retry", "重试", fp)
+                UiButton::new("inline-ai-err-retry", crate::i18n::current().retry, fp)
                     .scale(ButtonScale::Sm)
                     .tone(ButtonTone::Secondary)
                     .on_click(cx.listener(|s, _, w, c| s.retry_inline_ai(w, c))),
@@ -6453,7 +7572,7 @@ fn render_inline_ai_panel(
                         .text_color(rgb(fp.accent))
                         .child(icon("sparkles").with_size(px(11.))),
                 )
-                .child(format!("已自动诊断：{note}")),
+                .child(crate::i18n::current().inline_ai_diagnosed(note)),
         );
     }
 
@@ -6479,9 +7598,9 @@ fn render_ghost_ink_overlay(
         0.4 + 0.6 * (0.5 + 0.5 * (secs * std::f32::consts::TAU / 1.2).sin())
     };
     let next_hint = if cfg!(target_os = "macos") {
-        "⌘→ 下一句"
+        format!("⌘→ {}", crate::i18n::current().ghost_next_sentence)
     } else {
-        "Ctrl+→ 下一句"
+        format!("Ctrl+→ {}", crate::i18n::current().ghost_next_sentence)
     };
 
     div()
@@ -6530,7 +7649,7 @@ fn render_ghost_ink_overlay(
                                     div()
                                         .text_size(px(12.))
                                         .text_color(rgb(p.muted))
-                                        .child("正在续写…"),
+                                        .child(crate::i18n::current().ghost_generating),
                                 )
                             }),
                     )
@@ -6543,10 +7662,14 @@ fn render_ghost_ink_overlay(
                     .items_center()
                     .gap(px(6.))
                     .child(
-                        UiButton::new("ghost-accept-all", "Tab 采纳全部", fp)
-                            .scale(ButtonScale::Sm)
-                            .tone(ButtonTone::Primary)
-                            .on_click(cx.listener(|s, _, w, c| s.accept_ghost_ink(true, w, c))),
+                        UiButton::new(
+                            "ghost-accept-all",
+                            crate::i18n::current().ghost_accept_all,
+                            fp,
+                        )
+                        .scale(ButtonScale::Sm)
+                        .tone(ButtonTone::Primary)
+                        .on_click(cx.listener(|s, _, w, c| s.accept_ghost_ink(true, w, c))),
                     )
                     .child(
                         UiButton::new("ghost-accept-sent", next_hint, fp)
@@ -6555,7 +7678,7 @@ fn render_ghost_ink_overlay(
                             .on_click(cx.listener(|s, _, w, c| s.accept_ghost_ink(false, w, c))),
                     )
                     .child(
-                        UiButton::new("ghost-dismiss", "Esc 取消", fp)
+                        UiButton::new("ghost-dismiss", crate::i18n::current().ghost_cancel, fp)
                             .scale(ButtonScale::Sm)
                             .tone(ButtonTone::Ghost)
                             .on_click(cx.listener(|s, _, _, c| s.dismiss_ghost_ink(c))),

@@ -27,4 +27,4 @@ Keep tests isolated from real documents and configuration. UI changes require re
 
 AI-assisted code follows the same review standard. Do not weaken tests to hide regressions, import unknown-origin code/assets or add undisclosed network behavior.
 
-Contributions are under Apache-2.0. Only submit material with known compatible redistribution rights. Update THIRD_PARTY_NOTICES.md and THIRD_PARTY.md when appropriate.
+Contributions are under MIT. Only submit material with known compatible redistribution rights. Update THIRD_PARTY_NOTICES.md and THIRD_PARTY.md when appropriate.

@@ -717,7 +717,18 @@ pub(super) fn render_html_block_preview(
         cx,
     );
 
+    let selected = writer.prose.is_block_selected(node_pos);
     if writer.read_only {
+        if selected {
+            return div()
+                .mx(px(-6.))
+                .px(px(6.))
+                .py(px(4.))
+                .rounded(px(6.))
+                .bg(p.selection_bg())
+                .child(body)
+                .into_any_element();
+        }
         return body;
     }
 
@@ -730,6 +741,7 @@ pub(super) fn render_html_block_preview(
         .px(px(10.))
         .py(px(6.))
         .rounded(px(9.))
+        .when(selected, |d| d.bg(p.selection_bg()))
         .border_1()
         .border_color(gpui::transparent_black())
         .hover(move |s| {
@@ -1109,7 +1121,7 @@ fn render_block_element(
             let summary_text = summary_el
                 .map(|s| plain_text_of(&s.children).trim().to_owned())
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "详细信息".into());
+                .unwrap_or_else(|| crate::i18n::current().html_details_fallback.into());
             let mut card = div()
                 .w_full()
                 .my(px(4.))
@@ -1294,10 +1306,11 @@ fn render_block_element(
         }
         "table" => render_html_table(writer, el, prose_size, dimmed, root_pos, id_counter, p, cx),
         "video" | "audio" | "iframe" => {
+            let t = crate::i18n::current();
             let label = match el.tag.as_str() {
-                "video" => "嵌入视频",
-                "audio" => "嵌入音频",
-                _ => "嵌入网页 (iframe)",
+                "video" => t.html_embed_video,
+                "audio" => t.html_embed_audio,
+                _ => t.html_embed_iframe,
             };
             let src = el
                 .attr("src")

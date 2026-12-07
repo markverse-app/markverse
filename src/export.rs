@@ -1,5 +1,5 @@
 //! Self-contained, theme-matched standalone HTML export for Markdown documents.
-use crate::markdown;
+use crate::{i18n, markdown, preferences::UiLanguage};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Parser, Tag, TagEnd};
 
 #[derive(Clone, Copy, Debug)]
@@ -13,6 +13,7 @@ pub struct ExportTheme {
     pub dark: bool,
     pub serif: bool,
     pub column: u16,
+    pub language: UiLanguage,
 }
 
 impl Default for ExportTheme {
@@ -27,6 +28,7 @@ impl Default for ExportTheme {
             dark: false,
             serif: false,
             column: 720,
+            language: UiLanguage::ZhCn,
         }
     }
 }
@@ -245,8 +247,12 @@ pub fn to_html(title: &str, source: &str, theme: ExportTheme) -> String {
         }
     }
 
+    let t = i18n::t(theme.language);
     let toc_html = if toc.len() >= 2 {
-        let mut nav = String::from("<aside class=\"toc\"><div class=\"toc-title\">目录</div><ul>");
+        let mut nav = format!(
+            "<aside class=\"toc\"><div class=\"toc-title\">{}</div><ul>",
+            escape_html(t.export_toc_title)
+        );
         for (level, id, label) in &toc {
             nav.push_str(&format!(
                 "<li class=\"l{level}\"><a href=\"#{id}\">{}</a></li>",
@@ -273,9 +279,11 @@ pub fn to_html(title: &str, source: &str, theme: ExportTheme) -> String {
     let accent = hex(theme.accent);
     let col = theme.column;
 
+    let html_lang = theme.language.html_lang();
+
     format!(
         r#"<!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="{html_lang}">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />

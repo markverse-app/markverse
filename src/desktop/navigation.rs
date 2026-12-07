@@ -38,7 +38,11 @@ impl Workbench {
         let current = tab.writer.read(c).editor.snapshot();
         if current.revision != revision {
             self.show_panel(
-                Panel::Error("文档已继续编辑，请重新确认载入。".into()),
+                Panel::Error(
+                    crate::i18n::t(self.prefs.language)
+                        .err_nav_doc_edited
+                        .into(),
+                ),
                 w,
                 c,
             );
@@ -59,7 +63,11 @@ impl Workbench {
                     || latest.source != current.source
                 {
                     s.show_panel(
-                        Panel::Error("读取期间文档已有新修改，保留了编辑内容。请重新载入。".into()),
+                        Panel::Error(
+                            crate::i18n::t(s.prefs.language)
+                                .err_nav_edited_during_load
+                                .into(),
+                        ),
                         w,
                         c,
                     );
@@ -96,7 +104,10 @@ impl Workbench {
                         s.focus_writer(w, c);
                     }
                     Err(error) => s.show_panel(
-                        Panel::Error(format!("未能重新载入，原文仍在编辑器中：{error}")),
+                        Panel::Error(
+                            crate::i18n::t(s.prefs.language)
+                                .reload_failed_error(&error.to_string()),
+                        ),
                         w,
                         c,
                     ),
@@ -113,7 +124,11 @@ impl Workbench {
         c: &mut Context<Self>,
     ) {
         if self.ephemeral {
-            self.notice = Some("预览不读取真实文件".into());
+            self.notice = Some(
+                crate::i18n::t(self.prefs.language)
+                    .notice_preview_no_real_file
+                    .into(),
+            );
             c.notify();
             return;
         }

@@ -7,13 +7,59 @@ use gpui_kit::base::motion::{self, Presence, Transition};
 use gpui_kit::{
     component::{
         ActiveTheme, Sizable, TitleBar,
-        button::{Button, ButtonCustomVariant, ButtonVariants},
+        button::{Button, ButtonVariants},
+        collapsible::Collapsible,
+        resize_handle,
         scroll::ScrollableElement,
     },
     prelude::*,
 };
 use std::time::Duration;
 use theme::Palette;
+
+struct ResizeDragPlaceholder;
+
+impl Render for ResizeDragPlaceholder {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+/// Disclosure chevron rotated smoothly by GPUI Kit's spring physics (`spring_control`).
+#[derive(IntoElement)]
+struct SpringChevron {
+    id: ElementId,
+    open: bool,
+    size: Pixels,
+}
+
+impl SpringChevron {
+    fn new(id: impl Into<ElementId>, open: bool, size: Pixels) -> Self {
+        Self {
+            id: id.into(),
+            open,
+            size,
+        }
+    }
+}
+
+impl RenderOnce for SpringChevron {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = gpui_kit::base::spring(
+            self.id,
+            if self.open { 1.0_f32 } else { 0.0_f32 },
+            cx.theme().motion_tokens().spring_control,
+            window,
+            cx,
+        );
+        icon("chevron-right")
+            .with_size(self.size)
+            .flex_shrink_0()
+            .transform(Transformation::rotate(radians(
+                t * std::f32::consts::FRAC_PI_2,
+            )))
+    }
+}
 
 pub(super) trait RowLabel {
     fn row(self, name: &str, label: impl Into<SharedString>) -> Self;
@@ -76,71 +122,55 @@ impl Workbench {
         let has_tab = !self.tabs.is_empty();
         let is_preview = self.active_writer().is_some_and(|w| w.read(cx).read_only);
 
-        // Single sleek contextual mode toggle: soft accent pill ("写作") in Preview,
-        // whisper-quiet ghost ("预览") while writing — zero heavy gray box clutter.
-        let mode_bg_target = if is_preview {
-            p.accent_soft(if p.dark { 0.18 } else { 0.11 })
+        // Option B: while writing, show a quiet minimal reading-mode icon button;
+        // when in read-only reading mode, elevate into an unmistakable status pill
+        // ("只读阅读 · 编辑") so the user never mistakes read-only for an editor bug.
+        let t = crate::i18n::t(self.prefs.language);
+        let mode_button: AnyElement = if is_preview {
+            Button::new("mode-toggle")
+                .ghost()
+                .selected(true)
+                .h(px(26.))
+                .px(px(9.))
+                .mr(px(4.))
+                .rounded_full()
+                .bg(p.accent_soft(if p.dark { 0.22 } else { 0.12 }))
+                .border_1()
+                .border_color(p.accent_soft(if p.dark { 0.42 } else { 0.28 }))
+                .text_color(rgb(p.accent))
+                .accessibility_label(t.switch_to_write_mode)
+                .tooltip(t.switch_to_write_tooltip)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .text_size(px(ui - 1.2))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(icon("read").with_size(px(12.5)))
+                        .child(t.mode_readonly_badge)
+                        .child(div().w(px(1.)).h(px(10.)).bg(p.accent_soft(if p.dark {
+                            0.45
+                        } else {
+                            0.35
+                        })))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(3.))
+                                .child(icon("edit").with_size(px(11.5)))
+                                .child(t.bubble_edit_mode),
+                        ),
+                )
+                .on_click(cx.listener(|s, _, w, c| s.set_mode(false, false, w, c)))
+                .into_any_element()
         } else {
-            transparent_black()
+            button("mode-toggle", "read", t.switch_to_preview_tooltip, p, cx)
+                .quiet()
+                .on_click(cx.listener(|s, _, w, c| s.set_mode(false, true, w, c)))
+                .into_any_element()
         };
-        let mode_bg = motion::transition(
-            ElementId::from("mode-toggle-bg"),
-            mode_bg_target,
-            Transition::new(Duration::from_millis(120)),
-            window,
-            cx,
-        );
-        let mode_fg = motion::transition(
-            ElementId::from("mode-toggle-fg"),
-            Hsla::from(rgb(if is_preview { p.accent } else { p.muted })),
-            Transition::new(Duration::from_millis(120)),
-            window,
-            cx,
-        );
-        let mode_hover: Hsla = if is_preview {
-            p.accent_soft(if p.dark { 0.26 } else { 0.17 })
-        } else {
-            rgb(p.hover).into()
-        };
-        let mode_active: Hsla = if is_preview {
-            p.accent_soft(if p.dark { 0.34 } else { 0.23 })
-        } else {
-            rgb(p.pressed).into()
-        };
-        let mode_button = Button::new("mode-toggle")
-            .h(px(26.))
-            .px(px(if is_preview { 10. } else { 9. }))
-            .mr(px(4.))
-            .rounded(px(6.5))
-            .accessibility_label(if is_preview {
-                "切换到写作模式"
-            } else {
-                "切换到预览模式"
-            })
-            .tooltip(if is_preview {
-                "切换到沉浸式写作模式"
-            } else {
-                "切换到纯净只读预览模式"
-            })
-            .custom(
-                ButtonCustomVariant::new(cx)
-                    .color(mode_bg)
-                    .foreground(mode_fg)
-                    .hover(mode_hover)
-                    .active(mode_active),
-            )
-            .bg(mode_bg)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.5))
-                    .text_size(px(ui - 1.0))
-                    .font_weight(FontWeight::NORMAL)
-                    .child(icon(if is_preview { "edit" } else { "read" }).with_size(px(13.)))
-                    .child(if is_preview { "写作" } else { "预览" }),
-            )
-            .on_click(cx.listener(move |s, _, w, c| s.set_mode(false, !is_preview, w, c)));
 
         let is_macos = cfg!(target_os = "macos");
         let is_fullscreen = window.is_fullscreen();
@@ -184,8 +214,6 @@ impl Workbench {
                         d.child(
                             div()
                                 .id("brand-strip")
-                                .occlude()
-                                .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
                                 .w(px(sidebar_w))
                                 .h_full()
                                 .overflow_hidden()
@@ -212,44 +240,58 @@ impl Workbench {
                                         .pl(px(brand_left_pad))
                                         .pr(px(8.))
                                         .child(
-                                            button(
-                                                "view-menu",
-                                                "menu",
-                                                format!(
-                                                    "主菜单与视图 ({} 命令面板)",
-                                                    platform::shortcut("P")
+                                            div()
+                                                .occlude()
+                                                .on_mouse_down(MouseButton::Left, |_, _, c| {
+                                                    c.stop_propagation()
+                                                })
+                                                .child(
+                                                    button(
+                                                        "view-menu",
+                                                        "menu",
+                                                        crate::i18n::t(self.prefs.language)
+                                                            .main_menu_tooltip(
+                                                                &platform::shortcut("P"),
+                                                            ),
+                                                        p,
+                                                        cx,
+                                                    )
+                                                    .compact()
+                                                    .quiet()
+                                                    .active(matches!(self.panel, Some(Panel::View)))
+                                                    .on_click(cx.listener(|s, _, w, c| {
+                                                        s.show_panel(Panel::View, w, c)
+                                                    })),
                                                 ),
-                                                p,
-                                                cx,
-                                            )
-                                            .compact()
-                                            .quiet()
-                                            .active(matches!(self.panel, Some(Panel::View)))
-                                            .on_click(
-                                                cx.listener(|s, _, w, c| {
-                                                    s.show_panel(Panel::View, w, c)
-                                                }),
-                                            ),
                                         )
                                         .child(
-                                            button(
-                                                "sidebar",
-                                                "sidebar",
-                                                platform::labeled_shortcut("收起文件栏", "\\"),
-                                                p,
-                                                cx,
-                                            )
-                                            .compact()
-                                            .quiet()
-                                            .on_click(
-                                                cx.listener(|s, _, _, c| {
-                                                    s.sidebar = false;
-                                                    s.sidebar_resizing = false;
-                                                    s.sidebar_resize_hover = false;
-                                                    s.sidebar_resize_anchor = None;
-                                                    c.notify();
-                                                }),
-                                            ),
+                                            div()
+                                                .occlude()
+                                                .on_mouse_down(MouseButton::Left, |_, _, c| {
+                                                    c.stop_propagation()
+                                                })
+                                                .child(
+                                                    button(
+                                                        "sidebar",
+                                                        "sidebar",
+                                                        platform::labeled_shortcut(
+                                                            crate::i18n::t(self.prefs.language)
+                                                                .collapse_sidebar,
+                                                            "\\",
+                                                        ),
+                                                        p,
+                                                        cx,
+                                                    )
+                                                    .compact()
+                                                    .quiet()
+                                                    .on_click(cx.listener(|s, _, _, c| {
+                                                        s.sidebar = false;
+                                                        s.sidebar_resizing = false;
+                                                        s.sidebar_resize_hover = false;
+                                                        s.sidebar_resize_anchor = None;
+                                                        c.notify();
+                                                    })),
+                                                ),
                                         ),
                                 ),
                         )
@@ -268,7 +310,10 @@ impl Workbench {
                                     button(
                                         "new-tab-open-sidebar",
                                         "plus",
-                                        platform::labeled_shortcut("新建文档", "N"),
+                                        platform::labeled_shortcut(
+                                            crate::i18n::t(self.prefs.language).new_document,
+                                            "N",
+                                        ),
                                         p,
                                         cx,
                                     )
@@ -293,10 +338,8 @@ impl Workbench {
                                     button(
                                         "view-menu",
                                         "menu",
-                                        format!(
-                                            "主菜单与视图 ({} 命令面板)",
-                                            platform::shortcut("P")
-                                        ),
+                                        crate::i18n::t(self.prefs.language)
+                                            .main_menu_tooltip(&platform::shortcut("P")),
                                         p,
                                         cx,
                                     )
@@ -311,7 +354,10 @@ impl Workbench {
                                     button(
                                         "sidebar",
                                         "sidebar",
-                                        platform::labeled_shortcut("打开文件栏", "\\"),
+                                        platform::labeled_shortcut(
+                                            crate::i18n::t(self.prefs.language).open_sidebar,
+                                            "\\",
+                                        ),
                                         p,
                                         cx,
                                     )
@@ -329,7 +375,10 @@ impl Workbench {
                                         button(
                                             "new-tab",
                                             "plus",
-                                            platform::labeled_shortcut("新建文档", "N"),
+                                            platform::labeled_shortcut(
+                                                crate::i18n::t(self.prefs.language).new_document,
+                                                "N",
+                                            ),
                                             p,
                                             cx,
                                         )
@@ -367,7 +416,10 @@ impl Workbench {
                                     button(
                                         "ai-drawer-toggle",
                                         "sparkles",
-                                        platform::labeled_shortcut("AI 伴写对话", "J"),
+                                        platform::labeled_shortcut(
+                                            crate::i18n::t(self.prefs.language).ai_companion_chat,
+                                            "J",
+                                        ),
                                         p,
                                         cx,
                                     )
@@ -382,7 +434,10 @@ impl Workbench {
                                     button(
                                         "search",
                                         "search",
-                                        platform::labeled_shortcut("查找与替换", "F"),
+                                        platform::labeled_shortcut(
+                                            crate::i18n::t(self.prefs.language).find_and_replace,
+                                            "F",
+                                        ),
                                         p,
                                         cx,
                                     )
@@ -395,17 +450,22 @@ impl Workbench {
                             .child({
                                 use crate::preferences::AppearanceMode;
                                 let (mode_icon, mode_tip, next_mode) = match self.prefs.appearance {
-                                    AppearanceMode::Light => {
-                                        ("sun", "浅色模式（点击切换深色）", AppearanceMode::Dark)
-                                    }
+                                    AppearanceMode::Light => (
+                                        "sun",
+                                        crate::i18n::t(self.prefs.language)
+                                            .appearance_light_click_dark,
+                                        AppearanceMode::Dark,
+                                    ),
                                     AppearanceMode::Dark => (
                                         "moon",
-                                        "深色模式（点击切换跟随系统）",
+                                        crate::i18n::t(self.prefs.language)
+                                            .appearance_dark_click_system,
                                         AppearanceMode::System,
                                     ),
                                     AppearanceMode::System => (
                                         "appearance",
-                                        "跟随系统（点击切换浅色）",
+                                        crate::i18n::t(self.prefs.language)
+                                            .appearance_system_click_light,
                                         AppearanceMode::Light,
                                     ),
                                 };
@@ -420,11 +480,10 @@ impl Workbench {
                                 button(
                                     "appearance",
                                     "settings",
-                                    if self.prefs.language == crate::preferences::UiLanguage::En {
-                                        platform::labeled_shortcut("Settings", ",")
-                                    } else {
-                                        platform::labeled_shortcut("设置", ",")
-                                    },
+                                    platform::labeled_shortcut(
+                                        crate::i18n::t(self.prefs.language).settings,
+                                        ",",
+                                    ),
                                     p,
                                     cx,
                                 )
@@ -436,12 +495,20 @@ impl Workbench {
                                 ),
                             )
                             .child(
-                                button("github-repo", "github", "GitHub 开源仓库", p, cx)
-                                    .compact()
-                                    .quiet()
-                                    .on_click(cx.listener(|_, _, _, c| {
+                                button(
+                                    "github-repo",
+                                    "github",
+                                    crate::i18n::t(self.prefs.language).github_repo,
+                                    p,
+                                    cx,
+                                )
+                                .compact()
+                                .quiet()
+                                .on_click(cx.listener(
+                                    |_, _, _, c| {
                                         c.open_url("https://github.com/markverse-app/markverse");
-                                    })),
+                                    },
+                                )),
                             )
                             .when(has_right_controls, |d| {
                                 d.child(div().w(px(1.)).h(px(14.)).ml(px(5.)).mr(px(2.)).bg(Hsla {
@@ -571,15 +638,10 @@ impl Workbench {
                     )
                     .child(
                         Button::new(("activate", id))
+                            .text()
                             .role(Role::Tab)
                             .selected(active)
-                            .custom(
-                                ButtonCustomVariant::new(cx)
-                                    .color(transparent_black())
-                                    .foreground(rgb(if active { p.ink } else { p.muted }).into())
-                                    .hover(transparent_black())
-                                    .active(transparent_black()),
-                            )
+                            .text_color(rgb(if active { p.ink } else { p.muted }))
                             .h(px(32.))
                             .min_w(px(88.))
                             .max_w(px(184.))
@@ -599,9 +661,9 @@ impl Workbench {
                                 ("close", id),
                                 close_icon,
                                 if dirty {
-                                    "关闭未保存文档"
+                                    crate::i18n::t(self.prefs.language).close_unsaved_doc
                                 } else {
-                                    "关闭文档"
+                                    crate::i18n::t(self.prefs.language).close_doc
                                 },
                                 p,
                                 cx,
@@ -621,10 +683,9 @@ impl Workbench {
             .min_w_0()
             .overflow_hidden()
             .h_full()
-            .pt(px(7.))
             .pl(px(6.))
             .flex()
-            .items_end()
+            .items_center()
             .child(
                 div()
                     .id("tabs")
@@ -633,6 +694,7 @@ impl Workbench {
                     .flex_1()
                     .min_w_0()
                     .h_full()
+                    .pt(px(7.))
                     .px(px(11.))
                     .flex()
                     .items_end()
@@ -661,23 +723,25 @@ impl Workbench {
                     .id("tab-strip-actions")
                     .occlude()
                     .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
-                    .h(px(33.))
-                    .pl(px(6.))
+                    .h_full()
+                    .pl(px(4.))
                     .ml(px(2.))
-                    .border_l_1()
-                    .border_color(Hsla {
-                        a: 0.42 * chrome_opacity,
-                        ..rgb(p.edge).into()
-                    })
                     .flex_shrink_0()
                     .flex()
                     .items_center()
                     .gap(px(1.))
+                    .child(div().w(px(1.)).h(px(16.)).mr(px(4.)).bg(Hsla {
+                        a: 0.42 * chrome_opacity,
+                        ..rgb(p.edge).into()
+                    }))
                     .child(
                         button(
                             "new-tab",
                             "plus",
-                            platform::labeled_shortcut("新建文档", "N"),
+                            platform::labeled_shortcut(
+                                crate::i18n::t(self.prefs.language).new_document,
+                                "N",
+                            ),
                             p,
                             cx,
                         )
@@ -686,10 +750,16 @@ impl Workbench {
                         .on_click(cx.listener(|s, _, w, c| s.new_document(w, c))),
                     )
                     .child(
-                        button("all-tabs", "chevron", "所有打开的文档", p, cx)
-                            .compact()
-                            .quiet()
-                            .on_click(cx.listener(|s, _, w, c| s.show_panel(Panel::Tabs, w, c))),
+                        button(
+                            "all-tabs",
+                            "chevron",
+                            crate::i18n::t(self.prefs.language).all_open_docs,
+                            p,
+                            cx,
+                        )
+                        .compact()
+                        .quiet()
+                        .on_click(cx.listener(|s, _, w, c| s.show_panel(Panel::Tabs, w, c))),
                     ),
             )
     }
@@ -726,6 +796,143 @@ impl Workbench {
         (headings, active)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn build_toc_nodes(
+        &self,
+        headings: &[(usize, u8, String)],
+        range: std::ops::Range<usize>,
+        min_level: u8,
+        active_heading: Option<usize>,
+        surface: Palette,
+        close_overlay: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut nodes = Vec::new();
+        let mut idx = range.start;
+        while idx < range.end {
+            let (pos, level, ref text) = headings[idx];
+            let mut child_end = idx + 1;
+            while child_end < range.end && headings[child_end].1 > level {
+                child_end += 1;
+            }
+            let has_children = child_end > idx + 1;
+            let is_open = !self.toc_collapsed.contains(&idx);
+            let is_current = active_heading == Some(idx);
+            let rel_depth = f32::from(level.saturating_sub(min_level));
+            let indent = rel_depth * 14.;
+            let title = text.clone();
+            let row = div()
+                .w_full()
+                .h(px(28.))
+                .pl(px(indent))
+                .flex()
+                .items_center()
+                .gap(px(1.))
+                .child(if has_children {
+                    Button::new(("toc-fold", idx))
+                        .ghost()
+                        .size(px(18.))
+                        .p(px(0.))
+                        .rounded(px(4.))
+                        .flex_shrink_0()
+                        .accessibility_label(if !is_open {
+                            crate::i18n::t(self.prefs.language).expand_subdir
+                        } else {
+                            crate::i18n::t(self.prefs.language).collapse_subdir
+                        })
+                        .text_color(rgb(surface.muted))
+                        .child(SpringChevron::new(("toc-chev", idx), is_open, px(12.)))
+                        .on_click(cx.listener(move |s, _, _, c| {
+                            if !s.toc_collapsed.remove(&idx) {
+                                s.toc_collapsed.insert(idx);
+                            }
+                            c.notify();
+                        }))
+                        .into_any_element()
+                } else {
+                    div().w(px(18.)).flex_shrink_0().into_any_element()
+                })
+                .child({
+                    let toc_fg: Hsla = rgb(if is_current {
+                        surface.accent
+                    } else if level == min_level {
+                        surface.ink
+                    } else {
+                        surface.muted
+                    })
+                    .into();
+                    Button::new(("heading", pos))
+                        .ghost()
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(27.))
+                        .px(px(8.))
+                        .rounded(px(6.))
+                        .justify_start()
+                        .text_color(toc_fg)
+                        .when(is_current, |b| b.bg(rgb(surface.nav_selected_bg(false))))
+                        .accessibility_label(title.clone())
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .text_ellipsis()
+                                .text_size(px(if level == min_level {
+                                    f32::from(self.prefs.ui_scale) - 0.5
+                                } else {
+                                    f32::from(self.prefs.ui_scale) - 1.0
+                                }))
+                                .font_weight(FontWeight::NORMAL)
+                                .child(title),
+                        )
+                        .on_click(cx.listener(move |s, _, w, c| {
+                            if let Some(writer) = s.active_writer() {
+                                writer.update(c, |writer, c| writer.jump_to_heading(pos, w, c));
+                            }
+                            if close_overlay {
+                                s.toc_narrow_open = false;
+                                s.toc_hover = false;
+                            }
+                            s.focus_writer(w, c);
+                            c.notify();
+                        }))
+                });
+
+            if has_children {
+                let sub = self.build_toc_nodes(
+                    headings,
+                    (idx + 1)..child_end,
+                    min_level,
+                    active_heading,
+                    surface,
+                    close_overlay,
+                    cx,
+                );
+                nodes.push(
+                    Collapsible::new()
+                        .w_full()
+                        .open(is_open)
+                        .motion_id(("toc-reveal", idx))
+                        .child(row)
+                        .content(
+                            div()
+                                .w_full()
+                                .pt(px(2.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .children(sub),
+                        )
+                        .into_any_element(),
+                );
+            } else {
+                nodes.push(row.into_any_element());
+            }
+            idx = child_end;
+        }
+        nodes
+    }
+
     fn toc_tree_list(
         &self,
         headings: &[(usize, u8, String)],
@@ -735,7 +942,16 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Div {
         let min_level = headings.iter().map(|h| h.1).min().unwrap_or(1);
-        let mut list = div()
+        let nodes = self.build_toc_nodes(
+            headings,
+            0..headings.len(),
+            min_level,
+            active_heading,
+            surface,
+            close_overlay,
+            cx,
+        );
+        let list = div()
             .id(if close_overlay {
                 "toc-peek-list"
             } else {
@@ -748,139 +964,270 @@ impl Workbench {
             .py(px(4.))
             .flex()
             .flex_col()
-            .gap(px(1.));
-
-        let mut hidden_below: Option<u8> = None;
-        for (idx, (pos, level, text)) in headings.iter().enumerate() {
-            let pos = *pos;
-            let level = *level;
-            if hidden_below.is_some_and(|parent_lvl| level > parent_lvl) {
-                continue;
-            }
-            hidden_below = None;
-            let has_children = headings.get(idx + 1).is_some_and(|next| next.1 > level);
-            let is_collapsed = has_children && self.toc_collapsed.contains(&idx);
-            if is_collapsed {
-                hidden_below = Some(level);
-            }
-            let is_current = active_heading == Some(idx);
-            let rel_depth = f32::from(level.saturating_sub(min_level));
-            let indent = rel_depth * 14.;
-            let title = text.clone();
-            list = list.child(
-                div()
-                    .w_full()
-                    .h(px(28.))
-                    .pl(px(indent))
-                    .flex()
-                    .items_center()
-                    .gap(px(1.))
-                    .child(if has_children {
-                        Button::new(("toc-fold", idx))
-                            .ghost()
-                            .size(px(18.))
-                            .p(px(0.))
-                            .rounded(px(4.))
-                            .flex_shrink_0()
-                            .accessibility_label(if is_collapsed {
-                                "展开子目录"
-                            } else {
-                                "折叠子目录"
-                            })
-                            .custom(
-                                ButtonCustomVariant::new(cx)
-                                    .color(transparent_black())
-                                    .foreground(rgb(surface.muted).into())
-                                    .hover(rgb(surface.hover).into())
-                                    .active(rgb(surface.pressed).into()),
-                            )
-                            .child(
-                                icon(if is_collapsed {
-                                    "chevron-right"
-                                } else {
-                                    "chevron"
-                                })
-                                .with_size(px(12.)),
-                            )
-                            .on_click(cx.listener(move |s, _, _, c| {
-                                if !s.toc_collapsed.remove(&idx) {
-                                    s.toc_collapsed.insert(idx);
-                                }
-                                c.notify();
-                            }))
-                            .into_any_element()
-                    } else {
-                        div().w(px(18.)).flex_shrink_0().into_any_element()
-                    })
-                    .child({
-                        let toc_bg: Hsla = if is_current {
-                            rgb(surface.nav_selected_bg(false)).into()
-                        } else {
-                            transparent_black()
-                        };
-                        let toc_hover: Hsla = if is_current {
-                            rgb(surface.nav_selected_hover_bg(false)).into()
-                        } else {
-                            rgb(surface.hover).into()
-                        };
-                        let toc_fg: Hsla = rgb(if is_current {
-                            surface.accent
-                        } else if level == min_level {
-                            surface.ink
-                        } else {
-                            surface.muted
-                        })
-                        .into();
-                        Button::new(("heading", pos))
-                            .ghost()
-                            .flex_1()
-                            .min_w_0()
-                            .h(px(27.))
-                            .px(px(8.))
-                            .rounded(px(6.))
-                            .justify_start()
-                            .custom(
-                                ButtonCustomVariant::new(cx)
-                                    .color(toc_bg)
-                                    .foreground(toc_fg)
-                                    .hover(toc_hover)
-                                    .active(rgb(surface.pressed).into()),
-                            )
-                            .bg(toc_bg)
-                            .accessibility_label(title.clone())
-                            .child(
-                                div()
-                                    .w_full()
-                                    .min_w_0()
-                                    .text_ellipsis()
-                                    .text_size(px(if level == min_level {
-                                        f32::from(self.prefs.ui_scale) - 0.5
-                                    } else {
-                                        f32::from(self.prefs.ui_scale) - 1.0
-                                    }))
-                                    .font_weight(FontWeight::NORMAL)
-                                    .child(title),
-                            )
-                            .on_click(cx.listener(move |s, _, w, c| {
-                                if let Some(writer) = s.active_writer() {
-                                    writer.update(c, |writer, c| writer.jump_to_heading(pos, w, c));
-                                }
-                                if close_overlay {
-                                    s.toc_narrow_open = false;
-                                    s.toc_hover = false;
-                                }
-                                s.focus_writer(w, c);
-                                c.notify();
-                            }))
-                    }),
-            );
-        }
+            .gap(px(2.))
+            .children(nodes);
         div()
             .relative()
             .flex_1()
             .min_h_0()
             .child(list)
             .vertical_scrollbar(&self.toc_scroll)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_folder_tree_row(
+        &self,
+        index: usize,
+        cur_vis_pos: Option<usize>,
+        has_subfolders: bool,
+        base_pl: f32,
+        depth_step: f32,
+        active_path_key: Option<&str>,
+        inactive_label_fg: u32,
+        ui: f32,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let file = &self.files[index];
+        let is_kbd_selected = cur_vis_pos.is_some() && self.file_tree_cursor == cur_vis_pos;
+        let path = file.path.clone();
+        let directory = file.directory;
+        let is_open = directory && !self.collapsed.contains(&file.path);
+        let is_active_file = !directory
+            && active_path_key
+                .is_some_and(|ak| ak == recent_path_key(&file.path.to_string_lossy()));
+        let label = if directory {
+            file.name.clone()
+        } else {
+            display_note_name(&file.name, self.prefs.hide_md_ext)
+        };
+        let doc_count = file.doc_count;
+        let depth = file.depth;
+        let indent = depth as f32 * depth_step;
+        let row_bg: Hsla = if is_active_file {
+            rgb(p.nav_selected_bg(true)).into()
+        } else {
+            transparent_black()
+        };
+        let fg_hex = if is_active_file || directory {
+            p.ink
+        } else {
+            inactive_label_fg
+        };
+
+        let mut row_wrap = div()
+            .id(("folder-tree-item", index))
+            .role(Role::TreeItem)
+            .relative()
+            .w_full()
+            .when(is_kbd_selected, |d| {
+                d.rounded(px(6.5))
+                    .border_1()
+                    .border_color(p.accent_soft(if p.dark { 0.65 } else { 0.50 }))
+            })
+            .child(
+                Button::new(("folder-file", index))
+                    .ghost()
+                    .h(px(28.))
+                    .w_full()
+                    .pl(px(base_pl + indent))
+                    .pr(px(8.))
+                    .rounded(px(6.5))
+                    .justify_start()
+                    .text_color(rgb(fg_hex))
+                    .bg(row_bg)
+                    .accessibility_label(file.name.clone())
+                    .tooltip(crate::storage::display_path(&file.path))
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(if has_subfolders { 5. } else { 7. }))
+                            .text_size(px(ui - 0.5))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(rgb(fg_hex))
+                            .when(has_subfolders, |d| {
+                                if directory {
+                                    d.child(
+                                        div()
+                                            .size(px(14.))
+                                            .flex_shrink_0()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_color(rgb(p.muted))
+                                            .child(SpringChevron::new(
+                                                ("folder-chev", index),
+                                                is_open,
+                                                px(12.),
+                                            )),
+                                    )
+                                } else {
+                                    d.child(div().w(px(14.)).flex_shrink_0())
+                                }
+                            })
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_color(rgb(if is_active_file {
+                                        p.accent
+                                    } else {
+                                        p.muted
+                                    }))
+                                    .child(
+                                        icon(if directory { "folder" } else { "file" })
+                                            .with_size(px(13.5)),
+                                    ),
+                            )
+                            .child(div().flex_1().min_w_0().text_ellipsis().child(label))
+                            .when(directory && doc_count > 0, |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(Hsla {
+                                            a: 0.56,
+                                            ..rgb(p.muted).into()
+                                        })
+                                        .child(format!("{doc_count}")),
+                                )
+                            }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener({
+                            let right_path = path.clone();
+                            move |s, ev: &MouseDownEvent, w, c| {
+                                c.stop_propagation();
+                                s.open_sidebar_menu(
+                                    right_path.clone(),
+                                    directory,
+                                    ev.position,
+                                    w,
+                                    c,
+                                );
+                            }
+                        }),
+                    )
+                    .on_click(cx.listener(move |s, _, w, c| {
+                        s.file_tree_cursor = None;
+                        w.focus(&s.file_tree_focus, c);
+                        if directory {
+                            if !s.collapsed.remove(&path) {
+                                s.collapsed.insert(path.clone());
+                            }
+                            c.notify();
+                        } else {
+                            s.open_path(path.clone(), w, c);
+                        }
+                    })),
+            );
+        // Continuous vertical tree guide rails for nested depth levels
+        for level in 0..depth {
+            let guide_x = base_pl + (level as f32) * depth_step + 6.5;
+            row_wrap = row_wrap.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(guide_x))
+                    .w(px(1.))
+                    .bg(Hsla {
+                        a: 0.42,
+                        ..rgb(p.edge).into()
+                    }),
+            );
+        }
+        row_wrap
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_folder_tree_nodes(
+        &self,
+        range: std::ops::Range<usize>,
+        ancestor_collapsed: bool,
+        visible_pos: &mut usize,
+        has_subfolders: bool,
+        base_pl: f32,
+        depth_step: f32,
+        active_path_key: Option<&str>,
+        inactive_label_fg: u32,
+        ui: f32,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut nodes = Vec::new();
+        let mut idx = range.start;
+        while idx < range.end {
+            let cur_vis_pos = if !ancestor_collapsed {
+                let v = *visible_pos;
+                *visible_pos += 1;
+                Some(v)
+            } else {
+                None
+            };
+            let row = self.render_folder_tree_row(
+                idx,
+                cur_vis_pos,
+                has_subfolders,
+                base_pl,
+                depth_step,
+                active_path_key,
+                inactive_label_fg,
+                ui,
+                p,
+                cx,
+            );
+            let file = &self.files[idx];
+            if file.directory {
+                let dir_depth = file.depth;
+                let mut child_end = idx + 1;
+                while child_end < range.end && self.files[child_end].depth > dir_depth {
+                    child_end += 1;
+                }
+                if child_end > idx + 1 {
+                    let dir_open = !self.collapsed.contains(&file.path);
+                    let children = self.build_folder_tree_nodes(
+                        (idx + 1)..child_end,
+                        ancestor_collapsed || !dir_open,
+                        visible_pos,
+                        has_subfolders,
+                        base_pl,
+                        depth_step,
+                        active_path_key,
+                        inactive_label_fg,
+                        ui,
+                        p,
+                        cx,
+                    );
+                    nodes.push(
+                        Collapsible::new()
+                            .w_full()
+                            .open(dir_open)
+                            .motion_id(("folder-reveal", idx))
+                            .child(row)
+                            .content(
+                                div()
+                                    .w_full()
+                                    .pt(px(2.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .children(children),
+                            )
+                            .into_any_element(),
+                    );
+                } else {
+                    nodes.push(row.into_any_element());
+                }
+                idx = child_end;
+            } else {
+                nodes.push(row.into_any_element());
+                idx += 1;
+            }
+        }
+        nodes
     }
 
     fn sidebar_view(&self, sidebar_inner_w: f32, cx: &mut Context<Self>) -> impl IntoElement {
@@ -915,96 +1262,113 @@ impl Workbench {
             .flex_col()
             .gap(px(1.5));
 
-        // ── Section 1: 已打开 (Open Documents) ──────────────────────────────
-        entries = entries.child(
-            div()
-                .h(px(26.))
-                .px(px(4.))
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    Button::new("sec-open-toggle")
-                        .ghost()
-                        .flex_1()
-                        .min_w_0()
-                        .h(px(24.))
+        // ── Section 1: 已打开 (仅展示草稿 / 目录外外部文件，避免与下方目录树重复) ──
+        let root_prefix = self.folder.as_ref().map(|root| {
+            let mut key = recent_path_key(&root.to_string_lossy());
+            if !key.ends_with('/') {
+                key.push('/');
+            }
+            key
+        });
+        let standalone_open_tabs: Vec<usize> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, tab)| {
+                let Some(ref root_key) = root_prefix else {
+                    return true;
+                };
+                match tab.path.as_ref() {
+                    None => true,
+                    Some(path) => !recent_path_key(&path.to_string_lossy()).starts_with(root_key),
+                }
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let show_open_section = !standalone_open_tabs.is_empty();
+        if show_open_section {
+            entries =
+                entries.child(
+                    div()
+                        .h(px(26.))
                         .px(px(4.))
-                        .rounded(px(5.))
-                        .justify_start()
+                        .flex()
+                        .items_center()
+                        .justify_between()
                         .child(
-                            div()
-                                .w_full()
+                            Button::new("sec-open-toggle")
+                                .ghost()
+                                .flex_1()
                                 .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap(px(5.))
-                                .text_size(px(ui - 1.5))
-                                .font_weight(FontWeight::NORMAL)
-                                .text_color(Hsla {
-                                    a: 0.76,
-                                    ..rgb(p.muted).into()
-                                })
-                                .child(
-                                    icon(if self.sec_open_collapsed {
-                                        "chevron-right"
-                                    } else {
-                                        "chevron"
-                                    })
-                                    .with_size(px(12.))
-                                    .flex_shrink_0(),
-                                )
-                                .child(div().flex_shrink_0().child("已打开"))
+                                .h(px(24.))
+                                .px(px(4.))
+                                .rounded(px(5.))
+                                .justify_start()
                                 .child(
                                     div()
-                                        .flex_1()
+                                        .w_full()
                                         .min_w_0()
-                                        .text_size(px(ui - 2.5))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.))
+                                        .text_size(px(ui - 1.5))
+                                        .font_weight(FontWeight::NORMAL)
                                         .text_color(Hsla {
-                                            a: 0.58,
+                                            a: 0.76,
                                             ..rgb(p.muted).into()
                                         })
-                                        .child(format!("{}", self.tabs.len())),
-                                ),
+                                        .child(SpringChevron::new(
+                                            "sec-open-chev",
+                                            !self.sec_open_collapsed,
+                                            px(12.),
+                                        ))
+                                        .child(div().flex_shrink_0().child(
+                                            crate::i18n::t(self.prefs.language).sidebar_opened,
+                                        ))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_size(px(ui - 2.5))
+                                                .text_color(Hsla {
+                                                    a: 0.58,
+                                                    ..rgb(p.muted).into()
+                                                })
+                                                .child(format!("{}", standalone_open_tabs.len())),
+                                        ),
+                                )
+                                .on_click(cx.listener(|s, _, _, c| {
+                                    s.sec_open_collapsed = !s.sec_open_collapsed;
+                                    c.notify();
+                                })),
                         )
-                        .on_click(cx.listener(|s, _, _, c| {
-                            s.sec_open_collapsed = !s.sec_open_collapsed;
-                            c.notify();
-                        })),
-                )
-                .child(
-                    button(
-                        "open-file",
-                        "file",
-                        platform::labeled_shortcut("打开文档", "O"),
-                        p,
-                        cx,
-                    )
-                    .compact()
-                    .quiet()
-                    .on_click(cx.listener(|s, _, w, c| s.prompt_open(false, w, c))),
-                ),
-        );
-        if !self.sec_open_collapsed {
-            for (index, tab) in self.tabs.iter().enumerate() {
+                        .child(
+                            button(
+                                "open-file",
+                                "file",
+                                platform::labeled_shortcut(
+                                    crate::i18n::t(self.prefs.language).open_doc,
+                                    "O",
+                                ),
+                                p,
+                                cx,
+                            )
+                            .compact()
+                            .quiet()
+                            .on_click(cx.listener(|s, _, w, c| s.prompt_open(false, w, c))),
+                        ),
+                );
+            let mut open_list = div().w_full().flex().flex_col().gap(px(2.));
+            for index in standalone_open_tabs {
+                let tab = &self.tabs[index];
                 if !query.is_empty() && !tab.name.to_lowercase().contains(&query) {
                     continue;
                 }
                 let active = index == self.active;
                 let dirty = tab.dirty(cx);
                 let title = display_note_name(&tab.name, self.prefs.hide_md_ext);
-                let row_bg: Hsla = if active {
-                    rgb(p.nav_selected_bg(true)).into()
-                } else {
-                    transparent_black()
-                };
-                let hover_bg: Hsla = if active {
-                    rgb(p.nav_selected_hover_bg(true)).into()
-                } else {
-                    rgb(p.hover).into()
-                };
                 let fg_hex = if active { p.ink } else { inactive_label_fg };
-                entries = entries.child(
+                open_list = open_list.child(
                     Button::new(("file", tab.id))
                         .ghost()
                         .h(px(28.))
@@ -1013,14 +1377,8 @@ impl Workbench {
                         .pr(px(8.))
                         .rounded(px(6.5))
                         .justify_start()
-                        .custom(
-                            ButtonCustomVariant::new(cx)
-                                .color(row_bg)
-                                .foreground(rgb(fg_hex).into())
-                                .hover(hover_bg)
-                                .active(rgb(p.pressed).into()),
-                        )
-                        .bg(row_bg)
+                        .text_color(rgb(fg_hex))
+                        .when(active, |b| b.bg(rgb(p.nav_selected_bg(true))))
                         .accessibility_label(tab.name.clone())
                         .tooltip(tab.file.as_ref().map_or_else(
                             || tab.name.clone(),
@@ -1056,6 +1414,13 @@ impl Workbench {
                         .on_click(cx.listener(move |s, _, w, c| s.activate(index, w, c))),
                 );
             }
+            entries = entries.child(
+                Collapsible::new()
+                    .w_full()
+                    .open(!self.sec_open_collapsed)
+                    .motion_id("sec-open-reveal")
+                    .content(open_list),
+            );
         }
 
         // ── Section 2: 本地目录 (Workspace Folder Tree) ─────────────────────
@@ -1064,8 +1429,15 @@ impl Workbench {
             .as_ref()
             .and_then(|f| f.file_name())
             .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "本地目录".into());
-        entries = entries.child(section_divider(p)).child(
+            .unwrap_or_else(|| {
+                crate::i18n::t(self.prefs.language)
+                    .sidebar_local_folder
+                    .into()
+            });
+        if show_open_section {
+            entries = entries.child(section_divider(p));
+        }
+        entries = entries.child(
             div()
                 .h(px(26.))
                 .px(px(4.))
@@ -1089,20 +1461,17 @@ impl Workbench {
                                 .items_center()
                                 .gap(px(5.))
                                 .text_size(px(ui - 1.5))
-                                .font_weight(FontWeight::NORMAL)
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(Hsla {
-                                    a: 0.76,
+                                    a: 0.84,
                                     ..rgb(p.muted).into()
                                 })
-                                .child(
-                                    icon(if self.sec_folder_collapsed {
-                                        "chevron-right"
-                                    } else {
-                                        "chevron"
-                                    })
-                                    .with_size(px(12.))
-                                    .flex_shrink_0(),
-                                )
+                                .child(SpringChevron::new(
+                                    "sec-folder-chev",
+                                    !self.sec_folder_collapsed,
+                                    px(12.),
+                                ))
+                                .child(icon("folder").with_size(px(12.5)).flex_shrink_0())
                                 .child(
                                     div().flex_1().min_w_0().text_ellipsis().child(folder_label),
                                 ),
@@ -1114,268 +1483,143 @@ impl Workbench {
                 )
                 .when(self.folder.is_some(), |d| {
                     d.child(
-                        button("new-folder-file", "plus", "在此目录新建笔记", p, cx)
-                            .compact()
-                            .quiet()
-                            .on_click(cx.listener(|s, _, w, c| s.open_new_file(w, c))),
+                        button(
+                            "new-folder-file",
+                            "plus",
+                            crate::i18n::t(self.prefs.language).new_note_here,
+                            p,
+                            cx,
+                        )
+                        .compact()
+                        .quiet()
+                        .on_click(cx.listener(|s, _, w, c| s.open_new_file(w, c))),
                     )
                     .child(
-                        button("refresh-folder", "refresh", "刷新目录", p, cx)
-                            .compact()
-                            .quiet()
-                            .disabled(self.loading)
-                            .on_click(cx.listener(|s, _, w, c| {
-                                if let Some(path) = s.folder.clone() {
-                                    s.load_folder(path, w, c);
-                                }
-                            })),
+                        button(
+                            "refresh-folder",
+                            "refresh",
+                            crate::i18n::t(self.prefs.language).refresh_folder,
+                            p,
+                            cx,
+                        )
+                        .compact()
+                        .quiet()
+                        .disabled(self.loading)
+                        .on_click(cx.listener(|s, _, w, c| {
+                            if let Some(path) = s.folder.clone() {
+                                s.load_folder(path, w, c);
+                            }
+                        })),
                     )
                 }),
         );
-        if !self.sec_folder_collapsed {
-            if self.loading {
-                entries = entries.child(
-                    div()
-                        .pl(px(20.))
-                        .pr(px(10.))
-                        .py(px(6.))
-                        .text_size(px(12.))
-                        .text_color(rgb(p.muted))
-                        .child("正在读取目录…"),
-                );
-            } else if self.files.is_empty() {
-                entries = entries.child(
-                    div()
-                        .pl(px(20.))
-                        .pr(px(10.))
-                        .py(px(8.))
-                        .text_size(px(12.))
-                        .text_color(Hsla {
-                            a: 0.74,
-                            ..rgb(p.muted).into()
-                        })
-                        .child(if self.folder.is_some() {
-                            "此目录下暂无 Markdown 文档"
-                        } else {
-                            "打开本地文件夹，整理全部笔记"
-                        }),
-                );
-            }
-            let has_subfolders = self.files.iter().any(|f| f.directory);
-            let base_pl = if has_subfolders { 14.0_f32 } else { 20.0_f32 };
-            let depth_step = 16.0_f32;
-            let mut tree_list = div()
-                .id("sidebar-folder-tree")
-                .role(Role::Tree)
-                .aria_label("文件夹目录树")
-                .track_focus(&self.file_tree_focus)
-                .on_key_down(cx.listener(Self::handle_file_tree_key))
-                .w_full()
-                .flex()
-                .flex_col();
-            let mut visible_pos = 0usize;
+        let mut folder_body = div().w_full().flex().flex_col();
+        if self.loading {
+            folder_body = folder_body.child(
+                div()
+                    .pl(px(20.))
+                    .pr(px(10.))
+                    .py(px(6.))
+                    .text_size(px(12.))
+                    .text_color(rgb(p.muted))
+                    .child(crate::i18n::t(self.prefs.language).loading_folder),
+            );
+        } else if self.files.is_empty() {
+            folder_body = folder_body.child(
+                div()
+                    .pl(px(20.))
+                    .pr(px(10.))
+                    .py(px(8.))
+                    .text_size(px(12.))
+                    .text_color(Hsla {
+                        a: 0.74,
+                        ..rgb(p.muted).into()
+                    })
+                    .child(if self.folder.is_some() {
+                        crate::i18n::t(self.prefs.language).folder_empty_md
+                    } else {
+                        crate::i18n::t(self.prefs.language).folder_empty_hint
+                    }),
+            );
+        }
+        let has_subfolders = self.files.iter().any(|f| f.directory);
+        let base_pl = if has_subfolders { 14.0_f32 } else { 20.0_f32 };
+        let depth_step = 16.0_f32;
+        let mut visible_pos = 0usize;
+        let tree_children = if query.is_empty() {
+            self.build_folder_tree_nodes(
+                0..self.files.len(),
+                false,
+                &mut visible_pos,
+                has_subfolders,
+                base_pl,
+                depth_step,
+                active_path_key.as_deref(),
+                inactive_label_fg,
+                ui,
+                p,
+                cx,
+            )
+        } else {
+            let mut filtered = Vec::new();
             for (index, file) in self.files.iter().enumerate() {
-                if !query.is_empty() {
-                    let rel = self
-                        .folder
-                        .as_ref()
-                        .and_then(|root| file.path.strip_prefix(root).ok())
-                        .unwrap_or(&file.path);
-                    if !rel.to_string_lossy().to_lowercase().contains(&query) {
-                        continue;
-                    }
-                }
-                if query.is_empty()
-                    && self
-                        .collapsed
-                        .iter()
-                        .any(|dir| dir != &file.path && file.path.starts_with(dir))
-                {
+                let rel = self
+                    .folder
+                    .as_ref()
+                    .and_then(|root| file.path.strip_prefix(root).ok())
+                    .unwrap_or(&file.path);
+                if !rel.to_string_lossy().to_lowercase().contains(&query) {
                     continue;
                 }
                 let cur_vis_pos = visible_pos;
                 visible_pos += 1;
-                let is_kbd_selected = self.file_tree_cursor == Some(cur_vis_pos);
-                let path = file.path.clone();
-                let directory = file.directory;
-                let is_collapsed = directory && self.collapsed.contains(&file.path);
-                let is_active_file = !directory
-                    && active_path_key
-                        .as_deref()
-                        .is_some_and(|ak| ak == recent_path_key(&file.path.to_string_lossy()));
-                let label = if directory {
-                    file.name.clone()
-                } else {
-                    display_note_name(&file.name, self.prefs.hide_md_ext)
-                };
-                let doc_count = file.doc_count;
-                let depth = file.depth;
-                let indent = depth as f32 * depth_step;
-                let row_bg: Hsla = if is_active_file {
-                    rgb(p.nav_selected_bg(true)).into()
-                } else {
-                    transparent_black()
-                };
-                let hover_bg: Hsla = if is_active_file {
-                    rgb(p.nav_selected_hover_bg(true)).into()
-                } else {
-                    rgb(p.hover).into()
-                };
-                let fg_hex = if is_active_file || directory {
-                    p.ink
-                } else {
-                    inactive_label_fg
-                };
-
-                let mut row_wrap = div()
-                    .id(("folder-tree-item", index))
-                    .role(Role::TreeItem)
-                    .relative()
-                    .w_full()
-                    .when(is_kbd_selected, |d| {
-                        d.rounded(px(6.5))
-                            .border_1()
-                            .border_color(p.accent_soft(if p.dark { 0.65 } else { 0.50 }))
-                    })
-                    .child(
-                        Button::new(("folder-file", index))
-                            .ghost()
-                            .h(px(28.))
-                            .w_full()
-                            .pl(px(base_pl + indent))
-                            .pr(px(8.))
-                            .rounded(px(6.5))
-                            .justify_start()
-                            .custom(
-                                ButtonCustomVariant::new(cx)
-                                    .color(row_bg)
-                                    .foreground(rgb(fg_hex).into())
-                                    .hover(hover_bg)
-                                    .active(rgb(p.pressed).into()),
-                            )
-                            .bg(row_bg)
-                            .accessibility_label(file.name.clone())
-                            .tooltip(crate::storage::display_path(&file.path))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .min_w_0()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(if has_subfolders { 5. } else { 7. }))
-                                    .text_size(px(ui - 0.5))
-                                    .font_weight(FontWeight::NORMAL)
-                                    .text_color(rgb(fg_hex))
-                                    .when(has_subfolders, |d| {
-                                        if directory {
-                                            d.child(
-                                                div()
-                                                    .size(px(14.))
-                                                    .flex_shrink_0()
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .text_color(rgb(p.muted))
-                                                    .child(
-                                                        icon(if is_collapsed {
-                                                            "chevron-right"
-                                                        } else {
-                                                            "chevron"
-                                                        })
-                                                        .with_size(px(12.)),
-                                                    ),
-                                            )
-                                        } else {
-                                            d.child(div().w(px(14.)).flex_shrink_0())
-                                        }
-                                    })
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_color(rgb(if is_active_file {
-                                                p.accent
-                                            } else {
-                                                p.muted
-                                            }))
-                                            .child(
-                                                icon(if directory { "folder" } else { "file" })
-                                                    .with_size(px(13.5)),
-                                            ),
-                                    )
-                                    .child(div().flex_1().min_w_0().text_ellipsis().child(label))
-                                    .when(directory && doc_count > 0, |d| {
-                                        d.child(
-                                            div()
-                                                .text_size(px(10.5))
-                                                .text_color(Hsla {
-                                                    a: 0.56,
-                                                    ..rgb(p.muted).into()
-                                                })
-                                                .child(format!("{doc_count}")),
-                                        )
-                                    }),
-                            )
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener({
-                                    let right_path = path.clone();
-                                    move |s, ev: &MouseDownEvent, w, c| {
-                                        c.stop_propagation();
-                                        s.open_sidebar_menu(
-                                            right_path.clone(),
-                                            directory,
-                                            ev.position,
-                                            w,
-                                            c,
-                                        );
-                                    }
-                                }),
-                            )
-                            .on_click(cx.listener(move |s, _, w, c| {
-                                s.file_tree_cursor = Some(cur_vis_pos);
-                                w.focus(&s.file_tree_focus, c);
-                                if directory {
-                                    if !s.collapsed.remove(&path) {
-                                        s.collapsed.insert(path.clone());
-                                    }
-                                    c.notify();
-                                } else {
-                                    let keep_write =
-                                        s.active_writer().is_some_and(|w| !w.read(c).read_only);
-                                    s.open_path_with_mode(path.clone(), !keep_write, w, c);
-                                }
-                            })),
-                    );
-                // Continuous vertical tree guide rails for nested depth levels
-                for level in 0..depth {
-                    let guide_x = base_pl + (level as f32) * depth_step + 6.5;
-                    row_wrap = row_wrap.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .left(px(guide_x))
-                            .w(px(1.))
-                            .bg(Hsla {
-                                a: 0.42,
-                                ..rgb(p.edge).into()
-                            }),
-                    );
-                }
-                tree_list = tree_list.child(row_wrap);
-            }
-            entries = entries.child(tree_list);
-            if self.files.len() >= 2000 {
-                entries = entries.child(
-                    div()
-                        .px(px(14.))
-                        .py(px(6.))
-                        .text_size(px(11.))
-                        .text_color(rgb(p.muted))
-                        .child("目录文件过多，已仅显示前 2000 项（可用筛选或 Ctrl+P 定位）"),
+                filtered.push(
+                    self.render_folder_tree_row(
+                        index,
+                        Some(cur_vis_pos),
+                        has_subfolders,
+                        base_pl,
+                        depth_step,
+                        active_path_key.as_deref(),
+                        inactive_label_fg,
+                        ui,
+                        p,
+                        cx,
+                    )
+                    .into_any_element(),
                 );
             }
+            filtered
+        };
+        let tree_list = div()
+            .id("sidebar-folder-tree")
+            .role(Role::Tree)
+            .aria_label(crate::i18n::t(self.prefs.language).folder_tree_aria)
+            .track_focus(&self.file_tree_focus)
+            .on_key_down(cx.listener(Self::handle_file_tree_key))
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .children(tree_children);
+        folder_body = folder_body.child(tree_list);
+        if self.files.len() >= 2000 {
+            folder_body = folder_body.child(
+                div()
+                    .px(px(14.))
+                    .py(px(6.))
+                    .text_size(px(11.))
+                    .text_color(rgb(p.muted))
+                    .child(crate::i18n::t(self.prefs.language).folder_truncated_hint),
+            );
         }
+        entries = entries.child(
+            Collapsible::new()
+                .w_full()
+                .open(!self.sec_folder_collapsed)
+                .motion_id("sec-folder-reveal")
+                .content(folder_body),
+        );
 
         // ── Section 3: 最近浏览 (Recent Documents, collapsed by default) ─────
         let recent_unopened: Vec<String> = self
@@ -1416,16 +1660,16 @@ impl Workbench {
                                     a: 0.76,
                                     ..rgb(p.muted).into()
                                 })
+                                .child(SpringChevron::new(
+                                    "sec-recent-chev",
+                                    !self.sec_recent_collapsed,
+                                    px(12.),
+                                ))
                                 .child(
-                                    icon(if self.sec_recent_collapsed {
-                                        "chevron-right"
-                                    } else {
-                                        "chevron"
-                                    })
-                                    .with_size(px(12.))
-                                    .flex_shrink_0(),
+                                    div()
+                                        .flex_shrink_0()
+                                        .child(crate::i18n::t(self.prefs.language).sidebar_recent),
                                 )
-                                .child(div().flex_shrink_0().child("最近浏览"))
                                 .child(
                                     div()
                                         .flex_1()
@@ -1444,33 +1688,39 @@ impl Workbench {
                         })),
                 ),
             );
-            if !self.sec_recent_collapsed {
-                for (r_idx, raw_path) in recent_unopened.into_iter().enumerate() {
-                    let pb = std::path::PathBuf::from(&raw_path);
-                    let raw_name = pb
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| raw_path.clone());
-                    let label = display_note_name(&raw_name, self.prefs.hide_md_ext);
-                    entries = entries.child(
-                        Button::new(("sidebar-recent", r_idx))
-                            .ghost()
-                            .h(px(27.))
-                            .w_full()
-                            .pl(px(20.))
-                            .pr(px(8.))
-                            .rounded(px(6.5))
-                            .justify_start()
-                            .text_size(px(ui - 0.5))
-                            .text_color(rgb(p.muted))
-                            .row("file", label)
-                            .tooltip(crate::storage::display_path(&pb))
-                            .on_click(cx.listener(move |s, _, w, c| {
-                                s.open_path(pb.clone(), w, c);
-                            })),
-                    );
-                }
+            let mut recent_list = div().w_full().flex().flex_col().gap(px(2.));
+            for (r_idx, raw_path) in recent_unopened.into_iter().enumerate() {
+                let pb = std::path::PathBuf::from(&raw_path);
+                let raw_name = pb
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| raw_path.clone());
+                let label = display_note_name(&raw_name, self.prefs.hide_md_ext);
+                recent_list = recent_list.child(
+                    Button::new(("sidebar-recent", r_idx))
+                        .ghost()
+                        .h(px(27.))
+                        .w_full()
+                        .pl(px(20.))
+                        .pr(px(8.))
+                        .rounded(px(6.5))
+                        .justify_start()
+                        .text_size(px(ui - 0.5))
+                        .text_color(rgb(p.muted))
+                        .row("file", label)
+                        .tooltip(crate::storage::display_path(&pb))
+                        .on_click(cx.listener(move |s, _, w, c| {
+                            s.open_path(pb.clone(), w, c);
+                        })),
+                );
             }
+            entries = entries.child(
+                Collapsible::new()
+                    .w_full()
+                    .open(!self.sec_recent_collapsed)
+                    .motion_id("sec-recent-reveal")
+                    .content(recent_list),
+            );
         }
 
         div()
@@ -1520,9 +1770,9 @@ impl Workbench {
                             .row(
                                 "folder",
                                 if self.folder.is_some() {
-                                    "更换文件夹…"
+                                    crate::i18n::t(self.prefs.language).change_folder
                                 } else {
-                                    "打开文件夹…"
+                                    crate::i18n::t(self.prefs.language).open_folder_ellipsis
                                 },
                             )
                             .on_click(cx.listener(|s, _, w, c| s.prompt_open(true, w, c))),
@@ -1547,7 +1797,7 @@ impl Workbench {
                 button(
                     "bold",
                     "bold",
-                    platform::labeled_shortcut("加粗", "B"),
+                    platform::labeled_shortcut(crate::i18n::t(self.prefs.language).fmt_bold, "B"),
                     p,
                     cx,
                 )
@@ -1563,7 +1813,7 @@ impl Workbench {
                 button(
                     "italic",
                     "italic",
-                    platform::labeled_shortcut("斜体", "I"),
+                    platform::labeled_shortcut(crate::i18n::t(self.prefs.language).fmt_italic, "I"),
                     p,
                     cx,
                 )
@@ -1579,7 +1829,10 @@ impl Workbench {
                 button(
                     "strike",
                     "strikethrough",
-                    platform::labeled_shift_shortcut("删除线", "X"),
+                    platform::labeled_shift_shortcut(
+                        crate::i18n::t(self.prefs.language).fmt_strike,
+                        "X",
+                    ),
                     p,
                     cx,
                 )
@@ -1595,7 +1848,10 @@ impl Workbench {
                 button(
                     "inline-code",
                     "code",
-                    platform::labeled_shortcut("行内代码", "E"),
+                    platform::labeled_shortcut(
+                        crate::i18n::t(self.prefs.language).fmt_inline_code,
+                        "E",
+                    ),
                     p,
                     cx,
                 )
@@ -1609,16 +1865,25 @@ impl Workbench {
             )
             .child(div().w(px(1.)).h(px(16.)).mx(px(6.)).bg(rgb(p.edge)))
             .child(
-                button("insert-format", "plus", "插入块格式", p, cx)
-                    .quiet()
-                    .disabled(readonly)
-                    .on_click(cx.listener(|s, _, w, c| s.show_panel(Panel::Format, w, c))),
+                button(
+                    "insert-format",
+                    "plus",
+                    crate::i18n::t(self.prefs.language).fmt_insert_block,
+                    p,
+                    cx,
+                )
+                .quiet()
+                .disabled(readonly)
+                .on_click(cx.listener(|s, _, w, c| s.show_panel(Panel::Format, w, c))),
             )
             .child(
                 button(
                     "edit-link",
                     "link",
-                    platform::labeled_shortcut("编辑链接", "K"),
+                    platform::labeled_shortcut(
+                        crate::i18n::t(self.prefs.language).fmt_edit_link,
+                        "K",
+                    ),
                     p,
                     cx,
                 )
@@ -1631,7 +1896,10 @@ impl Workbench {
                 button(
                     "save",
                     "save",
-                    platform::labeled_shortcut("保存文档", "S"),
+                    platform::labeled_shortcut(
+                        crate::i18n::t(self.prefs.language).fmt_save_doc,
+                        "S",
+                    ),
                     p,
                     cx,
                 )
@@ -1653,7 +1921,11 @@ impl Workbench {
                 .session_error
                 .clone()
                 .or(self.notice.clone())
-                .unwrap_or_else(|| "MarkVerse · 暂无打开的文档".into());
+                .unwrap_or_else(|| {
+                    crate::i18n::t(self.prefs.language)
+                        .status_no_open_doc
+                        .into()
+                });
             return div()
                 .id("footer")
                 .h(px(26.))
@@ -1678,21 +1950,17 @@ impl Workbench {
         let source_mode = writer.editor.source_mode();
         let read_only = writer.read_only;
         let stats = crate::document::count_document_stats(source);
-        let words_label = if stats.cjk_chars == 0 && stats.latin_words > 0 {
-            format!("{} 词", stats.words)
-        } else {
-            format!("{} 字", stats.words)
-        };
+        let t = crate::i18n::t(self.prefs.language);
+        let words_label = t.words_count(stats.words, stats.cjk_chars == 0 && stats.latin_words > 0);
         let stats_tooltip = if stats.words == 0 {
-            "空白文档".to_owned()
+            t.status_blank_doc.to_owned()
         } else {
-            format!(
-                "字数：{}（中文 {} · 英文词 {}）· 非空字符 {} · 预计阅读 {} 分钟",
+            t.word_stats_tooltip(
                 stats.words,
                 stats.cjk_chars,
                 stats.latin_words,
                 stats.chars_no_space,
-                stats.read_minutes
+                stats.read_minutes,
             )
         };
         let status = self
@@ -1701,23 +1969,23 @@ impl Workbench {
             .or(self.notice.clone())
             .unwrap_or_else(|| {
                 if tab.saving {
-                    "正在保存…".into()
+                    t.status_saving.into()
                 } else if tab.conflict {
-                    "原文件已变更 · 请另存副本".into()
+                    t.status_conflict_save_copy.into()
                 } else if dirty {
                     if tab.recovered {
-                        "恢复的草稿 · 请检查后保存".into()
+                        t.status_recovered_draft.into()
                     } else if self.session_saved == self.session_generation && !self.ephemeral {
-                        "草稿已备份 · 尚未保存".into()
+                        t.status_draft_backed_up.into()
                     } else {
-                        "未保存".into()
+                        t.status_unsaved.into()
                     }
                 } else if self.ephemeral {
-                    "示例文档 · 仅在内存中".into()
+                    t.status_sample_memory.into()
                 } else if tab.file.is_some() {
-                    "已保存".into()
+                    t.status_saved.into()
                 } else {
-                    "新文档".into()
+                    t.status_new_doc.into()
                 }
             });
         let mut safe_head = head.min(source.len());
@@ -1768,9 +2036,9 @@ impl Workbench {
                                 },
                             ))
                             .tooltip(if has_headings {
-                                "显示或收起文档目录"
+                                t.status_toggle_toc
                             } else {
-                                "添加标题后显示目录"
+                                t.status_toc_needs_heading
                             })
                             .child(
                                 div()
@@ -1778,7 +2046,7 @@ impl Workbench {
                                     .items_center()
                                     .gap(px(4.))
                                     .child(icon("outline").with_size(px(12.5)))
-                                    .child("目录"),
+                                    .child(t.status_toc),
                             )
                             .on_click(cx.listener(move |s, _, _, c| {
                                 s.focus_mode = false;
@@ -1803,8 +2071,8 @@ impl Workbench {
                                     a: 0.80,
                                     ..rgb(p.muted).into()
                                 })
-                                .tooltip("点击切换到写作模式")
-                                .label("预览中 · 轻触开始写作")
+                                .tooltip(t.status_preview_click_write)
+                                .label(t.status_preview_badge)
                                 .on_click(cx.listener(|s, _, w, c| s.set_mode(false, false, w, c))),
                         )
                     })
@@ -1835,8 +2103,8 @@ impl Workbench {
                                     p.muted
                                 }))
                                 .when(self.paragraph_focus, |b| b.bg(rgb(p.hover)))
-                                .tooltip("段落聚焦模式 (F8)：当前段落清晰，上下文柔和淡化")
-                                .label("聚焦")
+                                .tooltip(t.status_focus_tooltip)
+                                .label(t.status_focus_short)
                                 .on_click(cx.listener(|s, _, _, c| s.toggle_paragraph_focus(c))),
                         )
                         .child(
@@ -1848,8 +2116,8 @@ impl Workbench {
                                 .text_size(px(f32::from(self.prefs.ui_scale) - 1.5))
                                 .text_color(rgb(if self.typewriter { p.accent } else { p.muted }))
                                 .when(self.typewriter, |b| b.bg(rgb(p.hover)))
-                                .tooltip("打字机模式 (F9)：光标始终保持在屏幕中线")
-                                .label("打字机")
+                                .tooltip(t.status_typewriter_tooltip)
+                                .label(t.status_typewriter_short)
                                 .on_click(cx.listener(|s, _, w, c| s.toggle_typewriter(w, c))),
                         )
                         .child(
@@ -1862,7 +2130,7 @@ impl Workbench {
                                 .text_color(rgb(if source_mode { p.accent } else { p.muted }))
                                 .when(source_mode, |b| b.bg(rgb(p.hover)))
                                 .tooltip(platform::labeled_shift_shortcut(
-                                    "切换 Markdown 源码视图",
+                                    t.status_source_tooltip,
                                     "M",
                                 ))
                                 .child(
@@ -1871,7 +2139,7 @@ impl Workbench {
                                         .items_center()
                                         .gap(px(4.))
                                         .child(icon("code").with_size(px(12.5)))
-                                        .child("源码"),
+                                        .child(t.status_source_short),
                                 )
                                 .on_click(cx.listener(|s, _, w, c| {
                                     if let Some(writer) = s.active_writer() {
@@ -1882,7 +2150,7 @@ impl Workbench {
                         )
                     })
                     .when(read_only && stats.read_minutes > 0, |d| {
-                        d.child(div().child(format!("约 {} 分钟", stats.read_minutes)))
+                        d.child(div().child(t.read_minutes_short(stats.read_minutes)))
                     })
                     .child(
                         div()
@@ -1896,7 +2164,7 @@ impl Workbench {
                             .child(words_label),
                     )
                     .when(!read_only, |d| {
-                        d.child(div().w(px(58.)).text_right().child(format!("第 {line} 行")))
+                        d.child(div().w(px(58.)).text_right().child(t.line_number(line)))
                     }),
             )
             .into_any_element()
@@ -2010,7 +2278,7 @@ impl Workbench {
                                     .text_size(px(12.5))
                                     .italic()
                                     .text_color(rgb(p.muted))
-                                    .child("落笔如诗，存稿如初"),
+                                    .child(crate::i18n::t(self.prefs.language).empty_tagline),
                             ),
                     ),
             )
@@ -2020,29 +2288,41 @@ impl Workbench {
                     .flex()
                     .flex_col()
                     .gap(px(2.))
-                    .child(section_header("开始写作"))
+                    .child(section_header(
+                        crate::i18n::t(self.prefs.language).empty_start_writing,
+                    ))
                     .child(
-                        action_row("empty-new-doc", "plus", "新建文档", platform::shortcut("N"))
-                            .on_click(cx.listener(|s, _, w, c| s.new_document(w, c))),
+                        action_row(
+                            "empty-new-doc",
+                            "plus",
+                            crate::i18n::t(self.prefs.language).new_document,
+                            platform::shortcut("N"),
+                        )
+                        .on_click(cx.listener(|s, _, w, c| s.new_document(w, c))),
                     )
                     .child(
                         action_row(
                             "empty-open-doc",
                             "file",
-                            "打开文件…",
+                            crate::i18n::t(self.prefs.language).empty_open_file,
                             platform::shortcut("O"),
                         )
                         .on_click(cx.listener(|s, _, w, c| s.prompt_open(false, w, c))),
                     )
                     .child(
-                        action_row("empty-open-folder", "folder", "打开文件夹…", String::new())
-                            .on_click(cx.listener(|s, _, w, c| s.prompt_open(true, w, c))),
+                        action_row(
+                            "empty-open-folder",
+                            "folder",
+                            crate::i18n::t(self.prefs.language).open_folder_ellipsis,
+                            String::new(),
+                        )
+                        .on_click(cx.listener(|s, _, w, c| s.prompt_open(true, w, c))),
                     )
                     .child(
                         action_row(
                             "empty-palette",
                             "menu",
-                            "打开命令面板",
+                            crate::i18n::t(self.prefs.language).empty_open_command_palette,
                             platform::shortcut("P"),
                         )
                         .on_click(cx.listener(|s, _, w, c| s.open_command_palette(w, c))),
@@ -2051,7 +2331,7 @@ impl Workbench {
                         action_row(
                             "empty-search",
                             "search",
-                            "全文搜索",
+                            crate::i18n::t(self.prefs.language).empty_fulltext_search,
                             platform::shortcut("Shift+F"),
                         )
                         .on_click(cx.listener(|s, _, w, c| s.open_folder_search(w, c))),
@@ -2059,12 +2339,15 @@ impl Workbench {
             );
 
         if !self.recent.is_empty() {
-            let mut recent_list = div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .child(section_header("最近打开"));
+            let mut recent_list =
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(section_header(
+                        crate::i18n::t(self.prefs.language).recent_opened,
+                    ));
             for (idx, raw) in self.recent.iter().take(5).enumerate() {
                 let path = std::path::PathBuf::from(raw);
                 let name = path
@@ -2221,20 +2504,17 @@ impl Render for Workbench {
         } else {
             0.0_f32
         };
-        let sidebar_w = if cx.reduce_motion() {
+        let sidebar_w = if cx.reduce_motion() || self.sidebar_resizing {
             sidebar_target
         } else {
-            motion::transition(
+            gpui_kit::base::spring(
                 ElementId::from("sidebar-slide-w"),
                 sidebar_target,
-                Transition::new(if self.sidebar_resizing {
-                    Duration::ZERO
-                } else {
-                    Duration::from_millis(180)
-                }),
+                cx.theme().motion_tokens().spring_move,
                 window,
                 cx,
             )
+            .max(0.0)
         };
         let is_preview = writer.as_ref().is_some_and(|w| w.read(cx).read_only);
         let (toc_headings, active_heading) = self.toc_headings(cx);
@@ -2251,20 +2531,17 @@ impl Render for Workbench {
         } else {
             0.0_f32
         };
-        let ai_drawer_w = if cx.reduce_motion() {
+        let ai_drawer_w = if cx.reduce_motion() || self.ai_drawer_resizing {
             ai_drawer_target
         } else {
-            motion::transition(
+            gpui_kit::base::spring(
                 ElementId::from("ai-drawer-slide-w"),
                 ai_drawer_target,
-                Transition::new(if self.ai_drawer_resizing {
-                    Duration::ZERO
-                } else {
-                    Duration::from_millis(180)
-                }),
+                cx.theme().motion_tokens().spring_move,
                 window,
                 cx,
             )
+            .max(0.0)
         };
         let canvas_w = f32::from(viewport.width) - sidebar_w - ai_drawer_w;
         let wide_canvas = canvas_w >= 1120.0;
@@ -2273,24 +2550,33 @@ impl Render for Workbench {
         let toc_dock_w = if cx.reduce_motion() {
             toc_dock_target
         } else {
-            motion::transition(
+            gpui_kit::base::spring(
                 ElementId::from("toc-dock-w"),
                 toc_dock_target,
-                Transition::new(Duration::from_millis(180)),
+                cx.theme().motion_tokens().spring_move,
                 window,
                 cx,
             )
+            .max(0.0)
         };
         let peek_open = has_headings
             && !self.focus_mode
             && !wide_toc_open
             && (self.toc_hover || self.toc_narrow_open);
+        let motion_tok = cx.theme().motion_tokens().clone();
         let toc_peek = Presence::new("toc-peek", peek_open)
-            .transition(Transition::new(Duration::from_millis(if peek_open {
-                140
-            } else {
-                100
-            })))
+            .transition(
+                Transition::new(if peek_open {
+                    motion_tok.duration_normal
+                } else {
+                    motion_tok.duration_fast
+                })
+                .easing(if peek_open {
+                    motion_tok.easing_enter
+                } else {
+                    motion_tok.easing_exit
+                }),
+            )
             .sample(window, cx);
         let quiet_active = self.prefs.auto_quiet_chrome
             && self.typing_quiet
@@ -2568,7 +2854,10 @@ impl Render for Workbench {
                                                                     button(
                                                                         "toc-collapse",
                                                                         "chevrons-left",
-                                                                        "收起目录",
+                                                                        crate::i18n::t(
+                                                                            self.prefs.language,
+                                                                        )
+                                                                        .collapse_toc,
                                                                         p,
                                                                         cx,
                                                                     )
@@ -2648,7 +2937,10 @@ impl Render for Workbench {
                                                                 button(
                                                                     "toc-trigger",
                                                                     "outline",
-                                                                    "展开目录",
+                                                                    crate::i18n::t(
+                                                                        self.prefs.language,
+                                                                    )
+                                                                    .expand_toc,
                                                                     p,
                                                                     cx,
                                                                 )
@@ -2739,60 +3031,45 @@ impl Render for Workbench {
             .when(
                 self.sidebar && !self.focus_mode && !has_panel && sidebar_w > 0.5,
                 |d| {
-                    let divider_active = self.sidebar_resizing || self.sidebar_resize_hover;
-                    let divider_color: Hsla = if self.sidebar_resizing {
-                        rgb(p.accent).into()
-                    } else if self.sidebar_resize_hover {
-                        Hsla {
-                            a: if p.dark { 0.58 } else { 0.52 },
-                            ..rgb(p.muted).into()
-                        }
-                    } else {
-                        transparent_black()
-                    };
                     d.child(
                         div()
-                            .id("sidebar-resize-handle")
                             .absolute()
                             .top(px(4.))
                             .bottom(px(26.))
-                            .left(px(sidebar_w - 4.0))
-                            .w(px(7.))
-                            .cursor_col_resize()
-                            .flex()
-                            .justify_center()
-                            .on_hover(cx.listener(|s, hovered: &bool, _, c| {
-                                if s.sidebar_resize_hover != *hovered {
-                                    s.sidebar_resize_hover = *hovered;
-                                    c.notify();
-                                }
-                            }))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|s, ev: &MouseDownEvent, _, c| {
-                                    c.stop_propagation();
-                                    if ev.click_count >= 2 {
-                                        let def = crate::preferences::SIDEBAR_WIDTH_DEFAULT;
-                                        s.sidebar_resizing = false;
-                                        s.sidebar_resize_anchor = None;
-                                        s.sidebar_width = f32::from(def);
-                                        if s.prefs.sidebar_width != def {
-                                            s.prefs.sidebar_width = def;
-                                            s.persist_preferences(c);
-                                        }
-                                    } else {
-                                        s.sidebar_resizing = true;
-                                        s.sidebar_resize_anchor =
-                                            Some((f32::from(ev.position.x), s.sidebar_width));
-                                    }
-                                    c.notify();
-                                }),
-                            )
+                            .left(px(sidebar_w))
+                            .w(px(1.))
                             .child(
-                                div()
-                                    .w(px(if divider_active { 2. } else { 0. }))
-                                    .h_full()
-                                    .bg(divider_color),
+                                resize_handle::<(), ResizeDragPlaceholder>(
+                                    "sidebar-resize-handle",
+                                    Axis::Horizontal,
+                                )
+                                .on_hover(cx.listener(|s, hovered: &bool, _, c| {
+                                    if s.sidebar_resize_hover != *hovered {
+                                        s.sidebar_resize_hover = *hovered;
+                                        c.notify();
+                                    }
+                                }))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|s, ev: &MouseDownEvent, _, c| {
+                                        c.stop_propagation();
+                                        if ev.click_count >= 2 {
+                                            let def = crate::preferences::SIDEBAR_WIDTH_DEFAULT;
+                                            s.sidebar_resizing = false;
+                                            s.sidebar_resize_anchor = None;
+                                            s.sidebar_width = f32::from(def);
+                                            if s.prefs.sidebar_width != def {
+                                                s.prefs.sidebar_width = def;
+                                                s.persist_preferences(c);
+                                            }
+                                        } else {
+                                            s.sidebar_resizing = true;
+                                            s.sidebar_resize_anchor =
+                                                Some((f32::from(ev.position.x), s.sidebar_width));
+                                        }
+                                        c.notify();
+                                    }),
+                                ),
                             ),
                     )
                 },
@@ -2804,72 +3081,77 @@ impl Render for Workbench {
                     && !has_panel
                     && ai_drawer_w > 0.5,
                 |d| {
-                    let divider_active = self.ai_drawer_resizing || self.ai_drawer_resize_hover;
-                    let divider_color: Hsla = if self.ai_drawer_resizing {
-                        rgb(p.accent).into()
-                    } else if self.ai_drawer_resize_hover {
-                        Hsla {
-                            a: if p.dark { 0.58 } else { 0.52 },
-                            ..rgb(p.muted).into()
-                        }
-                    } else {
-                        transparent_black()
-                    };
                     d.child(
                         div()
-                            .id("ai-drawer-resize-handle")
                             .absolute()
                             .top(px(38.))
                             .bottom(px(26.))
-                            .right(px(ai_drawer_w - 3.5))
-                            .w(px(7.))
-                            .cursor_col_resize()
-                            .flex()
-                            .justify_center()
-                            .on_hover(cx.listener(|s, hovered: &bool, _, c| {
-                                if s.ai_drawer_resize_hover != *hovered {
-                                    s.ai_drawer_resize_hover = *hovered;
-                                    c.notify();
-                                }
-                            }))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|s, ev: &MouseDownEvent, _, c| {
-                                    c.stop_propagation();
-                                    if ev.click_count >= 2 {
-                                        s.ai_drawer_resizing = false;
-                                        s.ai_drawer_resize_anchor = None;
-                                        s.ai_drawer_width =
-                                            super::ai_drawer::AI_DRAWER_WIDTH_DEFAULT;
-                                    } else {
-                                        s.ai_drawer_resizing = true;
-                                        s.ai_drawer_resize_anchor =
-                                            Some((f32::from(ev.position.x), s.ai_drawer_width));
-                                    }
-                                    c.notify();
-                                }),
-                            )
+                            .right(px(ai_drawer_w))
+                            .w(px(1.))
                             .child(
-                                div()
-                                    .w(px(if divider_active { 2. } else { 0. }))
-                                    .h_full()
-                                    .bg(divider_color),
+                                resize_handle::<(), ResizeDragPlaceholder>(
+                                    "ai-drawer-resize-handle",
+                                    Axis::Horizontal,
+                                )
+                                .on_hover(cx.listener(|s, hovered: &bool, _, c| {
+                                    if s.ai_drawer_resize_hover != *hovered {
+                                        s.ai_drawer_resize_hover = *hovered;
+                                        c.notify();
+                                    }
+                                }))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|s, ev: &MouseDownEvent, _, c| {
+                                        c.stop_propagation();
+                                        if ev.click_count >= 2 {
+                                            s.ai_drawer_resizing = false;
+                                            s.ai_drawer_resize_anchor = None;
+                                            s.ai_drawer_width =
+                                                super::ai_drawer::AI_DRAWER_WIDTH_DEFAULT;
+                                        } else {
+                                            s.ai_drawer_resizing = true;
+                                            s.ai_drawer_resize_anchor =
+                                                Some((f32::from(ev.position.x), s.ai_drawer_width));
+                                        }
+                                        c.notify();
+                                    }),
+                                ),
                             ),
                     )
                 },
             )
             .when_some(self.notice.clone().filter(|_| !has_panel), |d, msg| {
-                let tone = if msg.contains("失败")
-                    || msg.contains("无法")
-                    || msg.contains("错误")
-                    || msg.contains("无效")
-                    || msg.contains("异常")
-                {
+                let lower = msg.to_ascii_lowercase();
+                let tone = if super::workbench::notice_looks_like_error(&msg) {
                     FeedbackTone::Error
-                } else if msg.contains("回退") || msg.contains("冲突") || msg.contains("未保存")
+                } else if msg.contains("回退")
+                    || msg.contains("冲突")
+                    || msg.contains("衝突")
+                    || msg.contains("未保存")
+                    || msg.contains("未儲存")
+                    || msg.contains("미저장")
+                    || lower.contains("unsaved")
+                    || lower.contains("conflict")
+                    || lower.contains("fallback")
                 {
                     FeedbackTone::Warning
-                } else if msg.contains("已") || msg.contains("成功") || msg.contains("恢复") {
+                } else if msg.contains("已")
+                    || msg.contains("成功")
+                    || msg.contains("恢复")
+                    || msg.contains("復原")
+                    || msg.contains("しました")
+                    || msg.contains("완료")
+                    || msg.contains("했습니다")
+                    || lower.contains("copied")
+                    || lower.contains("saved")
+                    || lower.contains("exported")
+                    || lower.contains("restored")
+                    || lower.contains("created")
+                    || lower.contains("renamed")
+                    || lower.contains("deleted")
+                    || lower.contains("uploaded")
+                    || lower.contains("reloaded")
+                {
                     FeedbackTone::Success
                 } else {
                     FeedbackTone::Info

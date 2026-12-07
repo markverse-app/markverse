@@ -213,6 +213,53 @@ pub fn default_serif_font(cx: &App) -> SharedString {
     }
 }
 
+/// Serif mathematical font with broad OpenType Math / Unicode symbol coverage
+/// (cached once per process so rendering many math atoms stays allocation-free).
+pub fn default_math_font(cx: &App) -> SharedString {
+    static MATH_FONT: OnceLock<SharedString> = OnceLock::new();
+    MATH_FONT
+        .get_or_init(|| {
+            let fallback = default_serif_font(cx);
+            if cfg!(target_os = "macos") {
+                first_installed_font(
+                    &[
+                        "STIX Two Math",
+                        "STIXGeneral",
+                        "Cambria Math",
+                        "Times New Roman",
+                        "Georgia",
+                    ],
+                    fallback.as_ref(),
+                    cx,
+                )
+            } else if cfg!(target_os = "windows") {
+                first_installed_font(
+                    &[
+                        "Cambria Math",
+                        "STIX Two Math",
+                        "Latin Modern Math",
+                        "Times New Roman",
+                        "Georgia",
+                    ],
+                    fallback.as_ref(),
+                    cx,
+                )
+            } else {
+                first_installed_font(
+                    &[
+                        "STIX Two Math",
+                        "Latin Modern Math",
+                        "DejaVu Serif",
+                        "Noto Serif",
+                    ],
+                    fallback.as_ref(),
+                    cx,
+                )
+            }
+        })
+        .clone()
+}
+
 pub fn resolve_ui_font(preferred: &str, cx: &App) -> SharedString {
     if is_font_installed(preferred, cx) {
         SharedString::from(preferred.to_owned())
@@ -1195,8 +1242,10 @@ impl Palette {
             c.scrollbar_thumb = scrollbar_thumb;
             c.scrollbar_thumb_hover = scrollbar_thumb_hover;
 
+            c.group_box = rgb(self.rail).into();
+            c.group_box_foreground = rgb(self.ink).into();
             c.switch = rgb(self.edge).into();
-            c.switch_thumb = rgb(floating.paper).into();
+            c.switch_thumb = rgb(if self.dark { floating.ink } else { 0xffffff }).into();
             c.slider_bar = rgb(self.accent).into();
             c.slider_thumb = rgb(floating.paper).into();
         });

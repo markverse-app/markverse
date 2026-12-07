@@ -574,3 +574,57 @@ fn mve1_multi_op_surgical_edit_keeps_untouched_blocks_byte_identical_and_undoes_
     assert!(sys.contains("资深后端架构师"));
     assert!(sys.contains("Mode: IN-PLACE MARKDOWN EDIT (MVE-1)."));
 }
+
+#[test]
+fn math_paste_select_all_and_copy_work_across_all_blocks() {
+    // 1. Pasting single-line inline math, single-line `$$ ... $$`, and ChatGPT `\[...\]`/`\(...\)`
+    let mut e1 = ProseEngine::from_markdown("");
+    assert!(e1.paste_text("给定 \\( n+1 \\) 个点与 $E = mc^2$"));
+    let md1 = e1.to_markdown();
+    assert!(md1.contains("$n+1$"), "normalized \\(...\\): {md1}");
+    assert!(md1.contains("$E = mc^2$"), "preserved inline math: {md1}");
+
+    let mut e2 = ProseEngine::from_markdown("");
+    assert!(e2.paste_text("$$ R_n(x) = \\frac{f^{(n+1)}(\\xi)}{(n+1)!} $$"));
+    assert!(
+        e2.doc().child(0).text_content().contains("R_n(x)"),
+        "single-line $$ ... $$ should parse cleanly"
+    );
+
+    let mut e3 = ProseEngine::from_markdown("");
+    assert!(e3.paste_text("\\[\nL(x) = \\sum_{i=0}^{n} y_i \\ell_i(x)\n\\]"));
+    assert_eq!(e3.doc().child(0).ty().name(), "codeBlock");
+    assert_eq!(
+        e3.doc()
+            .child(0)
+            .attrs()
+            .get("raw")
+            .and_then(|v| v.as_str()),
+        Some("math")
+    );
+
+    // 2. Ctrl+A (`select_all`) selects every block including trailing math/code blocks,
+    // and `selected_markdown()` returns the full lossless Markdown.
+    let full = "# 标题\n\n给定 $n+1$ 个点。\n\n---\n\n$$\nR_n(x) = f(x) - L(x)\n$$\n";
+    let mut e4 = ProseEngine::from_markdown(full);
+    assert!(e4.select_all());
+    let mut pos = 0usize;
+    for i in 0..e4.doc().child_count() {
+        let child = e4.doc().child(i);
+        assert!(
+            e4.is_block_selected(pos),
+            "block {i} ({}) must be marked selected on Ctrl+A",
+            child.ty().name()
+        );
+        pos += child.node_size();
+    }
+    let copied_all = e4.selected_markdown();
+    assert_eq!(copied_all, full);
+
+    // 3. Selecting the entire contents of a `$$ ... $$` math block copies with `$$ ... $$`
+    // so pasting it elsewhere renders as a math block immediately.
+    let mut e5 = ProseEngine::from_markdown("$$\nE = mc^2\n$$\n");
+    assert!(e5.select_text_match("E = mc^2", 0));
+    let copied_math = e5.selected_markdown();
+    assert_eq!(copied_math, "$$\nE = mc^2\n$$");
+}

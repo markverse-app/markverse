@@ -1,10 +1,10 @@
-use super::{MOTION_FAST, UiKbd, UiPopover};
+use super::{UiKbd, UiPopover};
 use crate::desktop::{assets::icon, theme::Palette};
 use gpui_kit::{
-    base::motion::{self, Transition},
     component::{
-        Disableable, Sizable,
-        button::{Button, ButtonCustomVariant, ButtonVariants},
+        Disableable, Selectable, Sizable,
+        button::{Button, ButtonVariants},
+        separator::Separator,
     },
     prelude::*,
     *,
@@ -22,6 +22,11 @@ pub(crate) struct UiMenu {
 }
 
 impl UiMenu {
+    /// Standard width for right-click context menus that display trailing shortcuts.
+    pub const WIDTH_WITH_SHORTCUTS: f32 = 228.0;
+    /// Standard width for right-click context menus without shortcuts.
+    pub const WIDTH_COMPACT: f32 = 188.0;
+
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         title: impl Into<SharedString>,
@@ -98,7 +103,7 @@ pub(crate) enum MenuRowDensity {
     Compact,
 }
 
-/// Hairline horizontal separator inside `UiMenu`.
+/// Hairline horizontal separator inside `UiMenu` backed by GPUI Kit's [`Separator`].
 #[derive(IntoElement)]
 pub(crate) struct UiMenuSeparator {
     palette: Palette,
@@ -112,15 +117,10 @@ impl UiMenuSeparator {
 
 impl RenderOnce for UiMenuSeparator {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        div()
-            .h(px(1.))
-            .flex_shrink_0()
-            .my(px(4.))
-            .mx(px(8.))
-            .bg(Hsla {
-                a: 0.68,
-                ..rgb(self.palette.edge).into()
-            })
+        Separator::horizontal().my(px(3.)).mx(px(6.)).color(Hsla {
+            a: 0.55,
+            ..rgb(self.palette.edge).into()
+        })
     }
 }
 
@@ -162,15 +162,17 @@ impl RenderOnce for UiMenuLabel {
             .w_full()
             .min_w_0()
             .flex_shrink_0()
-            .px(px(9.))
-            .pt(px(if self.first { 3. } else { 6. }))
+            .px(px(8.))
+            .pt(px(if self.first { 3. } else { 5. }))
             .pb(px(3.))
-            .text_size(px(11.5))
-            .font_weight(FontWeight::NORMAL)
+            .text_size(px(11.))
+            .font_weight(FontWeight::MEDIUM)
             .text_color(Hsla {
-                a: 0.76,
+                a: 0.72,
                 ..rgb(p.muted).into()
             })
+            .overflow_hidden()
+            .whitespace_nowrap()
             .text_ellipsis();
         if let Some(id) = self.id {
             base.id(id)
@@ -183,8 +185,9 @@ impl RenderOnce for UiMenuLabel {
     }
 }
 
-/// MarkVerse unified menu row supporting leading icon, checked state,
-/// keyboard highlight, danger tone, disabled state, and trailing `UiKbd` badge.
+/// MarkVerse unified menu row backed by GPUI Kit's native ghost [`Button`],
+/// supporting leading icon, checked state, keyboard highlight, danger tone,
+/// disabled state, and trailing `UiKbd` badge.
 #[derive(IntoElement)]
 pub(crate) struct UiMenuRow {
     id: ElementId,
@@ -287,149 +290,104 @@ impl UiMenuRow {
 }
 
 impl RenderOnce for UiMenuRow {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let p = self.palette;
-        let ch = |name: &str| ElementId::NamedChild(self.id.clone().into(), name.to_owned().into());
-        let hover_state = window.use_keyed_state(ch("hov"), cx, |_, _| false);
-        let hovered = *hover_state.read(cx);
-
         let (height, pad_x, gap, radius, font_sz, icon_sz) = match self.density {
-            MenuRowDensity::Standard => (36.0_f32, 9.0_f32, 9.0_f32, 6.5_f32, 13.0_f32, 15.0_f32),
-            MenuRowDensity::Compact => (30.0_f32, 8.0_f32, 8.0_f32, 6.0_f32, 12.5_f32, 14.0_f32),
+            MenuRowDensity::Standard => (34.0_f32, 9.0_f32, 8.0_f32, 6.0_f32, 12.5_f32, 14.5_f32),
+            MenuRowDensity::Compact => (28.0_f32, 8.0_f32, 8.0_f32, 5.5_f32, 12.0_f32, 13.5_f32),
         };
 
-        let active_vis = !self.disabled && (self.highlighted || hovered);
-        let clear = Hsla {
-            a: 0.,
-            ..Hsla::from(rgb(p.hover))
-        };
         let danger_hex = p.danger();
-
-        let (bg_target, fg_target, icon_target): (Hsla, Hsla, Hsla) = if self.danger {
-            let bg = if active_vis {
-                Hsla {
-                    a: if p.dark { 0.20 } else { 0.10 },
-                    ..rgb(danger_hex).into()
-                }
-            } else {
-                clear
-            };
-            let fg: Hsla = rgb(danger_hex).into();
-            (bg, fg, fg)
-        } else {
-            let bg = if active_vis {
-                if self.checked {
-                    p.accent_soft(if p.dark { 0.24 } else { 0.14 })
-                } else {
-                    rgb(p.hover).into()
-                }
-            } else if self.checked {
-                p.accent_soft(if p.dark { 0.15 } else { 0.08 })
-            } else {
-                clear
-            };
-            let fg: Hsla = rgb(p.ink).into();
-            let ic: Hsla = if self.checked || active_vis {
-                rgb(if self.checked { p.accent } else { p.ink }).into()
-            } else {
-                rgb(p.muted).into()
-            };
-            (bg, fg, ic)
-        };
-
-        let bg = motion::transition(
-            ch("bg"),
-            bg_target,
-            Transition::new(MOTION_FAST),
-            window,
-            cx,
-        );
-        let icon_fg = motion::transition(
-            ch("ic"),
-            icon_target,
-            Transition::new(MOTION_FAST),
-            window,
-            cx,
-        );
-
-        let pressed_bg: Hsla = if self.danger {
-            Hsla {
-                a: if p.dark { 0.28 } else { 0.16 },
-                ..rgb(danger_hex).into()
-            }
-        } else {
-            rgb(p.pressed).into()
-        };
-
+        let active_vis = !self.disabled && self.highlighted;
         let shown_icon = if self.checked {
             Some("check")
         } else {
             self.leading_icon
         };
+        let icon_fg: Hsla = if self.danger {
+            rgb(danger_hex).into()
+        } else if self.checked {
+            rgb(p.accent).into()
+        } else if active_vis {
+            rgb(p.ink).into()
+        } else {
+            rgb(p.muted).into()
+        };
         let compact_kbd = matches!(self.density, MenuRowDensity::Compact);
 
-        let mut btn = Button::new(self.id.clone())
+        let mut btn = Button::new(self.id)
+            .ghost()
             .h(px(height))
-            .w_full()
+            .when(self.flex_fill, |b| b.flex_1().min_w_0())
+            .when(!self.flex_fill, |b| b.w_full())
             .px(px(pad_x))
             .rounded(px(radius))
             .justify_start()
             .disabled(self.disabled)
+            .selected(active_vis)
             .accessibility_label(self.label.clone())
-            .when_some(self.tooltip, |b, tip| b.tooltip(tip))
-            .custom(
-                ButtonCustomVariant::new(cx)
-                    .color(bg)
-                    .foreground(fg_target)
-                    .hover(bg)
-                    .active(pressed_bg),
-            )
-            .bg(bg)
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(gap))
-                    .text_size(px(font_sz))
-                    .font_weight(FontWeight::NORMAL)
-                    .when_some(shown_icon, |d, name| {
-                        d.child(
-                            div()
-                                .size(px(icon_sz))
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_color(icon_fg)
-                                .child(icon(name).with_size(px(icon_sz))),
-                        )
-                    })
-                    .child(div().flex_1().min_w_0().text_ellipsis().child(self.label))
-                    .when_some(self.shortcut, |d, key| {
-                        let kbd = UiKbd::new(key, p).active(active_vis);
-                        d.child(if compact_kbd { kbd.compact() } else { kbd })
-                    }),
-            );
+            .when_some(self.tooltip, |b, tip| b.tooltip(tip));
+
+        if self.danger {
+            btn = btn.text_color(rgb(danger_hex)).when(active_vis, |b| {
+                b.bg(Hsla {
+                    a: if p.dark { 0.20 } else { 0.10 },
+                    ..rgb(danger_hex).into()
+                })
+            });
+        } else if self.checked {
+            btn = btn.bg(p.accent_soft(if active_vis {
+                if p.dark { 0.24 } else { 0.14 }
+            } else if p.dark {
+                0.15
+            } else {
+                0.08
+            }));
+        }
+
+        btn = btn.child(
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(gap))
+                .text_size(px(font_sz))
+                .font_weight(FontWeight::NORMAL)
+                .when_some(shown_icon, |d, name| {
+                    d.child(
+                        div()
+                            .size(px(icon_sz))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(icon_fg)
+                            .child(icon(name).with_size(px(icon_sz))),
+                    )
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(self.label),
+                )
+                .when_some(self.shortcut, |d, key| {
+                    let kbd = UiKbd::new(key, p).active(active_vis);
+                    d.child(if compact_kbd { kbd.compact() } else { kbd })
+                }),
+        );
 
         if let Some(handler) = self.on_click {
             btn = btn.on_click(move |ev, w, c| handler(ev, w, c));
         }
+        if let Some(handler) = self.on_hover {
+            btn = btn.on_hover(move |hovered, w, c| handler(hovered, w, c));
+        }
 
-        let external_hover = self.on_hover;
-        div()
-            .id(ch("wrap"))
-            .when(self.flex_fill, |d| d.flex_1().min_w_0())
-            .when(!self.flex_fill, |d| d.w_full())
-            .when(self.disabled, |d| d.opacity(0.45))
-            .on_hover(move |is_hovered, w, c| {
-                hover_state.update(c, |s, _| *s = *is_hovered);
-                if let Some(ref cb) = external_hover {
-                    cb(is_hovered, w, c);
-                }
-                w.refresh();
-            })
-            .child(btn)
+        btn
     }
 }

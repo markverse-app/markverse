@@ -19,24 +19,23 @@ launcher=markverse
 if [ "$preview" = 1 ]; then name="MarkVerse GPUI Preview"; identifier=dev.markverse.writing-preview; fi
 bundle="$repo_dir/build/$name.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources/Licenses"
-cp "target/$profile/markverse" "$bundle/Contents/MacOS/markverse-bin"
 cp resources/icon.png "$bundle/Contents/Resources/icon.png"
 cp LICENSE THIRD_PARTY.md THIRD_PARTY_NOTICES.md NOTICE "$bundle/Contents/Resources/Licenses/"
 cp LICENSES/* "$bundle/Contents/Resources/Licenses/"
 if [ "$preview" = 1 ]; then
+    cp "target/$profile/markverse" "$bundle/Contents/MacOS/markverse-bin"
     cat > "$bundle/Contents/MacOS/$launcher" <<'LAUNCHER'
 #!/bin/sh
 bundle_bin=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 exec "$bundle_bin/markverse-bin" --preview
 LAUNCHER
+    chmod +x "$bundle/Contents/MacOS/$launcher"
 else
-    cat > "$bundle/Contents/MacOS/$launcher" <<'LAUNCHER'
-#!/bin/sh
-bundle_bin=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-exec "$bundle_bin/markverse-bin" "$@"
-LAUNCHER
+    # Use the native Mach-O binary directly as CFBundleExecutable so Launch Services,
+    # Finder "Open With" / double-click Apple Events, and Dock identity work reliably.
+    cp "target/$profile/markverse" "$bundle/Contents/MacOS/$launcher"
+    chmod +x "$bundle/Contents/MacOS/$launcher"
 fi
-chmod +x "$bundle/Contents/MacOS/$launcher"
 icon=icon.png
 if command -v iconutil >/dev/null 2>&1 && command -v sips >/dev/null 2>&1; then
     iconset="$repo_dir/build/MarkVerse.iconset"
@@ -65,20 +64,21 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 PLIST
 if [ "$preview" = 0 ]; then
-    cat >> "$bundle/Contents/Info.plist" <<'PLIST'
+    cat >> "$bundle/Contents/Info.plist" <<PLIST
 <key>CFBundleDocumentTypes</key><array><dict>
 <key>CFBundleTypeName</key><string>Markdown Document</string>
 <key>CFBundleTypeRole</key><string>Editor</string>
 <key>LSHandlerRank</key><string>Alternate</string>
+<key>CFBundleTypeIconFile</key><string>$icon</string>
 <key>LSItemContentTypes</key><array><string>net.daringfireball.markdown</string></array>
-<key>CFBundleTypeExtensions</key><array><string>md</string><string>markdown</string></array>
+<key>CFBundleTypeExtensions</key><array><string>md</string><string>markdown</string><string>mdown</string><string>mkd</string><string>mdx</string></array>
 </dict></array>
 <key>UTImportedTypeDeclarations</key><array><dict>
 <key>UTTypeIdentifier</key><string>net.daringfireball.markdown</string>
 <key>UTTypeDescription</key><string>Markdown Document</string>
 <key>UTTypeConformsTo</key><array><string>public.plain-text</string></array>
 <key>UTTypeTagSpecification</key><dict>
-<key>public.filename-extension</key><array><string>md</string><string>markdown</string></array>
+<key>public.filename-extension</key><array><string>md</string><string>markdown</string><string>mdown</string><string>mkd</string><string>mdx</string></array>
 <key>public.mime-type</key><string>text/markdown</string>
 </dict></dict></array>
 PLIST

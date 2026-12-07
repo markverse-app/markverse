@@ -16,7 +16,7 @@
 
 <p>
   <a href="https://github.com/markverse-app/markverse/actions/workflows/rust.yml"><img src="https://github.com/markverse-app/markverse/actions/workflows/rust.yml/badge.svg" alt="CI" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-2f6398.svg" alt="Apache-2.0 License" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-2f6398.svg" alt="MIT License" /></a>
   <a href="rust-toolchain.toml"><img src="https://img.shields.io/badge/Rust-1.100-b45309.svg?logo=rust&logoColor=white" alt="Rust 1.100" /></a>
   <img src="https://img.shields.io/badge/macOS%20%7C%20Windows%20%7C%20Linux-555555.svg" alt="Platforms" />
   <a href="https://cnb.cool/xddcode/markverse"><img src="https://img.shields.io/badge/CNB-Mirror-F76945.svg" alt="CNB Mirror" /></a>
@@ -150,4 +150,4 @@ Platform prerequisites and packaging scripts (`scripts/bundle-macos.sh`, `script
 
 ## License
 
-Licensed under [Apache-2.0](LICENSE). See [NOTICE](NOTICE), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), and [THIRD_PARTY.md](THIRD_PARTY.md). The MarkVerse name and logo are not licensed under Apache-2.0.
+Licensed under [MIT](LICENSE). See [NOTICE](NOTICE), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), and [THIRD_PARTY.md](THIRD_PARTY.md). The MarkVerse name and logo are not licensed under MIT.

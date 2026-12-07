@@ -50,7 +50,15 @@ impl InlineAiAction {
     /// Context-aware smart quick chips (max 4) tailored to `original_text` so
     /// the unified command bar stays calm while surfacing the most relevant actions.
     pub fn smart_chips_for(original_text: &str) -> Vec<(Self, &'static str)> {
-        let mut chips = vec![(Self::AutoOptimize, "智能优化")];
+        Self::smart_chips_for_lang(original_text, crate::preferences::UiLanguage::ZhCn)
+    }
+
+    pub fn smart_chips_for_lang(
+        original_text: &str,
+        ui_lang: crate::preferences::UiLanguage,
+    ) -> Vec<(Self, &'static str)> {
+        let t = crate::i18n::t(ui_lang);
+        let mut chips = vec![(Self::AutoOptimize, t.inline_ai_action_smart)];
         let has_dirty_indent = original_text.lines().any(|l| {
             l.starts_with('\u{3000}')
                 || l.starts_with('\u{00A0}')
@@ -63,27 +71,42 @@ impl InlineAiAction {
         let char_count = original_text.chars().count();
 
         if has_dirty_indent || original_text.lines().count() >= 3 {
-            chips.push((Self::Format, "洗稿排版"));
+            chips.push((Self::Format, t.inline_ai_action_format));
         }
         if lang == "en" {
-            chips.push((Self::Translate, "译为中文"));
+            chips.push((Self::Translate, t.inline_ai_chip_to_zh));
         }
         if char_count >= 120 {
-            chips.push((Self::Condense, "精简提炼"));
+            chips.push((Self::Condense, t.inline_ai_action_condense));
         } else if chips.len() < 4 {
-            chips.push((Self::Expand, "扩写细节"));
+            chips.push((Self::Expand, t.inline_ai_action_expand));
         }
         if lang != "en" && chips.len() < 4 {
-            chips.push((Self::Translate, "译为英文"));
+            chips.push((Self::Translate, t.inline_ai_chip_to_en));
         }
         if chips.len() < 4 {
-            chips.push((Self::Condense, "精简"));
+            chips.push((Self::Condense, t.inline_ai_chip_condense_short));
         }
         if chips.len() < 4 {
-            chips.push((Self::Fix, "纠错"));
+            chips.push((Self::Fix, t.inline_ai_chip_fix_short));
         }
         chips.truncate(4);
         chips
+    }
+
+    pub fn label_for(&self, lang: crate::preferences::UiLanguage) -> &str {
+        let t = crate::i18n::t(lang);
+        match self {
+            Self::AutoOptimize => t.inline_ai_action_smart,
+            Self::Polish => t.inline_ai_action_polish,
+            Self::Condense => t.inline_ai_action_condense,
+            Self::Expand => t.inline_ai_action_expand,
+            Self::Format => t.inline_ai_action_format,
+            Self::Translate => t.inline_ai_action_translate,
+            Self::Fix => t.inline_ai_action_fix_grammar,
+            Self::Draft => t.inline_ai_action_draft,
+            Self::Custom(s) => s.as_str(),
+        }
     }
 
     pub fn label_zh(&self) -> &str {

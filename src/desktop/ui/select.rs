@@ -1,13 +1,9 @@
-use super::{MOTION_FAST, UiTextField};
-use crate::desktop::{
-    assets::icon,
-    theme::{Palette, mix_rgb},
-};
+use super::UiTextField;
+use crate::desktop::{assets::icon, theme::Palette};
 use gpui_kit::{
-    base::motion::{self, Transition},
     component::{
-        Sizable,
-        button::{Button, ButtonCustomVariant, ButtonVariants},
+        ActiveTheme, Selectable, Sizable,
+        button::{Button, ButtonVariants},
         input::InputState,
         scroll::ScrollableElement,
     },
@@ -31,7 +27,8 @@ pub(crate) enum SelectEntry {
     Hint(SharedString),
 }
 
-/// Anchored trigger button for `UiSelectPopover`. Records its painted bounds
+/// Anchored trigger button for `UiSelectPopover` backed by GPUI Kit's native
+/// outline [`Button`] with `.open(open)` state. Records its painted bounds
 /// into `anchor_bounds` so the floating popover aligns cleanly without ever
 /// pushing layout or being clipped by parent scroll containers.
 #[derive(IntoElement)]
@@ -85,53 +82,14 @@ impl UiSelectTrigger {
 impl RenderOnce for UiSelectTrigger {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = self.palette;
-        let ch = |name: &str| ElementId::NamedChild(self.id.clone().into(), name.to_owned().into());
-        let hover_state = window.use_keyed_state(ch("hov"), cx, |_, _| false);
-        let hovered = *hover_state.read(cx);
-
-        let border_target: Hsla = if self.open {
-            rgb(p.accent).into()
-        } else if hovered {
-            rgb(mix_rgb(p.edge, p.muted, 0.28)).into()
-        } else {
-            rgb(p.edge).into()
-        };
-        let halo_target: Hsla = if self.open {
-            p.accent_soft(if p.dark { 0.24 } else { 0.15 })
-        } else {
-            Hsla {
-                a: 0.,
-                ..rgb(p.accent).into()
-            }
-        };
-        let bg_target: Hsla = if hovered && !self.open {
-            rgb(p.hover).into()
-        } else {
-            rgb(p.paper).into()
-        };
-
-        let border = motion::transition(
-            ch("bd"),
-            border_target,
-            Transition::new(MOTION_FAST),
+        let chev_id = ElementId::NamedChild(self.id.clone().into(), "chev".into());
+        let chev_t = gpui_kit::base::spring(
+            chev_id,
+            if self.open { 1.0_f32 } else { 0.0_f32 },
+            cx.theme().motion_tokens().spring_control,
             window,
             cx,
         );
-        let halo = motion::transition(
-            ch("halo"),
-            halo_target,
-            Transition::new(MOTION_FAST),
-            window,
-            cx,
-        );
-        let bg = motion::transition(
-            ch("bg"),
-            bg_target,
-            Transition::new(MOTION_FAST),
-            window,
-            cx,
-        );
-
         let bounds_cell = self.anchor_bounds.clone();
         let bounds_probe = canvas(
             move |bounds, _, _| {
@@ -142,22 +100,15 @@ impl RenderOnce for UiSelectTrigger {
         .absolute()
         .inset_0();
 
-        let mut btn = Button::new(self.id.clone())
+        let mut btn = Button::new(self.id)
+            .outline()
+            .open(self.open)
             .w(px(self.width))
             .h(px(32.))
             .px(px(10.))
             .rounded(px(8.))
-            .border_1()
-            .border_color(border)
             .shadow_xs()
-            .custom(
-                ButtonCustomVariant::new(cx)
-                    .color(bg)
-                    .foreground(rgb(p.ink).into())
-                    .hover(bg)
-                    .active(rgb(p.pressed).into()),
-            )
-            .bg(bg)
+            .when(self.open, |b| b.border_color(rgb(p.accent)))
             .child(
                 div()
                     .w_full()
@@ -180,25 +131,16 @@ impl RenderOnce for UiSelectTrigger {
                         div()
                             .flex_shrink_0()
                             .text_color(rgb(if self.open { p.accent } else { p.muted }))
-                            .child(icon("chevron").with_size(px(13.))),
+                            .child(icon("chevron").with_size(px(13.)).transform(
+                                Transformation::rotate(radians(chev_t * std::f32::consts::PI)),
+                            )),
                     ),
             );
         if let Some(cb) = self.on_toggle {
             btn = btn.on_click(move |ev, w, c| cb(ev, w, c));
         }
 
-        div()
-            .id(ch("wrap"))
-            .relative()
-            .p(px(2.))
-            .rounded(px(10.))
-            .bg(halo)
-            .on_hover(move |is_hovered, w, c| {
-                hover_state.update(c, |s, _| *s = *is_hovered);
-                w.refresh();
-            })
-            .child(bounds_probe)
-            .child(btn)
+        div().relative().child(bounds_probe).child(btn)
     }
 }
 
@@ -257,7 +199,7 @@ impl UiSelectPopover {
 }
 
 impl RenderOnce for UiSelectPopover {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let p = self.palette;
         let viewport = window.viewport_size();
         let pop_w = self.width.max(f32::from(self.anchor.size.width));
@@ -338,33 +280,18 @@ impl RenderOnce for UiSelectPopover {
                     let is_highlighted = item_index == self.highlighted;
                     let idx = item_index;
                     item_index += 1;
-                    let row_bg: Hsla = if selected {
-                        p.accent_soft(if p.dark { 0.22 } else { 0.11 })
-                    } else if is_highlighted {
-                        rgb(p.hover).into()
-                    } else {
-                        transparent_black()
-                    };
-                    let hover_bg: Hsla = if selected {
-                        p.accent_soft(if p.dark { 0.28 } else { 0.16 })
-                    } else {
-                        rgb(p.hover).into()
-                    };
                     list = list.child(
                         Button::new(("select-opt", idx))
+                            .ghost()
                             .h(px(32.))
                             .w_full()
                             .px(px(9.))
                             .rounded(px(6.5))
                             .justify_start()
-                            .custom(
-                                ButtonCustomVariant::new(cx)
-                                    .color(row_bg)
-                                    .foreground(rgb(p.ink).into())
-                                    .hover(hover_bg)
-                                    .active(rgb(p.pressed).into()),
-                            )
-                            .bg(row_bg)
+                            .selected(is_highlighted && !selected)
+                            .when(selected, |b| {
+                                b.bg(p.accent_soft(if p.dark { 0.22 } else { 0.11 }))
+                            })
                             .child(
                                 div()
                                     .w_full()
