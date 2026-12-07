@@ -2433,13 +2433,24 @@ impl Workbench {
                             .justify_between()
                             .gap(px(8.))
                             .child(
-                                Button::new(("upd-rel-toggle", idx))
-                                    .ghost()
+                                div()
+                                    .id(("upd-rel-toggle", idx))
                                     .flex_1()
                                     .min_w_0()
                                     .h(px(28.))
                                     .px(px(4.))
+                                    .rounded(px(6.))
+                                    .cursor_pointer()
+                                    .hover(move |s| {
+                                        s.bg(Hsla {
+                                            a: if fp.dark { 0.08 } else { 0.04 },
+                                            ..rgb(fp.ink).into()
+                                        })
+                                    })
+                                    .flex()
+                                    .items_center()
                                     .justify_start()
+                                    .gap(px(7.))
                                     .on_click(cx.listener(move |s, _, _, c| {
                                         if s.update.expanded_tag.as_deref() == Some(&tag_toggle) {
                                             s.update.expanded_tag = None;
@@ -2449,71 +2460,63 @@ impl Workbench {
                                         c.notify();
                                     }))
                                     .child(
+                                        div().flex_shrink_0().text_color(rgb(fp.muted)).child(
+                                            icon(if is_open { "chevron" } else { "chevron-right" })
+                                                .with_size(px(13.)),
+                                        ),
+                                    )
+                                    .child(
                                         div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(7.))
-                                            .child(
-                                                div()
-                                                    .text_size(px(11.))
-                                                    .text_color(rgb(fp.muted))
-                                                    .child(if is_open { "▾" } else { "▸" }),
-                                            )
-                                            .child(
-                                                div()
-                                                    .font_family(
-                                                        cx.theme().mono_font_family.clone(),
-                                                    )
-                                                    .text_size(px(12.5))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(rgb(fp.ink))
-                                                    .child(rel.tag_name.clone()),
-                                            )
-                                            .when(is_latest, |d| {
-                                                d.child(
-                                                    div()
-                                                        .px(px(6.))
-                                                        .py(px(1.))
-                                                        .rounded_full()
-                                                        .bg(rgb(fp.ink))
-                                                        .text_size(px(10.))
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(rgb(fp.paper))
-                                                        .child("NEW"),
-                                                )
-                                            })
-                                            .when(is_current, |d| {
-                                                d.child(
-                                                    div()
-                                                        .px(px(6.))
-                                                        .py(px(1.))
-                                                        .rounded_full()
-                                                        .bg(fp.accent_soft(if fp.dark {
-                                                            0.24
-                                                        } else {
-                                                            0.14
-                                                        }))
-                                                        .text_size(px(10.))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(rgb(fp.accent))
-                                                        .child(t.upd_badge_current),
-                                                )
-                                            })
-                                            .when(rel.prerelease, |d| {
-                                                d.child(
-                                                    div()
-                                                        .px(px(6.))
-                                                        .py(px(1.))
-                                                        .rounded_full()
-                                                        .bg(rgb(fp.rail))
-                                                        .border_1()
-                                                        .border_color(rgb(fp.edge))
-                                                        .text_size(px(10.))
-                                                        .text_color(rgb(fp.muted))
-                                                        .child(t.upd_badge_beta),
-                                                )
-                                            }),
-                                    ),
+                                            .font_family(cx.theme().mono_font_family.clone())
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(fp.ink))
+                                            .child(rel.tag_name.clone()),
+                                    )
+                                    .when(is_latest, |d| {
+                                        d.child(
+                                            div()
+                                                .px(px(6.))
+                                                .py(px(1.))
+                                                .rounded_full()
+                                                .bg(rgb(fp.ink))
+                                                .text_size(px(10.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(fp.paper))
+                                                .child("NEW"),
+                                        )
+                                    })
+                                    .when(is_current, |d| {
+                                        d.child(
+                                            div()
+                                                .px(px(6.))
+                                                .py(px(1.))
+                                                .rounded_full()
+                                                .bg(fp.accent_soft(if fp.dark {
+                                                    0.24
+                                                } else {
+                                                    0.14
+                                                }))
+                                                .text_size(px(10.))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(rgb(fp.accent))
+                                                .child(t.upd_badge_current),
+                                        )
+                                    })
+                                    .when(rel.prerelease, |d| {
+                                        d.child(
+                                            div()
+                                                .px(px(6.))
+                                                .py(px(1.))
+                                                .rounded_full()
+                                                .bg(rgb(fp.rail))
+                                                .border_1()
+                                                .border_color(rgb(fp.edge))
+                                                .text_size(px(10.))
+                                                .text_color(rgb(fp.muted))
+                                                .child(t.upd_badge_beta),
+                                        )
+                                    }),
                             )
                             .child(
                                 div()
