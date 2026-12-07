@@ -1552,6 +1552,7 @@ fn render_inline_math_paragraph(
     let mono_font = cx.theme().mono_font_family.clone();
     let fs_f32 = f32::from(font_size);
 
+    let selected = writer.prose.is_block_selected(node_pos);
     let mut lines: Vec<Vec<AnyElement>> = vec![Vec::new()];
     let mut off = 0usize;
     let mut i = 0usize;
@@ -1570,9 +1571,18 @@ fn render_inline_math_paragraph(
                 .unwrap_or(text_color);
             if let Some(cur) = lines.last_mut() {
                 let scroll_id = node_pos.wrapping_mul(10007).wrapping_add(math_start);
-                cur.push(super::math_preview::render_inline_math(
-                    scroll_id, raw_math, fs_f32, ink, cx,
-                ));
+                let math_el =
+                    super::math_preview::render_inline_math(scroll_id, raw_math, fs_f32, ink, cx);
+                cur.push(if selected {
+                    div()
+                        .flex_shrink_0()
+                        .rounded(px(3.))
+                        .bg(p.selection_bg())
+                        .child(math_el)
+                        .into_any_element()
+                } else {
+                    math_el
+                });
             }
             continue;
         }
@@ -1619,7 +1629,9 @@ fn render_inline_math_paragraph(
                     .when(sp.italic, |d| d.italic())
                     .when(sp.underline || sp.link, |d| d.underline())
                     .when(sp.strike, |d| d.line_through());
-                if sp.code {
+                if selected {
+                    el = el.bg(p.selection_bg());
+                } else if sp.code {
                     el = el.px(px(4.)).rounded(px(4.)).bg(Hsla {
                         a: if p.dark { 0.65 } else { 0.80 },
                         ..rgb(p.rail).into()
@@ -1639,17 +1651,10 @@ fn render_inline_math_paragraph(
         }
     }
 
-    let selected = writer.prose.is_block_selected(node_pos);
     let mut box_el = div()
         .id(("inline-math-para", node_pos))
         .w_full()
         .py(px(if in_table { 0. } else { 1. }))
-        .when(selected, |d| {
-            d.px(px(4.))
-                .mx(px(-4.))
-                .rounded(px(4.))
-                .bg(p.selection_bg())
-        })
         .flex()
         .flex_col()
         .gap(px(2.))
@@ -3540,7 +3545,6 @@ fn render_block_node(
             }
             if raw_kind == Some("frontmatter") && !editing_raw {
                 let entries = parse_frontmatter_entries(&text);
-                let selected = writer.prose.is_block_selected(node_pos);
                 let mut card = div()
                     .id(("raw-block-preview", node_pos))
                     .w_full()
@@ -3548,11 +3552,7 @@ fn render_block_node(
                     .px(px(14.))
                     .py(px(10.))
                     .rounded(px(9.))
-                    .bg(if selected {
-                        p.selection_bg()
-                    } else {
-                        rgb(p.rail).into()
-                    })
+                    .bg(rgb(p.rail))
                     .border_1()
                     .border_color(Hsla {
                         a: 0.55,
@@ -3678,7 +3678,6 @@ fn render_block_node(
                 );
             }
             if raw_kind == Some("footnote") && !editing_raw {
-                let selected = writer.prose.is_block_selected(node_pos);
                 let trimmed = text.trim();
                 let (label, body) = trimmed
                     .split_once("]:")
@@ -3696,13 +3695,9 @@ fn render_block_node(
                     .px(px(12.))
                     .py(px(8.))
                     .rounded(px(7.))
-                    .bg(if selected {
-                        p.selection_bg()
-                    } else {
-                        Hsla {
-                            a: 0.42,
-                            ..rgb(p.rail).into()
-                        }
+                    .bg(Hsla {
+                        a: 0.42,
+                        ..rgb(p.rail).into()
                     })
                     .border_l_2()
                     .border_color(rgb(p.edge))
@@ -4704,21 +4699,15 @@ pub(super) fn render_image_card(
             .into_any_element();
     }
 
-    let sel = writer.prose.selection();
-    let in_range_selection = !sel.empty() && sel.from() <= node_pos && node_pos < sel.to();
     let card = div()
         .id(("pm-img", node_pos))
         .relative()
         .w_full()
         .my(px(12.))
         .p(px(12.))
-        .bg(if in_range_selection {
-            p.selection_bg()
-        } else {
-            Hsla {
-                a: if p.dark { 0.55 } else { 0.65 },
-                ..rgb(p.rail).into()
-            }
+        .bg(Hsla {
+            a: if p.dark { 0.55 } else { 0.65 },
+            ..rgb(p.rail).into()
         })
         .border_1()
         .border_color(Hsla {

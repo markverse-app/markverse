@@ -499,6 +499,7 @@ fn render_styled_runs(
     base_weight: FontWeight,
     align: HtmlAlign,
     dimmed: bool,
+    selected: bool,
     p: Palette,
     cx: &App,
 ) -> AnyElement {
@@ -555,7 +556,9 @@ fn render_styled_runs(
         if dimmed {
             color.a = 0.26;
         }
-        let background_color = if st.mark {
+        let background_color = if selected {
+            Some(p.selection_bg())
+        } else if st.mark {
             Some(Hsla {
                 a: if p.dark { 0.34 } else { 0.26 },
                 ..rgb(0xeab308).into()
@@ -717,18 +720,7 @@ pub(super) fn render_html_block_preview(
         cx,
     );
 
-    let selected = writer.prose.is_block_selected(node_pos);
     if writer.read_only {
-        if selected {
-            return div()
-                .mx(px(-6.))
-                .px(px(6.))
-                .py(px(4.))
-                .rounded(px(6.))
-                .bg(p.selection_bg())
-                .child(body)
-                .into_any_element();
-        }
         return body;
     }
 
@@ -741,7 +733,6 @@ pub(super) fn render_html_block_preview(
         .px(px(10.))
         .py(px(6.))
         .rounded(px(9.))
-        .when(selected, |d| d.bg(p.selection_bg()))
         .border_1()
         .border_color(gpui::transparent_black())
         .hover(move |s| {
@@ -932,6 +923,7 @@ fn render_inline_group(
     }
 
     if has_text {
+        let selected = writer.prose.is_block_selected(root_pos);
         group = group.child(render_styled_runs(
             text,
             spans,
@@ -939,6 +931,7 @@ fn render_inline_group(
             base_weight,
             align,
             dimmed,
+            selected,
             p,
             cx,
         ));

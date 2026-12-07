@@ -342,7 +342,6 @@ pub(super) fn render_mermaid_preview(
         }
     };
 
-    let selected = writer.prose.is_block_selected(node_pos);
     Some(
         div()
             .id(("mermaid-preview", node_pos))
@@ -353,11 +352,7 @@ pub(super) fn render_mermaid_preview(
             .px(px(16.))
             .py(px(14.))
             .rounded(px(9.))
-            .bg(if selected {
-                p.selection_bg()
-            } else {
-                rgb(p.rail).into()
-            })
+            .bg(rgb(p.rail))
             .border_1()
             .border_color(Hsla {
                 a: 0.55,

@@ -1660,6 +1660,7 @@ pub(super) fn render_math_block_preview(
         .items_center()
         .gap(px(10.));
 
+    let selected = writer.prose.is_block_selected(node_pos);
     if lines.is_empty() {
         body = body.child(
             div()
@@ -1677,12 +1678,18 @@ pub(super) fn render_math_block_preview(
                     .flex_row()
                     .justify_center()
                     .items_center()
-                    .child(render_node(line, &ctx)),
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .when(selected, |d| {
+                                d.px(px(4.)).py(px(1.)).rounded(px(3.)).bg(p.selection_bg())
+                            })
+                            .child(render_node(line, &ctx)),
+                    ),
             );
         }
     }
 
-    let selected = writer.prose.is_block_selected(node_pos);
     div()
         .id(("math-preview", node_pos))
         .group(group_id.clone())
@@ -1692,13 +1699,9 @@ pub(super) fn render_math_block_preview(
         .px(px(14.))
         .py(px(10.))
         .rounded(px(8.))
-        .bg(if selected {
-            p.selection_bg()
-        } else {
-            Hsla {
-                a: 0.28,
-                ..rgb(p.rail).into()
-            }
+        .bg(Hsla {
+            a: 0.28,
+            ..rgb(p.rail).into()
         })
         .border_1()
         .border_color(Hsla {
