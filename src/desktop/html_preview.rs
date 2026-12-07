@@ -556,7 +556,7 @@ fn render_styled_runs(
         if dimmed {
             color.a = 0.26;
         }
-        let background_color = if selected {
+        let background_color = if selected && align == HtmlAlign::Left {
             Some(p.selection_bg())
         } else if st.mark {
             Some(Hsla {
@@ -648,6 +648,9 @@ fn render_styled_runs(
         line_els.push(
             div()
                 .max_w_full()
+                .when(selected, |d| {
+                    d.px(px(3.)).rounded(px(3.)).bg(p.selection_bg())
+                })
                 .text_size(font_size)
                 .line_height(font_size * 1.62)
                 .when(align == HtmlAlign::Center, |d| d.text_center())
