@@ -2403,7 +2403,6 @@ impl Workbench {
                         let is_current = rel.version().is_some_and(|v| v == current_ver);
                         let is_latest = idx == 0;
                         let tag_toggle = rel.tag_name.clone();
-                        let rel_url = rel.html_url.clone();
                         let body_md = if rel.body.trim().is_empty() {
                             t.upd_no_notes.to_owned()
                         } else {
@@ -2518,34 +2517,15 @@ impl Workbench {
                                         )
                                     }),
                             )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .when(!rel.short_date().is_empty(), |d| {
-                                        d.child(
-                                            div()
-                                                .text_size(px(11.5))
-                                                .text_color(rgb(fp.muted))
-                                                .child(rel.short_date().to_owned()),
-                                        )
-                                    })
-                                    .child(
-                                        UiButton::new(
-                                            ("upd-rel-open", idx),
-                                            t.upd_open_release_page,
-                                            fp,
-                                        )
-                                        .scale(ButtonScale::Sm)
-                                        .tone(ButtonTone::Ghost)
-                                        .on_click(
-                                            cx.listener(move |_, _, _, c| {
-                                                c.open_url(&rel_url);
-                                            }),
-                                        ),
-                                    ),
-                            );
+                            .when(!rel.short_date().is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .pr(px(4.))
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(fp.muted))
+                                        .child(rel.short_date().to_owned()),
+                                )
+                            });
 
                         changelog_group = changelog_group.child(
                             div()
