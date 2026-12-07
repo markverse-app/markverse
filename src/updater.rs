@@ -2,7 +2,7 @@
 //!
 //! Supports dual update channels:
 //! - **Official (GitHub)**: `https://api.github.com/repos/markverse-app/markverse/releases`
-//! - **CNB Mirror (China)**: `https://api.cnb.cool/xddcode/markverse/-/releases`
+//! - **CNB Mirror (China)**: `https://cnb.cool/xddcode/markverse/-/releases`
 //!
 //! Version parsing, SemVer comparison, JSON release parsing, platform asset
 //! selection, and SHA-256 checksum parsing are pure Rust with zero UI coupling
@@ -19,7 +19,9 @@ use std::{
 
 pub const GITHUB_RELEASES_API: &str =
     "https://api.github.com/repos/markverse-app/markverse/releases?per_page=20";
+pub const GITHUB_RELEASES_ATOM: &str = "https://github.com/markverse-app/markverse/releases.atom";
 pub const GITHUB_RELEASES_WEB: &str = "https://github.com/markverse-app/markverse/releases";
+const GITHUB_ORIGIN: &str = "https://github.com";
 
 pub const CNB_RELEASES_API: &str =
     "https://cnb.cool/xddcode/markverse/-/releases?page=1&page_size=20";
@@ -451,10 +453,259 @@ pub fn fetch_releases_blocking(source: UpdateSource) -> Result<Vec<ReleaseInfo>,
         .map_err(|e| format!("Failed reading response: {e}"))?;
 
     if !(200..300).contains(&status) {
+        if source == UpdateSource::GitHub && matches!(status, 403 | 429) {
+            return fetch_github_releases_atom_fallback(&agent);
+        }
         return Err(format!("HTTP {status}"));
     }
 
     parse_releases_json(source, &body)
+}
+
+/// Fallback for GitHub when `api.github.com` returns 403/429 (unauthenticated IP rate limit).
+/// Uses `github.com/.../releases.atom` + `releases/expanded_assets/{tag}`, which are not
+/// subject to the 60 req/hr REST API quota.
+#[cfg(feature = "desktop")]
+fn fetch_github_releases_atom_fallback(agent: &ureq::Agent) -> Result<Vec<ReleaseInfo>, String> {
+    let mut resp = agent
+        .get(GITHUB_RELEASES_ATOM)
+        .header("Accept", "application/atom+xml, application/xml")
+        .header(
+            "User-Agent",
+            concat!("MarkVerse/", env!("CARGO_PKG_VERSION")),
+        )
+        .call()
+        .map_err(|e| format!("Network error: {e}"))?;
+
+    let status = resp.status().as_u16();
+    let xml = resp
+        .body_mut()
+        .with_config()
+        .limit(2 * 1024 * 1024)
+        .read_to_string()
+        .map_err(|e| format!("Failed reading feed: {e}"))?;
+
+    if !(200..300).contains(&status) {
+        return Err(format!("HTTP {status}"));
+    }
+
+    let mut releases = parse_github_releases_atom(&xml)?;
+    let current = SemVer::parse(CURRENT_VERSION);
+
+    // Populate downloadable assets for releases newer than current (cap at 3 requests).
+    let mut fetched = 0usize;
+    for rel in &mut releases {
+        let is_newer = current
+            .as_ref()
+            .zip(rel.version().as_ref())
+            .is_some_and(|(cur, v)| v > cur);
+        if !is_newer && fetched > 0 {
+            continue;
+        }
+        if fetched >= 3 {
+            break;
+        }
+        let url = format!("{GITHUB_RELEASES_WEB}/expanded_assets/{}", rel.tag_name);
+        if let Ok(mut a_resp) = agent
+            .get(&url)
+            .header(
+                "User-Agent",
+                concat!("MarkVerse/", env!("CARGO_PKG_VERSION")),
+            )
+            .call()
+            && (200..300).contains(&a_resp.status().as_u16())
+            && let Ok(html) = a_resp
+                .body_mut()
+                .with_config()
+                .limit(1024 * 1024)
+                .read_to_string()
+        {
+            rel.assets = parse_github_expanded_assets(&html);
+        }
+        fetched += 1;
+    }
+
+    Ok(releases)
+}
+
+/// Parse GitHub's public `releases.atom` XML feed into normalized `ReleaseInfo` items.
+pub fn parse_github_releases_atom(xml: &str) -> Result<Vec<ReleaseInfo>, String> {
+    let mut out = Vec::new();
+    let mut rest = xml;
+    while let Some(start) = rest.find("<entry>") {
+        rest = &rest[start + "<entry>".len()..];
+        let Some(end) = rest.find("</entry>") else {
+            break;
+        };
+        let entry = &rest[..end];
+        rest = &rest[end + "</entry>".len()..];
+
+        let href = extract_attr(entry, "<link", "href").unwrap_or_default();
+        let tag_from_href = href
+            .rsplit_once("/releases/tag/")
+            .map(|(_, t)| t.trim())
+            .filter(|t| !t.is_empty());
+        let id_text = extract_xml_tag(entry, "id").unwrap_or_default();
+        let tag_from_id = id_text
+            .rsplit('/')
+            .next()
+            .map(str::trim)
+            .filter(|t| !t.is_empty());
+
+        let Some(tag_raw) = tag_from_href.or(tag_from_id) else {
+            continue;
+        };
+        let tag_name = decode_xml_entities(tag_raw);
+        if tag_name.is_empty() {
+            continue;
+        }
+
+        let title = extract_xml_tag(entry, "title")
+            .map(decode_xml_entities)
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| tag_name.clone());
+
+        let published_at = extract_xml_tag(entry, "updated")
+            .map(|s| s.trim().to_owned())
+            .unwrap_or_default();
+
+        let body = extract_xml_tag(entry, "content")
+            .map(|raw| html_fragment_to_text(&decode_xml_entities(raw)))
+            .unwrap_or_default();
+
+        let html_url = if href.starts_with("https://") {
+            decode_xml_entities(&href)
+        } else {
+            format!("{GITHUB_RELEASES_WEB}/tag/{tag_name}")
+        };
+
+        let prerelease = tag_name.contains('-');
+        out.push(ReleaseInfo {
+            tag_name,
+            name: title,
+            body,
+            prerelease,
+            published_at,
+            html_url,
+            assets: Vec::new(),
+        });
+    }
+    Ok(out)
+}
+
+/// Extract downloadable release assets from GitHub's `releases/expanded_assets/{tag}` HTML fragment.
+pub fn parse_github_expanded_assets(html: &str) -> Vec<ReleaseAsset> {
+    let mut assets = Vec::new();
+    let mut rest = html;
+    let needle = "href=\"/";
+    while let Some(pos) = rest.find(needle) {
+        rest = &rest[pos + "href=\"".len()..];
+        let Some(end) = rest.find('"') else { break };
+        let path = &rest[..end];
+        rest = &rest[end + 1..];
+
+        if !path.contains("/releases/download/") {
+            continue;
+        }
+        let Some(name) = path.rsplit('/').next().filter(|n| !n.is_empty()) else {
+            continue;
+        };
+        let download_url = format!("{GITHUB_ORIGIN}{path}");
+        if assets
+            .iter()
+            .any(|a: &ReleaseAsset| a.download_url == download_url)
+        {
+            continue;
+        }
+        assets.push(ReleaseAsset {
+            name: name.to_owned(),
+            download_url,
+            size: 0,
+        });
+    }
+    assets
+}
+
+fn extract_xml_tag<'a>(src: &'a str, tag: &str) -> Option<&'a str> {
+    let open = format!("<{tag}");
+    let start = src.find(&open)?;
+    let after_open = &src[start + open.len()..];
+    // Ensure tag boundary (space, `>`, or `/`).
+    let first = after_open.as_bytes().first().copied()?;
+    if !matches!(first, b'>' | b' ' | b'\t' | b'\n' | b'\r' | b'/') {
+        return None;
+    }
+    let gt = after_open.find('>')?;
+    if after_open[..gt].ends_with('/') {
+        return Some("");
+    }
+    let content_start = &after_open[gt + 1..];
+    let close = format!("</{tag}>");
+    let end = content_start.find(&close)?;
+    Some(&content_start[..end])
+}
+
+fn extract_attr(src: &str, element_prefix: &str, attr: &str) -> Option<String> {
+    let start = src.find(element_prefix)?;
+    let tag_slice = &src[start..];
+    let gt = tag_slice.find('>')?;
+    let tag_head = &tag_slice[..gt];
+    let key = format!("{attr}=\"");
+    let a_start = tag_head.find(&key)?;
+    let val_rest = &tag_head[a_start + key.len()..];
+    let a_end = val_rest.find('"')?;
+    Some(val_rest[..a_end].to_owned())
+}
+
+fn decode_xml_entities(input: &str) -> String {
+    input
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+fn html_fragment_to_text(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut chars = html.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '<' {
+            let mut tag = String::new();
+            for tc in chars.by_ref() {
+                if tc == '>' {
+                    break;
+                }
+                tag.push(tc);
+            }
+            let lower = tag.trim().to_ascii_lowercase();
+            if lower.starts_with("li") && !lower.starts_with("link") {
+                if !out.ends_with('\n') && !out.is_empty() {
+                    out.push('\n');
+                }
+                out.push_str("- ");
+            } else if (lower.starts_with("br")
+                || lower.starts_with("/p")
+                || lower.starts_with("/li")
+                || lower.starts_with("/h")
+                || lower.starts_with("/div"))
+                && !out.ends_with('\n')
+                && !out.is_empty()
+            {
+                out.push('\n');
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out.lines()
+        .map(str::trim_end)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_owned()
 }
 
 /// Local cache directory for downloaded update installers/archives.
@@ -940,5 +1191,38 @@ mod tests {
             lookup_sha256sum(sums, "markverse-v0.1.0-windows-x64-setup.exe").as_deref(),
             Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
         );
+    }
+
+    #[test]
+    fn parses_github_atom_feed_and_expanded_assets_fallback() {
+        let xml = r###"<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>tag:github.com,2008:Repository/1454989855/v0.2.0-beta.1</id>
+    <updated>2026-12-07T11:01:29Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/markverse-app/markverse/releases/tag/v0.2.0-beta.1"/>
+    <title>MarkVerse v0.2.0-beta.1</title>
+    <content type="html">&lt;p&gt;Highlights&lt;/p&gt;&lt;ul&gt;&lt;li&gt;Dual-source updater&lt;/li&gt;&lt;/ul&gt;</content>
+  </entry>
+</feed>"###;
+        let parsed = parse_github_releases_atom(xml).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].tag_name, "v0.2.0-beta.1");
+        assert_eq!(parsed[0].name, "MarkVerse v0.2.0-beta.1");
+        assert!(parsed[0].prerelease);
+        assert_eq!(parsed[0].short_date(), "2026-12-07");
+        assert!(parsed[0].body.contains("Highlights"));
+        assert!(parsed[0].body.contains("- Dual-source updater"));
+
+        let html = r###"<a href="/markverse-app/markverse/releases/download/v0.2.0-beta.1/MarkVerse-v0.2.0-beta.1-windows-x64-setup.exe">setup</a>
+        <a href="/markverse-app/markverse/releases/download/v0.2.0-beta.1/SHA256SUMS.txt">sums</a>
+        <a href="/markverse-app/markverse/archive/refs/tags/v0.2.0-beta.1.zip">src</a>"###;
+        let assets = parse_github_expanded_assets(html);
+        assert_eq!(assets.len(), 2);
+        assert_eq!(
+            assets[0].download_url,
+            "https://github.com/markverse-app/markverse/releases/download/v0.2.0-beta.1/MarkVerse-v0.2.0-beta.1-windows-x64-setup.exe"
+        );
+        assert_eq!(assets[1].name, "SHA256SUMS.txt");
     }
 }
