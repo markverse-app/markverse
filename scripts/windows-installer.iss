@@ -41,6 +41,7 @@ SolidCompression=yes
 WizardStyle=modern
 ShowLanguageDialog=no
 PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog commandline
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 ChangesAssociations=yes

@@ -962,7 +962,26 @@ pub fn apply_downloaded_update(path: &std::path::Path) -> Result<InstallOutcome,
                 .ok_or_else(|| "Invalid update path".to_owned())?;
             let script_path = parent.join("_run_installer.ps1");
             let pid = std::process::id();
-            let esc = |p: &std::path::Path| p.to_string_lossy().replace('\'', "''");
+            let esc_ps = |s: &str| s.replace('\'', "''");
+            let esc = |p: &std::path::Path| esc_ps(&p.to_string_lossy());
+            let mut inno_args = vec![
+                "'/SILENT'".to_owned(),
+                "'/NORESTART'".to_owned(),
+                "'/SP-'".to_owned(),
+                "'/CLOSEAPPLICATIONS'".to_owned(),
+            ];
+            if let Ok(cur_exe) = std::env::current_exe()
+                && let Some(target_dir) = windows_inno_target_dir(&cur_exe)
+            {
+                let dir_str = crate::storage::display_path(&target_dir);
+                inno_args.push(format!("'/DIR=\"{}\"'", esc_ps(&dir_str)));
+                if is_dir_writable(&target_dir) {
+                    inno_args.push("'/CURRENTUSER'".to_owned());
+                } else {
+                    inno_args.push("'/ALLUSERS'".to_owned());
+                }
+            }
+            let arg_list = inno_args.join(", ");
             let script = format!(
                 "\u{FEFF}$ErrorActionPreference = 'Stop'\n\
                  $pidToWait = {pid}\n\
@@ -970,7 +989,7 @@ pub fn apply_downloaded_update(path: &std::path::Path) -> Result<InstallOutcome,
                      if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}\n\
                      Start-Sleep -Milliseconds 250\n\
                  }}\n\
-                 Start-Process -FilePath '{installer}' -ArgumentList @('/SILENT', '/NORESTART', '/SP-', '/CLOSEAPPLICATIONS')\n",
+                 Start-Process -FilePath '{installer}' -ArgumentList @({arg_list})\n",
                 installer = esc(path),
             );
             std::fs::write(&script_path, script)
@@ -1159,7 +1178,36 @@ pub fn apply_downloaded_update(path: &std::path::Path) -> Result<InstallOutcome,
     }
 }
 
-#[cfg(all(feature = "desktop", not(target_os = "windows")))]
+/// Resolve the installation directory to pass to Inno Setup `/DIR=...` so
+/// in-app updates always upgrade the currently running installation in-place
+/// (e.g. a custom drive like `D:\Apps\MarkVerse`) instead of creating a second
+/// copy in `%LOCALAPPDATA%\MarkVerse`. Skips Cargo `target/{debug,release}`
+/// dev build outputs.
+#[cfg(any(all(feature = "desktop", target_os = "windows"), test))]
+fn windows_inno_target_dir(current_exe: &std::path::Path) -> Option<std::path::PathBuf> {
+    let raw = current_exe.to_string_lossy();
+    let stripped = crate::storage::display_path(std::path::Path::new(raw.as_ref()));
+    let sep_idx = stripped.rfind(['\\', '/'])?;
+    let dir = &stripped[..sep_idx];
+    if dir.is_empty() {
+        return None;
+    }
+    let segments: Vec<&str> = dir.split(['\\', '/']).filter(|s| !s.is_empty()).collect();
+    if let Some(last) = segments.last()
+        && (last.eq_ignore_ascii_case("debug") || last.eq_ignore_ascii_case("release"))
+        && segments
+            .iter()
+            .rev()
+            .skip(1)
+            .take(2)
+            .any(|s| s.eq_ignore_ascii_case("target"))
+    {
+        return None;
+    }
+    Some(std::path::PathBuf::from(dir))
+}
+
+#[cfg(feature = "desktop")]
 fn is_dir_writable(dir: &std::path::Path) -> bool {
     let probe = dir.join(format!(".markverse-write-probe-{}", std::process::id()));
     if std::fs::File::create(&probe).is_ok() {
@@ -1323,5 +1371,33 @@ mod tests {
         assert!(sanitize_tag_for_dir(".").is_err());
         assert!(sanitize_tag_for_dir("..").is_err());
         assert!(sanitize_tag_for_dir("v1..2").is_err());
+    }
+
+    #[test]
+    fn windows_inno_target_dir_tracks_custom_install_and_skips_cargo_target() {
+        assert_eq!(
+            windows_inno_target_dir(std::path::Path::new(
+                r"D:\insentek\develop\MarkVerse\markverse.exe"
+            )),
+            Some(std::path::PathBuf::from(r"D:\insentek\develop\MarkVerse"))
+        );
+        assert_eq!(
+            windows_inno_target_dir(std::path::Path::new(
+                r"\\?\D:\Program Files\MarkVerse\markverse.exe"
+            )),
+            Some(std::path::PathBuf::from(r"D:\Program Files\MarkVerse"))
+        );
+        assert_eq!(
+            windows_inno_target_dir(std::path::Path::new(
+                r"D:\repo\markverse\target\release\markverse.exe"
+            )),
+            None
+        );
+        assert_eq!(
+            windows_inno_target_dir(std::path::Path::new(
+                r"D:\repo\markverse\target\x86_64-pc-windows-msvc\debug\markverse.exe"
+            )),
+            None
+        );
     }
 }
