@@ -492,7 +492,7 @@ impl Workbench {
                                 } else {
                                     tab.name.clone()
                                 };
-                                (name, tab.dirty(cx), tab.writer.read(cx).read_only)
+                                (tab.id, name, tab.dirty(cx), tab.writer.read(cx).read_only)
                             })
                         } else {
                             None
@@ -506,7 +506,7 @@ impl Workbench {
                                 .items_center()
                                 .justify_center()
                                 .px(px(12.))
-                                .when_some(doc_title, |c, (title, dirty, read_only)| {
+                                .when_some(doc_title, |c, (tab_id, title, dirty, read_only)| {
                                     c.child(
                                         div()
                                             .flex()
@@ -516,6 +516,13 @@ impl Workbench {
                                             .overflow_hidden()
                                             .text_size(px(ui - 0.5))
                                             .text_color(rgb(p.muted))
+                                            .on_mouse_down(
+                                                MouseButton::Right,
+                                                cx.listener(move |s, ev: &MouseDownEvent, w, c| {
+                                                    c.stop_propagation();
+                                                    s.open_document_menu(tab_id, ev.position, w, c);
+                                                }),
+                                            )
                                             .when(read_only, |d| {
                                                 d.child(
                                                     div()
@@ -864,7 +871,10 @@ impl Workbench {
                     )
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(move |s, _, w, c| s.show_panel(Panel::Document(id), w, c)),
+                        cx.listener(move |s, ev: &MouseDownEvent, w, c| {
+                            c.stop_propagation();
+                            s.open_document_menu(id, ev.position, w, c);
+                        }),
                     )
                     .child(
                         Button::new(("activate", id))
@@ -1610,58 +1620,76 @@ impl Workbench {
                 if !query.is_empty() && !tab.name.to_lowercase().contains(&query) {
                     continue;
                 }
+                let tab_id = tab.id;
                 let active = index == self.active;
                 let dirty = tab.dirty(cx);
                 let title = display_note_name(&tab.name, self.prefs.hide_md_ext);
                 let fg_hex = if active { p.ink } else { inactive_label_fg };
                 open_list = open_list.child(
-                    Button::new(("file", tab.id))
-                        .ghost()
-                        .h(px(28.))
+                    div()
                         .w_full()
-                        .pl(px(27.))
-                        .pr(px(8.))
-                        .rounded(px(6.5))
-                        .justify_start()
-                        .text_color(rgb(fg_hex))
-                        .when(active, |b| b.bg(rgb(p.nav_selected_bg(true))))
-                        .accessibility_label(tab.name.clone())
-                        .tooltip(tab.file.as_ref().map_or_else(
-                            || tab.name.clone(),
-                            |file| crate::storage::display_path(&file.path),
-                        ))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |s, ev: &MouseDownEvent, w, c| {
+                                c.stop_propagation();
+                                s.open_document_menu(tab_id, ev.position, w, c);
+                            }),
+                        )
                         .child(
-                            div()
+                            Button::new(("file", tab_id))
+                                .ghost()
+                                .h(px(28.))
                                 .w_full()
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap(px(7.))
-                                .text_size(px(ui - 0.5))
-                                .font_weight(if active {
-                                    FontWeight::MEDIUM
-                                } else {
-                                    FontWeight::NORMAL
-                                })
+                                .pl(px(27.))
+                                .pr(px(8.))
+                                .rounded(px(6.5))
+                                .justify_start()
                                 .text_color(rgb(fg_hex))
+                                .when(active, |b| b.bg(rgb(p.nav_selected_bg(true))))
+                                .accessibility_label(tab.name.clone())
+                                .tooltip(tab.file.as_ref().map_or_else(
+                                    || tab.name.clone(),
+                                    |file| crate::storage::display_path(&file.path),
+                                ))
                                 .child(
                                     div()
-                                        .flex_shrink_0()
-                                        .text_color(rgb(if active { p.accent } else { p.muted }))
-                                        .child(icon("file").with_size(px(13.5))),
+                                        .w_full()
+                                        .min_w_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(7.))
+                                        .text_size(px(ui - 0.5))
+                                        .font_weight(if active {
+                                            FontWeight::MEDIUM
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .text_color(rgb(fg_hex))
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_color(rgb(if active {
+                                                    p.accent
+                                                } else {
+                                                    p.muted
+                                                }))
+                                                .child(icon("file").with_size(px(13.5))),
+                                        )
+                                        .child(
+                                            div().flex_1().min_w_0().text_ellipsis().child(title),
+                                        )
+                                        .when(dirty, |d| {
+                                            d.child(
+                                                div()
+                                                    .size(px(5.))
+                                                    .rounded_full()
+                                                    .flex_shrink_0()
+                                                    .bg(rgb(p.accent)),
+                                            )
+                                        }),
                                 )
-                                .child(div().flex_1().min_w_0().text_ellipsis().child(title))
-                                .when(dirty, |d| {
-                                    d.child(
-                                        div()
-                                            .size(px(5.))
-                                            .rounded_full()
-                                            .flex_shrink_0()
-                                            .bg(rgb(p.accent)),
-                                    )
-                                }),
-                        )
-                        .on_click(cx.listener(move |s, _, w, c| s.activate(index, w, c))),
+                                .on_click(cx.listener(move |s, _, w, c| s.activate(index, w, c))),
+                        ),
                 );
             }
             entries = entries.child(

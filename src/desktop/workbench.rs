@@ -3014,6 +3014,21 @@ impl Workbench {
         w.focus(&self.new_file_name.focus_handle(c), c);
         c.notify();
     }
+    pub(super) fn open_document_menu(
+        &mut self,
+        id: usize,
+        pos: Point<Pixels>,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        self.cancel_input(w, c);
+        self.panel_anchor = pos;
+        self.panel_epoch = self.panel_epoch.wrapping_add(1);
+        self.panel_highlight = None;
+        self.panel = Some(Panel::Document(id));
+        w.focus(&self.panel_focus, c);
+        c.notify();
+    }
     pub(super) fn open_sidebar_menu(
         &mut self,
         path: PathBuf,
@@ -3208,6 +3223,7 @@ impl Workbench {
                         s.load_folder_quiet(dir, w, c);
                     }
                     s.session_changed();
+                    s.focus_writer(w, c);
                     c.notify();
                 }
                 Err(error) => {
@@ -4217,6 +4233,20 @@ accent = "#88c0d0"
                 action,
             });
         }
+        if self
+            .active_tab()
+            .is_some_and(|tab| tab.path.is_some() && !tab.saving)
+        {
+            items.push(CommandItem {
+                icon: "edit",
+                category: t.cat_command,
+                scope: CommandScope::Command,
+                title: t.dlg_rename_title.into(),
+                hint: String::new(),
+                is_shortcut: false,
+                action: CommandAction::RenameCurrentFile,
+            });
+        }
 
         // 4. Appearance modes + 8 paired theme families
         for (title, mode) in [
@@ -4323,6 +4353,15 @@ accent = "#88c0d0"
                 }
             }
             CommandAction::NewDoc => self.new_document(w, c),
+            CommandAction::RenameCurrentFile => {
+                if let Some(path) = self
+                    .active_tab()
+                    .filter(|tab| !tab.saving)
+                    .and_then(|tab| tab.path.clone())
+                {
+                    self.open_rename_file(path, w, c);
+                }
+            }
             CommandAction::OpenFolder => self.prompt_open(true, w, c),
             CommandAction::ToggleParagraphFocus => {
                 self.toggle_paragraph_focus(c);
@@ -4423,6 +4462,7 @@ pub(super) enum CommandAction {
     JumpHeading(usize),
     TogglePreview,
     NewDoc,
+    RenameCurrentFile,
     OpenFolder,
     ToggleParagraphFocus,
     ToggleTypewriter,

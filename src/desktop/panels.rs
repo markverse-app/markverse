@@ -41,13 +41,17 @@ impl Workbench {
                 let tab = &self.tabs[index];
                 let mut indices = Vec::new();
                 if tab.path.is_some() {
-                    indices.push(0); // copy-path
+                    if !tab.saving {
+                        indices.push(0); // rename
+                    }
+                    indices.push(1); // reveal in file manager
+                    indices.push(2); // copy-path
                 }
-                indices.push(1); // save
+                indices.push(3); // save
                 if tab.path.is_some() && !tab.saving {
-                    indices.push(2); // reload
+                    indices.push(4); // reload
                 }
-                indices.push(3); // close
+                indices.push(5); // close
                 indices
             }
             Panel::ContextMenu => {
@@ -210,6 +214,20 @@ impl Workbench {
                 };
                 match idx {
                     0 => {
+                        let tab = &self.tabs[tab_index];
+                        if !tab.saving
+                            && let Some(path) = tab.path.clone()
+                        {
+                            self.open_rename_file(path, w, c);
+                        }
+                    }
+                    1 => {
+                        if let Some(path) = self.tabs[tab_index].path.clone() {
+                            self.reveal_in_file_manager(&path);
+                            self.dismiss(w, c);
+                        }
+                    }
+                    2 => {
                         if let Some(path) = self.tabs[tab_index].path.clone() {
                             c.write_to_clipboard(ClipboardItem::new_string(
                                 path.to_string_lossy().into_owned(),
@@ -222,18 +240,18 @@ impl Workbench {
                             );
                         }
                     }
-                    1 => {
+                    3 => {
                         self.activate(tab_index, w, c);
                         self.panel = None;
                         self.save(false, None, w, c);
                     }
-                    2 => {
+                    4 => {
                         let tab = &self.tabs[tab_index];
                         if tab.path.is_some() && !tab.saving {
                             self.request_reload(id, w, c);
                         }
                     }
-                    3 => self.request_close(tab_index, w, c),
+                    5 => self.request_close(tab_index, w, c),
                     _ => {}
                 }
             }
@@ -1136,30 +1154,52 @@ impl Workbench {
                         )
                         .separator(p);
                     if let Some(path) = tab.path.clone() {
-                        menu = menu.child(
-                            UiMenuRow::new(
-                                "copy-path",
-                                crate::i18n::t(self.prefs.language).copy_full_path,
-                                p,
+                        let p_rename = path.clone();
+                        let p_reveal = path.clone();
+                        let p_copy = path;
+                        let t = crate::i18n::t(self.prefs.language);
+                        menu = menu
+                            .child(
+                                UiMenuRow::new("context-rename", t.dlg_rename_ellipsis, p)
+                                    .compact()
+                                    .icon("edit")
+                                    .disabled(tab.saving)
+                                    .highlighted(highlighted == Some(0))
+                                    .on_hover(hover_sync(0))
+                                    .on_click(cx.listener(move |s, _, w, c| {
+                                        s.open_rename_file(p_rename.clone(), w, c);
+                                    })),
                             )
-                            .compact()
-                            .icon("copy")
-                            .highlighted(highlighted == Some(0))
-                            .on_hover(hover_sync(0))
-                            .on_click(cx.listener(
-                                move |s, _, w, c| {
-                                    c.write_to_clipboard(ClipboardItem::new_string(
-                                        path.to_string_lossy().into_owned(),
-                                    ));
-                                    s.dismiss(w, c);
-                                    s.notice = Some(
-                                        crate::i18n::t(s.prefs.language)
-                                            .notice_copied_file_path
-                                            .into(),
-                                    );
-                                },
-                            )),
-                        );
+                            .child(
+                                UiMenuRow::new("context-reveal", t.dlg_reveal_in_explorer, p)
+                                    .compact()
+                                    .icon("folder")
+                                    .highlighted(highlighted == Some(1))
+                                    .on_hover(hover_sync(1))
+                                    .on_click(cx.listener(move |s, _, w, c| {
+                                        s.reveal_in_file_manager(&p_reveal);
+                                        s.dismiss(w, c);
+                                    })),
+                            )
+                            .child(
+                                UiMenuRow::new("copy-path", t.copy_full_path, p)
+                                    .compact()
+                                    .icon("copy")
+                                    .highlighted(highlighted == Some(2))
+                                    .on_hover(hover_sync(2))
+                                    .on_click(cx.listener(move |s, _, w, c| {
+                                        c.write_to_clipboard(ClipboardItem::new_string(
+                                            p_copy.to_string_lossy().into_owned(),
+                                        ));
+                                        s.dismiss(w, c);
+                                        s.notice = Some(
+                                            crate::i18n::t(s.prefs.language)
+                                                .notice_copied_file_path
+                                                .into(),
+                                        );
+                                    })),
+                            )
+                            .separator(p);
                     }
                     menu = menu
                         .child(
@@ -1171,8 +1211,8 @@ impl Workbench {
                             .compact()
                             .icon("save")
                             .shortcut(platform::shortcut("S"))
-                            .highlighted(highlighted == Some(1))
-                            .on_hover(hover_sync(1))
+                            .highlighted(highlighted == Some(3))
+                            .on_hover(hover_sync(3))
                             .on_click(cx.listener(
                                 move |s, _, w, c| {
                                     s.activate(index, w, c);
@@ -1190,8 +1230,8 @@ impl Workbench {
                             .compact()
                             .icon("refresh")
                             .disabled(tab.path.is_none() || tab.saving)
-                            .highlighted(highlighted == Some(2))
-                            .on_hover(hover_sync(2))
+                            .highlighted(highlighted == Some(4))
+                            .on_hover(hover_sync(4))
                             .on_click(cx.listener(move |s, _, w, c| s.request_reload(id, w, c))),
                         )
                         .separator(p)
@@ -1205,8 +1245,8 @@ impl Workbench {
                             .icon("close")
                             .shortcut(platform::shortcut("W"))
                             .danger(true)
-                            .highlighted(highlighted == Some(3))
-                            .on_hover(hover_sync(3))
+                            .highlighted(highlighted == Some(5))
+                            .on_hover(hover_sync(5))
                             .on_click(cx.listener(move |s, _, w, c| s.request_close(index, w, c))),
                         )
                         .when(self.tabs.len() > 1, |m| {
