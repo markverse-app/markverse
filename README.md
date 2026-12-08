@@ -156,6 +156,12 @@ See [Development & Contributing](https://markverse.cc/docs/development) and [Set
 
 [Official Website](https://markverse.cc) · [Docs](https://markverse.cc/docs) · [Markdown Guide](https://markverse.cc/docs/markdown-guide) · [Comparison](https://markverse.cc/docs/comparison) · [Changelog](https://markverse.cc/changelog) · [Roadmap](https://markverse.cc/docs/roadmap) · [Contributing](CONTRIBUTING.md)
 
+## Code Signing
+
+Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+See our [Code Signing Policy](SECURITY.md#code-signing-policy) and [Privacy Policy](PRIVACY.md) for details on how release binaries are built, verified, and signed.
+
 ## License
 
 Licensed under [MIT](LICENSE). See [NOTICE](NOTICE), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), and [THIRD_PARTY.md](THIRD_PARTY.md). The MarkVerse name and logo are not licensed under MIT.

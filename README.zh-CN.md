@@ -156,6 +156,12 @@ Linux 编译依赖与打包脚本说明请见 [开发与贡献文档](https://ma
 
 [官方网站](https://markverse.cc) · [使用文档](https://markverse.cc/docs) · [Markdown 教程](https://markverse.cc/docs/markdown-guide) · [竞品对比](https://markverse.cc/docs/comparison) · [更新日志](https://markverse.cc/changelog) · [路线图](https://markverse.cc/docs/roadmap) · [贡献指南](CONTRIBUTING.md)
 
+## 代码签名
+
+免费代码签名由 [SignPath.io](https://signpath.io) 提供，证书由 [SignPath Foundation](https://signpath.org) 颁发（Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org)）。
+
+关于发布包构建、校验与签名流程，请参阅 [代码签名策略](SECURITY.md#code-signing-policy) 与 [隐私声明](PRIVACY.md)。
+
 ## 开源协议
 
 采用 [MIT](LICENSE) 协议开源。署名与第三方材料见 [NOTICE](NOTICE)、[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [THIRD_PARTY.md](THIRD_PARTY.md)。MarkVerse 名称与 Logo 不以 MIT 授权。
