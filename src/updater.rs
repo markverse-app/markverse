@@ -934,8 +934,10 @@ pub enum InstallOutcome {
 }
 
 /// Apply a verified downloaded update package seamlessly across platforms:
-/// - **Windows `.exe`**: runs Inno Setup silently (`/VERYSILENT /CLOSEAPPLICATIONS`)
-///   which upgrades in-place and relaunches MarkVerse automatically.
+/// - **Windows `.exe`**: spawns a detached helper that waits for this PID to
+///   exit cleanly, then runs Inno Setup (`/SILENT /NORESTART /SP- /CLOSEAPPLICATIONS`)
+///   showing the install progress bar, replacing `markverse.exe` without file-lock
+///   conflicts, and relaunching the new version automatically via `[Run]`.
 /// - **Windows `.zip`**: extracts portable bundle and spawns a detached helper
 ///   that waits for this PID, atomically swaps `markverse.exe` (with rollback),
 ///   and relaunches.
@@ -955,17 +957,39 @@ pub fn apply_downloaded_update(path: &std::path::Path) -> Result<InstallOutcome,
     #[cfg(target_os = "windows")]
     {
         if ext == "exe" {
-            std::process::Command::new(path)
+            let parent = path
+                .parent()
+                .ok_or_else(|| "Invalid update path".to_owned())?;
+            let script_path = parent.join("_run_installer.ps1");
+            let pid = std::process::id();
+            let esc = |p: &std::path::Path| p.to_string_lossy().replace('\'', "''");
+            let script = format!(
+                "\u{FEFF}$ErrorActionPreference = 'Stop'\n\
+                 $pidToWait = {pid}\n\
+                 for ($i = 0; $i -lt 120; $i++) {{\n\
+                     if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}\n\
+                     Start-Sleep -Milliseconds 250\n\
+                 }}\n\
+                 Start-Process -FilePath '{installer}' -ArgumentList @('/SILENT', '/NORESTART', '/SP-', '/CLOSEAPPLICATIONS')\n",
+                installer = esc(path),
+            );
+            std::fs::write(&script_path, script)
+                .map_err(|e| format!("Failed writing installer helper: {e}"))?;
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            std::process::Command::new("powershell")
                 .args([
-                    "/VERYSILENT",
-                    "/SUPPRESSMSGBOXES",
-                    "/NORESTART",
-                    "/SP-",
-                    "/CLOSEAPPLICATIONS",
-                    "/RESTARTAPPLICATIONS",
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-File",
                 ])
+                .arg(&script_path)
+                .creation_flags(CREATE_NO_WINDOW)
                 .spawn()
-                .map_err(|e| format!("Failed to launch installer: {e}"))?;
+                .map_err(|e| format!("Failed launching installer helper: {e}"))?;
             return Ok(InstallOutcome::Restarting);
         }
         if ext == "zip" {
@@ -980,7 +1004,7 @@ pub fn apply_downloaded_update(path: &std::path::Path) -> Result<InstallOutcome,
             let pid = std::process::id();
             let esc = |p: &std::path::Path| p.to_string_lossy().replace('\'', "''");
             let script = format!(
-                "$ErrorActionPreference = 'Stop'\n\
+                "\u{FEFF}$ErrorActionPreference = 'Stop'\n\
                  $pidToWait = {pid}\n\
                  for ($i = 0; $i -lt 120; $i++) {{\n\
                      if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}\n\

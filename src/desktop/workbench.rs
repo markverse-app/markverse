@@ -311,6 +311,7 @@ pub struct Workbench {
     pub(super) exit_after_checkpoint: bool,
     pub(super) save_and_exit: bool,
     pub(super) discard_on_exit: bool,
+    pub(super) pending_update_install: Option<(String, PathBuf)>,
     _checkpoint: Task<()>,
 }
 impl Workbench {
@@ -814,6 +815,7 @@ impl Workbench {
             exit_after_checkpoint: false,
             save_and_exit: false,
             discard_on_exit: false,
+            pending_update_install: None,
             _checkpoint: cx.spawn_in(window, async move |this, c| {
                 loop {
                     c.background_executor()
@@ -4777,30 +4779,46 @@ impl Workbench {
     }
 
     /// Seamlessly apply the verified downloaded update when the user clicks
-    /// "Restart & Update": flushes session recovery checkpoints, spawns the
-    /// silent platform installer/replacer, and cleanly exits so the new
-    /// version launches automatically.
+    /// "Restart & Update": flushes session recovery checkpoints FIRST, and only
+    /// once the session is safely persisted spawns the platform installer/replacer
+    /// and quits the entire process so the new version installs cleanly and
+    /// relaunches automatically.
     pub(super) fn install_downloaded_update(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let UpdateDownloadState::Ready { ref path, .. } = self.update.download else {
+        let UpdateDownloadState::Ready { ref tag, ref path } = self.update.download else {
             return;
         };
+        let tag = tag.clone();
         let path = path.clone();
-        let path_bg = path.clone();
+        self.pending_update_install = Some((tag, path));
         self.update.download = UpdateDownloadState::Installing;
         cx.notify();
-        cx.spawn_in(window, async move |this, cx| {
+        self.keep_and_quit(window, cx);
+    }
+
+    pub(super) fn cancel_pending_update_install(&mut self) {
+        if let Some((tag, path)) = self.pending_update_install.take() {
+            self.update.download = UpdateDownloadState::Ready { tag, path };
+        }
+    }
+
+    pub(super) fn launch_pending_update_and_quit(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((_tag, path)) = self.pending_update_install.take() else {
+            return false;
+        };
+        self.exit_after_checkpoint = false;
+        let path_bg = path.clone();
+        cx.spawn(async move |this, cx| {
             let outcome = cx
                 .background_executor()
                 .spawn(async move { crate::updater::apply_downloaded_update(&path_bg) })
                 .await;
-            let _ = this.update_in(cx, |s, window, cx| match outcome {
+            let _ = this.update(cx, |s, cx| match outcome {
                 Ok(crate::updater::InstallOutcome::Restarting) => {
-                    // Flush session checkpoints cleanly so open tabs & drafts restore after upgrade.
-                    s.keep_and_quit(window, cx);
+                    cx.quit();
                 }
                 Ok(crate::updater::InstallOutcome::HandedOff) => {
                     s.reveal_in_file_manager(&path);
@@ -4814,5 +4832,6 @@ impl Workbench {
             });
         })
         .detach();
+        true
     }
 }

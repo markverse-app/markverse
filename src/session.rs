@@ -184,6 +184,16 @@ impl OrderedJournal {
             }
         }
     }
+    /// Re-sync the journal's on-disk snapshot when the user explicitly retries
+    /// a failed checkpoint. Refuses to adopt corrupt or unknown-schema files so
+    /// foreign journals are never overwritten.
+    pub fn refresh_if_valid(&mut self) -> io::Result<()> {
+        let journal = self
+            .journal
+            .as_mut()
+            .expect("journal returned after every write");
+        journal.refresh_if_valid()
+    }
 }
 impl Journal {
     /// Read the previous known data location only on first use. Subsequent
@@ -226,6 +236,20 @@ impl Journal {
             Err(e) => Err(e),
         }
     }
+    pub fn refresh_if_valid(&mut self) -> io::Result<()> {
+        match storage::open_bounded(&self.path, MAX_BYTES as u64) {
+            Ok(snapshot) => {
+                Session::parse(&snapshot.source)?;
+                self.snapshot = Some(snapshot);
+                Ok(())
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                self.snapshot = None;
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
+    }
     pub fn write(mut self, state: Session) -> Result<Self, (Self, io::Error)> {
         let result = (|| {
             let data = state.encode()?;
@@ -233,11 +257,10 @@ impl Journal {
                 std::fs::create_dir_all(parent)?;
             }
             if let Some(snapshot) = &self.snapshot {
-                storage::save(snapshot, data)?;
+                storage::save(snapshot, data)
             } else {
-                storage::create(&self.path, data)?;
+                storage::create(&self.path, data).map(|snap| snap.with_read_limit(MAX_BYTES as u64))
             }
-            storage::open_bounded(&self.path, MAX_BYTES as u64)
         })();
         match result {
             Ok(snapshot) => {

@@ -286,6 +286,11 @@ impl Workbench {
             c.quit();
         }
     }
+    fn finish_exit_or_install(&mut self, c: &mut Context<Self>) {
+        if !self.launch_pending_update_and_quit(c) {
+            self.close_this_window_or_quit(c);
+        }
+    }
     pub(super) fn checkpoint_due(&mut self, c: &mut Context<Self>) {
         if self.exit_after_checkpoint
             && self.session_saved == self.session_generation
@@ -294,7 +299,7 @@ impl Workbench {
             && !self.session_loading
             && !self.session_writing
         {
-            self.close_this_window_or_quit(c);
+            self.finish_exit_or_install(c);
             return;
         }
         if self.ephemeral
@@ -315,6 +320,9 @@ impl Workbench {
         }
     }
     fn checkpoint(&mut self, c: &mut Context<Self>) {
+        self.checkpoint_with_refresh(false, c);
+    }
+    fn checkpoint_with_refresh(&mut self, refresh_if_valid: bool, c: &mut Context<Self>) {
         let Some(journal) = self.journal.clone() else {
             return;
         };
@@ -332,10 +340,13 @@ impl Workbench {
         self.session_writing = true;
         let err_closing = crate::i18n::t(self.prefs.language).err_recovery_closing;
         let worker = c.background_executor().spawn(async move {
-            journal
+            let mut guard = journal
                 .lock()
-                .map_err(|_| std::io::Error::other(err_closing))?
-                .write(generation, state)
+                .map_err(|_| std::io::Error::other(err_closing))?;
+            if refresh_if_valid {
+                guard.refresh_if_valid()?;
+            }
+            guard.write(generation, state)
         });
         c.spawn(async move |this, c| {
             let result = worker.await;
@@ -354,6 +365,7 @@ impl Workbench {
                         let err_str = error.to_string();
                         s.session_error = Some(t.recovery_not_backed_up(&err_str));
                         s.exit_after_checkpoint = false;
+                        s.cancel_pending_update_install();
                         s.panel = Some(Panel::Error(t.recovery_write_failed_dialog(&err_str)));
                         s.panel_focus_pending = true;
                     }
@@ -365,14 +377,17 @@ impl Workbench {
     }
     pub(super) fn keep_and_quit(&mut self, w: &mut Window, c: &mut Context<Self>) {
         if self.ephemeral {
-            self.close_this_window_or_quit(c);
+            self.finish_exit_or_install(c);
             return;
         }
         if self.journal.is_none() {
             if self.tabs.iter().all(|tab| !tab.dirty(c)) {
-                w.remove_window();
+                if !self.launch_pending_update_and_quit(c) {
+                    w.remove_window();
+                }
                 return;
             }
+            self.cancel_pending_update_install();
             self.show_panel(
                 Panel::Error(
                     crate::i18n::t(self.prefs.language)
@@ -385,6 +400,7 @@ impl Workbench {
             return;
         }
         if self.session_loading {
+            self.cancel_pending_update_install();
             self.notice = Some(
                 crate::i18n::t(self.prefs.language)
                     .notice_recovery_loading
@@ -397,9 +413,10 @@ impl Workbench {
             // A corrupt/unwritable journal must not trap an already-saved
             // workspace. Keep that journal intact and allow an ordinary exit.
             if self.tabs.iter().all(|tab| !tab.dirty(c)) && !self.preferences_writing {
-                self.close_this_window_or_quit(c);
+                self.finish_exit_or_install(c);
                 return;
             }
+            self.cancel_pending_update_install();
             self.show_panel(
                 Panel::Error(
                     crate::i18n::t(self.prefs.language).recovery_cannot_exit_draft(&error),
@@ -449,7 +466,7 @@ impl Workbench {
         self.session_error = None;
         self.panel = None;
         self.session_changed();
-        self.checkpoint(c);
+        self.checkpoint_with_refresh(true, c);
         self.focus_writer(w, c);
         c.notify();
     }

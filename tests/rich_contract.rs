@@ -559,3 +559,40 @@ fn standalone_image_ast_extracts_alt_and_url() {
     assert_eq!(syntax.images[0].alt, "架构图");
     assert_eq!(syntax.images[0].url, "assets/diagram.png");
 }
+
+#[test]
+fn ordered_journal_refresh_resyncs_valid_session_and_preserves_unknown_journals() {
+    let dir = Dir::new();
+    let path = dir.0.join("session.json");
+    let (j1, _) = Journal::load(path.clone()).unwrap();
+    let mut ordered = markverse::session::OrderedJournal::new(j1);
+    ordered.write(1, Session::default()).unwrap();
+
+    // Simulate another MarkVerse instance updating session.json with a valid session.
+    let (j2, _) = Journal::load(path.clone()).unwrap();
+    let other_state = Session {
+        sidebar: false,
+        ..Session::default()
+    };
+    j2.write(other_state).map_err(|(_, e)| e).unwrap();
+
+    // Stale snapshot rejects blind write, then explicit refresh allows retry.
+    let retry_state = Session {
+        outline: true,
+        ..Session::default()
+    };
+    assert!(ordered.write(2, retry_state.clone()).is_err());
+    ordered.refresh_if_valid().unwrap();
+    ordered.write(2, retry_state).unwrap();
+    let (_, loaded) = Journal::load(path.clone()).unwrap();
+    assert!(loaded.outline);
+
+    // Unknown/corrupt journal on disk must never be adopted or overwritten.
+    std::fs::write(&path, r#"{"schema":99,"documents":[]}"#).unwrap();
+    assert!(ordered.refresh_if_valid().is_err());
+    assert!(ordered.write(3, Session::default()).is_err());
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        r#"{"schema":99,"documents":[]}"#
+    );
+}

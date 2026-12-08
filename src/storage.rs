@@ -39,6 +39,13 @@ pub struct FileSnapshot {
     read_limit: u64,
 }
 
+impl FileSnapshot {
+    pub(crate) fn with_read_limit(mut self, limit: u64) -> Self {
+        self.read_limit = limit;
+        self
+    }
+}
+
 fn system_time_to_unix(st: SystemTime) -> Option<std::num::NonZeroI64> {
     st.duration_since(std::time::UNIX_EPOCH)
         .ok()
