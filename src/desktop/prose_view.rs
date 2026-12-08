@@ -4041,79 +4041,84 @@ fn render_block_node(
                 .flex()
                 .flex_col()
                 .gap(px(5.))
-                .when(is_active && !writer.read_only, |d| {
-                    d.child(
-                        div()
-                            .id(("pm-table-bar", my_table_id))
-                            .role(Role::Toolbar)
-                            .aria_label(crate::i18n::current().table_ops_aria)
-                            .occlude()
-                            .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
-                            .on_scroll(|_, _, c| c.stop_propagation())
-                            .self_start()
-                            .h(px(32.))
-                            .px(px(4.))
-                            .flex()
-                            .items_center()
-                            .gap(px(1.))
-                            .bg(rgb(surface.paper))
-                            .border_1()
-                            .border_color(rgb(surface.edge))
-                            .rounded(px(8.))
-                            .shadow_sm()
-                            .child(make_tbtn(
-                                ("pm-row-up", my_table_id),
-                                "row-above",
-                                crate::i18n::current().table_row_above,
-                                "addRowBefore",
-                                false,
-                            ))
-                            .child(make_tbtn(
-                                ("pm-row-dn", my_table_id),
-                                "row-below",
-                                crate::i18n::current().table_row_below,
-                                "addRowAfter",
-                                false,
-                            ))
-                            .child(make_tbtn(
-                                ("pm-row-rm", my_table_id),
-                                "row-delete",
-                                crate::i18n::current().table_row_delete,
-                                "deleteRow",
-                                true,
-                            ))
-                            .child(div().w(px(1.)).h(px(16.)).mx(px(3.)).bg(rgb(surface.edge)))
-                            .child(make_tbtn(
-                                ("pm-col-l", my_table_id),
-                                "col-before",
-                                crate::i18n::current().table_col_left,
-                                "addColumnBefore",
-                                false,
-                            ))
-                            .child(make_tbtn(
-                                ("pm-col-r", my_table_id),
-                                "col-after",
-                                crate::i18n::current().table_col_right,
-                                "addColumnAfter",
-                                false,
-                            ))
-                            .child(make_tbtn(
-                                ("pm-col-rm", my_table_id),
-                                "col-delete",
-                                crate::i18n::current().table_col_delete,
-                                "deleteColumn",
-                                true,
-                            ))
-                            .child(div().w(px(1.)).h(px(16.)).mx(px(3.)).bg(rgb(surface.edge)))
-                            .child(make_tbtn(
-                                ("pm-tbl-del", my_table_id),
-                                "trash",
-                                crate::i18n::current().table_delete,
-                                "deleteTable",
-                                true,
-                            )),
-                    )
-                })
+                .when(
+                    is_active
+                        && !writer.read_only
+                        && (writer.prose.selection().empty() || writer.suppress_bubble),
+                    |d| {
+                        d.child(
+                            div()
+                                .id(("pm-table-bar", my_table_id))
+                                .role(Role::Toolbar)
+                                .aria_label(crate::i18n::current().table_ops_aria)
+                                .occlude()
+                                .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                                .on_scroll(|_, _, c| c.stop_propagation())
+                                .self_start()
+                                .h(px(32.))
+                                .px(px(4.))
+                                .flex()
+                                .items_center()
+                                .gap(px(1.))
+                                .bg(rgb(surface.paper))
+                                .border_1()
+                                .border_color(rgb(surface.edge))
+                                .rounded(px(8.))
+                                .shadow_sm()
+                                .child(make_tbtn(
+                                    ("pm-row-up", my_table_id),
+                                    "row-above",
+                                    crate::i18n::current().table_row_above,
+                                    "addRowBefore",
+                                    false,
+                                ))
+                                .child(make_tbtn(
+                                    ("pm-row-dn", my_table_id),
+                                    "row-below",
+                                    crate::i18n::current().table_row_below,
+                                    "addRowAfter",
+                                    false,
+                                ))
+                                .child(make_tbtn(
+                                    ("pm-row-rm", my_table_id),
+                                    "row-delete",
+                                    crate::i18n::current().table_row_delete,
+                                    "deleteRow",
+                                    true,
+                                ))
+                                .child(div().w(px(1.)).h(px(16.)).mx(px(3.)).bg(rgb(surface.edge)))
+                                .child(make_tbtn(
+                                    ("pm-col-l", my_table_id),
+                                    "col-before",
+                                    crate::i18n::current().table_col_left,
+                                    "addColumnBefore",
+                                    false,
+                                ))
+                                .child(make_tbtn(
+                                    ("pm-col-r", my_table_id),
+                                    "col-after",
+                                    crate::i18n::current().table_col_right,
+                                    "addColumnAfter",
+                                    false,
+                                ))
+                                .child(make_tbtn(
+                                    ("pm-col-rm", my_table_id),
+                                    "col-delete",
+                                    crate::i18n::current().table_col_delete,
+                                    "deleteColumn",
+                                    true,
+                                ))
+                                .child(div().w(px(1.)).h(px(16.)).mx(px(3.)).bg(rgb(surface.edge)))
+                                .child(make_tbtn(
+                                    ("pm-tbl-del", my_table_id),
+                                    "trash",
+                                    crate::i18n::current().table_delete,
+                                    "deleteTable",
+                                    true,
+                                )),
+                        )
+                    },
+                )
                 .child(table_box)
                 .into_any_element()
         }
@@ -4976,6 +4981,7 @@ pub(super) fn render_prose_bubble_menu(
 ) -> Option<AnyElement> {
     let sel = writer.prose.selection();
     let active = !sel.empty()
+        && !writer.suppress_bubble
         && writer.selected_image.is_none()
         && writer.inline_ai.is_none()
         && !writer.dragging
@@ -5659,6 +5665,205 @@ pub(super) fn render_block_drag_ghost(
 
 /// NSH Block-editor-style side Live Visual Preview Card shown next to the `/` Slash Menu
 /// so users unfamiliar with Markdown immediately see what each block looks like!
+pub(super) fn render_slash_table_picker(
+    dims: (usize, usize),
+    left: Pixels,
+    top: Pixels,
+    opacity: f32,
+    p: Palette,
+    cx: &mut Context<Writer>,
+) -> AnyElement {
+    const GRID_ROWS: usize = 6;
+    const GRID_COLS: usize = 8;
+    let sp = floating_palette(p);
+    let (sel_rows, sel_cols) = (dims.0.clamp(2, 12), dims.1.clamp(1, 10));
+
+    let mut grid = div().flex().flex_col().gap(px(3.));
+    for r in 1..=GRID_ROWS {
+        let mut row_el = div().flex().items_center().gap(px(3.));
+        for c in 1..=GRID_COLS {
+            let active = r <= sel_rows && c <= sel_cols;
+            let is_header = r == 1;
+            let bg: Hsla = if active {
+                sp.accent_soft(if sp.dark { 0.34 } else { 0.22 })
+            } else if is_header {
+                rgb(sp.rail).into()
+            } else {
+                rgb(sp.paper).into()
+            };
+            let border: Hsla = if active {
+                sp.accent_soft(if sp.dark { 0.78 } else { 0.62 })
+            } else {
+                rgb(sp.edge).into()
+            };
+            row_el = row_el.child(
+                div()
+                    .id(("slash-tbl-cell", r * 16 + c))
+                    .size(px(19.))
+                    .rounded(px(3.5))
+                    .bg(bg)
+                    .border_1()
+                    .border_color(border)
+                    .cursor_pointer()
+                    .on_hover(cx.listener(move |s, hovered: &bool, _, cx| {
+                        if *hovered {
+                            let target_r = r.max(2);
+                            if s.slash_table_dims != (target_r, c) {
+                                s.slash_table_dims = (target_r, c);
+                                cx.notify();
+                            }
+                        }
+                    }))
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        s.insert_slash_table(r.max(2), c, w, cx);
+                    })),
+            );
+        }
+        grid = grid.child(row_el);
+    }
+
+    let make_stepper = |id_prefix: &'static str,
+                        val: usize,
+                        min: usize,
+                        max: usize,
+                        is_row: bool,
+                        cx: &mut Context<Writer>| {
+        div()
+            .h(px(24.))
+            .rounded(px(6.))
+            .bg(rgb(sp.rail))
+            .border_1()
+            .border_color(rgb(sp.edge))
+            .flex()
+            .items_center()
+            .overflow_hidden()
+            .child(
+                div()
+                    .id((id_prefix, 0usize))
+                    .w(px(18.))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(12.))
+                    .text_color(rgb(if val > min { sp.ink } else { sp.muted }))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(sp.hover)))
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        let (r, c) = s.slash_table_dims;
+                        s.slash_table_dims = if is_row {
+                            (r.saturating_sub(1).max(min), c)
+                        } else {
+                            (r, c.saturating_sub(1).max(min))
+                        };
+                        cx.notify();
+                    }))
+                    .child("−"),
+            )
+            .child(
+                div()
+                    .w(px(20.))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(sp.ink))
+                    .child(format!("{val}")),
+            )
+            .child(
+                div()
+                    .id((id_prefix, 1usize))
+                    .w(px(18.))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(12.))
+                    .text_color(rgb(if val < max { sp.ink } else { sp.muted }))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(sp.hover)))
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        let (r, c) = s.slash_table_dims;
+                        s.slash_table_dims = if is_row {
+                            ((r + 1).min(max), c)
+                        } else {
+                            (r, (c + 1).min(max))
+                        };
+                        cx.notify();
+                    }))
+                    .child("+"),
+            )
+    };
+
+    let row_step = make_stepper("slash-tbl-r", sel_rows, 2, 12, true, cx);
+    let col_step = make_stepper("slash-tbl-c", sel_cols, 1, 10, false, cx);
+
+    div()
+        .id("slash-table-picker")
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
+        .absolute()
+        .left(left)
+        .top(top)
+        .opacity(opacity)
+        .p(px(11.))
+        .bg(rgb(sp.paper))
+        .border_1()
+        .border_color(rgb(sp.edge))
+        .rounded(px(10.))
+        .shadow_md()
+        .flex()
+        .flex_col()
+        .gap(px(9.))
+        .child(grid)
+        .child(div().h(px(1.)).w_full().bg(rgb(sp.edge)))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .child(row_step)
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(rgb(sp.muted))
+                                .child("×"),
+                        )
+                        .child(col_step),
+                )
+                .child(
+                    div()
+                        .id("slash-tbl-ok")
+                        .h(px(24.))
+                        .px(px(10.))
+                        .rounded(px(6.))
+                        .bg(rgb(sp.accent))
+                        .hover(|s| s.bg(rgb(sp.accent_hover())))
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(sp.on_accent()))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            s.insert_slash_table(sel_rows, sel_cols, w, cx);
+                        }))
+                        .child("OK"),
+                ),
+        )
+        .into_any_element()
+}
+
 pub(super) fn render_slash_preview_card(
     block_index: usize,
     entry: &super::writer::BlockEntry,

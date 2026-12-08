@@ -429,10 +429,53 @@ impl Workbench {
                                 }),
                         )
                     })
-                    .when(
-                        focus_left_spacer > 0.5 && sidebar_w <= 0.5 && self.focus_mode,
-                        |d| d.child(div().w(px(focus_left_spacer)).flex_shrink_0()),
-                    )
+                    .when(sidebar_w <= 0.5 && self.focus_mode, |d| {
+                        let left_pad = collapsed_left_pad.max(focus_left_spacer);
+                        d.child(
+                            div()
+                                .id("focus-mode-entry")
+                                .occlude()
+                                .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                                .pl(px(left_pad))
+                                .pr(px(4.))
+                                .flex()
+                                .items_center()
+                                .gap(px(2.))
+                                .child(
+                                    button(
+                                        "view-menu",
+                                        "menu",
+                                        crate::i18n::t(self.prefs.language)
+                                            .main_menu_tooltip(&platform::shortcut("P")),
+                                        p,
+                                        cx,
+                                    )
+                                    .compact()
+                                    .quiet()
+                                    .active(matches!(self.panel, Some(Panel::View)))
+                                    .on_click(
+                                        cx.listener(|s, _, w, c| s.show_panel(Panel::View, w, c)),
+                                    ),
+                                )
+                                .child(
+                                    button(
+                                        "exit-focus-mode",
+                                        "exit-focus",
+                                        format!(
+                                            "{} (F11 / Esc)",
+                                            crate::i18n::t(self.prefs.language)
+                                                .fullscreen_immersive
+                                        ),
+                                        p,
+                                        cx,
+                                    )
+                                    .compact()
+                                    .quiet()
+                                    .active(true)
+                                    .on_click(cx.listener(|s, _, w, c| s.toggle_focus_mode(w, c))),
+                                ),
+                        )
+                    })
                     .when(show_inline_tabs, |d| {
                         d.child(self.inline_tab_strip(chrome_opacity, window, cx))
                             .child(div().w(px(12.)).flex_shrink_0())
@@ -1237,7 +1280,11 @@ impl Workbench {
                             .items_center()
                             .gap(px(if has_subfolders { 5. } else { 7. }))
                             .text_size(px(ui - 0.5))
-                            .font_weight(FontWeight::NORMAL)
+                            .font_weight(if is_active_file {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
                             .text_color(rgb(fg_hex))
                             .when(has_subfolders, |d| {
                                 if directory {
@@ -1508,11 +1555,19 @@ impl Workbench {
                                             a: 0.76,
                                             ..rgb(p.muted).into()
                                         })
-                                        .child(SpringChevron::new(
-                                            "sec-open-chev",
-                                            !self.sec_open_collapsed,
-                                            px(12.),
-                                        ))
+                                        .child(
+                                            div()
+                                                .size(px(14.))
+                                                .flex_shrink_0()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .child(SpringChevron::new(
+                                                    "sec-open-chev",
+                                                    !self.sec_open_collapsed,
+                                                    px(12.),
+                                                )),
+                                        )
                                         .child(div().flex_shrink_0().child(
                                             crate::i18n::t(self.prefs.language).sidebar_opened,
                                         ))
@@ -1564,7 +1619,7 @@ impl Workbench {
                         .ghost()
                         .h(px(28.))
                         .w_full()
-                        .pl(px(20.))
+                        .pl(px(27.))
                         .pr(px(8.))
                         .rounded(px(6.5))
                         .justify_start()
@@ -1583,7 +1638,11 @@ impl Workbench {
                                 .items_center()
                                 .gap(px(7.))
                                 .text_size(px(ui - 0.5))
-                                .font_weight(FontWeight::NORMAL)
+                                .font_weight(if active {
+                                    FontWeight::MEDIUM
+                                } else {
+                                    FontWeight::NORMAL
+                                })
                                 .text_color(rgb(fg_hex))
                                 .child(
                                     div()
@@ -1657,12 +1716,20 @@ impl Workbench {
                                     a: 0.84,
                                     ..rgb(p.muted).into()
                                 })
-                                .child(SpringChevron::new(
-                                    "sec-folder-chev",
-                                    !self.sec_folder_collapsed,
-                                    px(12.),
-                                ))
-                                .child(icon("folder").with_size(px(12.5)).flex_shrink_0())
+                                .child(
+                                    div()
+                                        .size(px(14.))
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(SpringChevron::new(
+                                            "sec-folder-chev",
+                                            !self.sec_folder_collapsed,
+                                            px(12.),
+                                        )),
+                                )
+                                .child(icon("folder").with_size(px(13.5)).flex_shrink_0())
                                 .child(
                                     div().flex_1().min_w_0().text_ellipsis().child(folder_label),
                                 ),
@@ -1734,7 +1801,7 @@ impl Workbench {
             );
         }
         let has_subfolders = self.files.iter().any(|f| f.directory);
-        let base_pl = if has_subfolders { 14.0_f32 } else { 20.0_f32 };
+        let base_pl = if has_subfolders { 8.0_f32 } else { 27.0_f32 };
         let depth_step = 16.0_f32;
         let mut visible_pos = 0usize;
         let tree_children = if query.is_empty() {
@@ -1851,11 +1918,19 @@ impl Workbench {
                                     a: 0.76,
                                     ..rgb(p.muted).into()
                                 })
-                                .child(SpringChevron::new(
-                                    "sec-recent-chev",
-                                    !self.sec_recent_collapsed,
-                                    px(12.),
-                                ))
+                                .child(
+                                    div()
+                                        .size(px(14.))
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(SpringChevron::new(
+                                            "sec-recent-chev",
+                                            !self.sec_recent_collapsed,
+                                            px(12.),
+                                        )),
+                                )
                                 .child(
                                     div()
                                         .flex_shrink_0()
@@ -1892,14 +1967,31 @@ impl Workbench {
                         .ghost()
                         .h(px(27.))
                         .w_full()
-                        .pl(px(20.))
+                        .pl(px(27.))
                         .pr(px(8.))
                         .rounded(px(6.5))
                         .justify_start()
-                        .text_size(px(ui - 0.5))
                         .text_color(rgb(p.muted))
-                        .row("file", label)
+                        .accessibility_label(raw_name.clone())
                         .tooltip(crate::storage::display_path(&pb))
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(7.))
+                                .text_size(px(ui - 0.5))
+                                .font_weight(FontWeight::NORMAL)
+                                .text_color(rgb(p.muted))
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_color(rgb(p.muted))
+                                        .child(icon("file").with_size(px(13.5))),
+                                )
+                                .child(div().flex_1().min_w_0().text_ellipsis().child(label)),
+                        )
                         .on_click(cx.listener(move |s, _, w, c| {
                             s.open_path(pb.clone(), w, c);
                         })),
@@ -1926,7 +2018,7 @@ impl Workbench {
                     div().px(px(6.)).pt(px(6.)).pb(px(2.)).child(
                         UiTextField::new("folder-filter-field", &self.folder_filter, p)
                             .icon("search")
-                            .height(28.)
+                            .height(30.)
                             .clearable(),
                     ),
                 )
@@ -3013,6 +3105,10 @@ impl Render for Workbench {
             }))
             .on_action(cx.listener(|s, _: &ToggleSidebar, _, c| {
                 s.sidebar = !s.sidebar;
+                if s.sidebar && s.focus_mode {
+                    s.focus_mode = false;
+                    s.persist_preferences(c);
+                }
                 if !s.sidebar {
                     s.sidebar_resizing = false;
                     s.sidebar_resize_hover = false;
@@ -3020,6 +3116,7 @@ impl Render for Workbench {
                 }
                 c.notify();
             }))
+            .on_action(cx.listener(|s, _: &ToggleFocusMode, w, c| s.toggle_focus_mode(w, c)))
             .on_action(cx.listener(|s, _: &ToggleAiDrawer, w, c| s.toggle_ai_drawer(w, c)))
             .on_action(cx.listener(|s, _: &Dismiss, w, c| s.dismiss(w, c)))
             .on_action(cx.listener(|s, _: &Quit, w, c| {

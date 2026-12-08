@@ -212,6 +212,7 @@ pub fn bind(cx: &mut App) {
 
 pub enum Changed {
     Text,
+    Selection,
     Code(usize),
     Link,
     OpenTarget(String),
@@ -308,12 +309,15 @@ pub struct Writer {
     pub(super) prose_overlay_dirty: bool,
     bounds: Bounds<Pixels>,
     pub(super) dragging: bool,
+    pub(super) suppress_bubble: bool,
     pub(super) reveal: bool,
     pub(super) jump_to_top: bool,
     pub(super) scroll_anim: Option<ScrollAnim>,
     pub(super) heading_flash: Option<(usize, std::time::Instant)>,
     preferred_x: Option<Pixels>,
     pub(super) slash: Option<usize>,
+    pub(super) table_picker: bool,
+    pub(super) slash_table_dims: (usize, usize),
     slash_scroll: ScrollHandle,
     slash_resume: bool,
     pub(super) blink_on: bool,
@@ -680,12 +684,15 @@ impl Writer {
             prose_overlay_dirty: false,
             bounds: Bounds::default(),
             dragging: false,
+            suppress_bubble: false,
             reveal: false,
             jump_to_top: false,
             scroll_anim: None,
             heading_flash: None,
             preferred_x: None,
             slash: None,
+            table_picker: false,
+            slash_table_dims: (3, 3),
             slash_scroll: ScrollHandle::new(),
             slash_resume: false,
             blink_on: true,
@@ -1801,8 +1808,16 @@ impl Writer {
     }
     pub fn block(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if !self.read_only {
+            if index == 10 && !self.table_picker {
+                self.slash = None;
+                self.table_picker = true;
+                self.slash_table_dims = (3, 3);
+                self.focus(window, cx);
+                cx.notify();
+                return;
+            }
             if self.is_prose_mode() {
-                if self.slash.is_some() {
+                if self.slash.is_some() || (index == 10 && self.table_picker) {
                     self.prose.delete_slash_prefix();
                     if matches!(index, 0 | 1 | 2 | 3 | 6 | 7 | 9 | 10 | 13) {
                         self.prose.lift_out_of_list();
@@ -1839,10 +1854,17 @@ impl Writer {
                     9 => self
                         .prose
                         .run_command("setHorizontalRule", serde_json::Value::Null),
-                    10 => self.prose.run_command(
-                        "insertTable",
-                        serde_json::json!({ "rows": 3, "cols": 3, "withHeaderRow": true }),
-                    ),
+                    10 => {
+                        let (rows, cols) = self.slash_table_dims;
+                        self.prose.run_command(
+                            "insertTable",
+                            serde_json::json!({
+                                "rows": rows.clamp(2, 12),
+                                "cols": cols.clamp(1, 10),
+                                "withHeaderRow": true
+                            }),
+                        )
+                    }
                     11 => {
                         self.slash = None;
                         self.after_prose_edit(window, cx);
@@ -1881,6 +1903,7 @@ impl Writer {
                     _ => false,
                 };
                 self.slash = None;
+                self.table_picker = false;
                 if changed {
                     self.after_prose_edit(window, cx);
                 } else {
@@ -1892,7 +1915,22 @@ impl Writer {
                     cx.emit(Changed::PickImage);
                     return;
                 }
-                if index < BLOCKS.len() {
+                if index == 10 {
+                    let (rows, cols) = self.slash_table_dims;
+                    let rows = rows.clamp(2, 12);
+                    let cols = cols.clamp(1, 10);
+                    let header = (1..=cols)
+                        .map(|c| format!(" Col {c} "))
+                        .collect::<Vec<_>>()
+                        .join("|");
+                    let sep = (0..cols).map(|_| " --- ").collect::<Vec<_>>().join("|");
+                    let empty_row = (0..cols).map(|_| "     ").collect::<Vec<_>>().join("|");
+                    let mut table = format!("|{header}|\n|{sep}|");
+                    for _ in 1..rows {
+                        table.push_str(&format!("\n|{empty_row}|"));
+                    }
+                    self.editor.block(&table, "");
+                } else if index < BLOCKS.len() {
                     let block = &BLOCKS[index];
                     self.editor.block(block.prefix, block.suffix);
                 } else {
@@ -1900,10 +1938,22 @@ impl Writer {
                 }
                 self.caret_placed = true;
                 self.slash = None;
+                self.table_picker = false;
                 self.changed(window, cx);
             }
         }
         self.focus(window, cx);
+    }
+    pub(super) fn insert_slash_table(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.slash_table_dims = (rows.clamp(2, 12), cols.clamp(1, 10));
+        self.table_picker = true;
+        self.block(10, window, cx);
     }
     /// Highlight tokens of a code block, mapped to visible offsets of `line`.
     /// Tokens are cached per block by content hash, so typing re-highlights
@@ -1994,6 +2044,7 @@ impl Writer {
                     self.prose.undo()
                 };
                 self.slash = None;
+                self.table_picker = false;
                 if changed {
                     self.after_prose_edit(window, cx);
                 } else {
@@ -2090,6 +2141,11 @@ impl Writer {
         cx: &mut Context<Self>,
     ) {
         self.selected_image = None;
+        if self.table_picker {
+            let (rows, cols) = self.slash_table_dims;
+            self.insert_slash_table(rows, cols, window, cx);
+            return;
+        }
         if let Some(selected) = self.slash {
             let choices = self.choices();
             let count = choices.len();
@@ -2256,6 +2312,7 @@ impl Writer {
         cx.stop_propagation();
         self.scroll_anim = None;
         self.selected_image = None;
+        self.table_picker = false;
         if self.uses_prose_canvas() {
             self.prose.cancel_preedit();
             self.slash = None;
@@ -2429,6 +2486,7 @@ impl Writer {
         if self.is_prose_mode() && !self.prose.selection().empty() {
             self.prose_overlay_dirty = true;
         }
+        cx.emit(Changed::Selection);
         cx.notify();
     }
     pub(super) fn has_selection(&self) -> bool {
@@ -2654,6 +2712,11 @@ impl Writer {
             Some(crate::ai::InlineAiPhase::Reviewing)
         ) {
             self.accept_inline_ai(false, window, cx);
+            return;
+        }
+        if self.table_picker {
+            let (rows, cols) = self.slash_table_dims;
+            self.insert_slash_table(rows, cols, window, cx);
             return;
         }
         if let Some(selected) = self.slash {
@@ -3331,15 +3394,24 @@ impl Render for Writer {
                     s.dismiss_ghost_ink(c);
                     return;
                 }
-                s.slash = None;
-                s.block_drag = None;
-                s.selected_image = None;
-                if s.caret_placed && s.prose.in_raw_block() {
+                let had_table_picker = std::mem::take(&mut s.table_picker);
+                let had_transient = had_table_picker
+                    | s.slash.take().is_some()
+                    | s.block_drag.take().is_some()
+                    | s.selected_image.take().is_some()
+                    | s.editor.cancel_composition();
+                let exited_raw = if s.caret_placed && s.prose.in_raw_block() {
                     s.caret_placed = false;
-                }
-                s.editor.cancel_composition();
+                    true
+                } else {
+                    false
+                };
                 s.prose.cancel_preedit();
-                s.changed(w, c);
+                if had_transient || exited_raw {
+                    s.changed(w, c);
+                } else {
+                    c.propagate();
+                }
             }))
             .on_action(cx.listener(|s, _: &Copy, w, c| s.copy(false, w, c)))
             .on_action(cx.listener(|s, _: &Cut, w, c| s.copy(true, w, c)))
@@ -4562,6 +4634,41 @@ impl Render for Writer {
                     ));
                 }
             }
+        }
+        if self.table_picker && !self.read_only {
+            let caret = if is_prose {
+                let head = self.prose.selection().head();
+                let layout = self.prose_layout.borrow();
+                layout
+                    .caret_bounds(head)
+                    .or_else(|| layout.caret_bounds(head.saturating_sub(1)))
+                    .unwrap_or(viewport)
+            } else {
+                self.caret(self.editor.selection().head)
+                    .unwrap_or(self.bounds)
+            };
+            let picker_w = px(214.);
+            let picker_h = 192.0_f32;
+            let below_start = caret.bottom() - viewport.top() + px(6.);
+            let below_space = (viewport.size.height - below_start - px(8.)).max(px(0.));
+            let above = (caret.top() - viewport.top() - px(8.)).max(px(0.));
+            let flip = below_space < px(picker_h) && above > below_space;
+            let picker_left = (caret.left() - viewport.left())
+                .max(px(12.))
+                .min((viewport.size.width - picker_w - px(12.)).max(px(12.)));
+            let picker_top = if flip {
+                (caret.top() - viewport.top() - px(picker_h + 6.)).max(px(8.))
+            } else {
+                below_start.max(px(8.))
+            };
+            root = root.child(super::prose_view::render_slash_table_picker(
+                self.slash_table_dims,
+                picker_left,
+                picker_top,
+                1.0,
+                p,
+                cx,
+            ));
         }
         root = root.vertical_scrollbar(&self.scroll);
         root.into_any_element()

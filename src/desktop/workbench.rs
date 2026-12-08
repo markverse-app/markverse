@@ -232,6 +232,7 @@ pub struct Workbench {
     pub(super) entry_label_invalid: bool,
     pub(super) search_open: bool,
     pub(super) search_options: crate::search::Search,
+    prose_search_scope: Option<std::ops::Range<usize>>,
     pub(super) search_error: Option<String>,
     pub(super) replace_open: bool,
     pub(super) matches: Vec<Range<usize>>,
@@ -736,6 +737,7 @@ impl Workbench {
             entry_label_invalid: false,
             search_open: false,
             search_options: crate::search::Search::default(),
+            prose_search_scope: None,
             search_error: None,
             replace_open: false,
             matches: vec![],
@@ -1120,6 +1122,15 @@ impl Workbench {
                     );
                     return;
                 }
+                super::writer::Changed::Selection => {
+                    if s.search_open {
+                        s.capture_search_scope(true, c);
+                        if s.search_options.scoped {
+                            s.find_matches(c);
+                        }
+                    }
+                    return;
+                }
                 super::writer::Changed::Text => {
                     if s.active_writer().is_some_and(|w| !w.read(c).read_only)
                         && s.panel.is_none()
@@ -1178,6 +1189,8 @@ impl Workbench {
         self.font_picker = None;
         self.revert_language_preview(w, c);
         self.search_open = false;
+        self.prose_search_scope = None;
+        self.sync_writer_bubble_suppression(false, c);
         self.matches.clear();
         self.search_options.clear_scope();
     }
@@ -1201,6 +1214,19 @@ impl Workbench {
         w.focus(&self.panel_focus, c);
         c.notify();
     }
+    pub(super) fn toggle_focus_mode(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        self.focus_mode = !self.focus_mode;
+        if self.focus_mode {
+            self.sidebar = false;
+            self.sidebar_resizing = false;
+            self.sidebar_resize_hover = false;
+            self.sidebar_resize_anchor = None;
+        }
+        self.typing_quiet = false;
+        self.persist_preferences(c);
+        self.focus_writer(w, c);
+        c.notify();
+    }
     pub(super) fn dismiss(&mut self, w: &mut Window, c: &mut Context<Self>) {
         if self.recording_shortcut.is_some() {
             self.recording_shortcut = None;
@@ -1215,6 +1241,16 @@ impl Workbench {
             c.notify();
             return;
         }
+        let had_overlay =
+            self.panel.is_some() || self.search_open || self.toc_narrow_open || self.toc_hover;
+        if !had_overlay && self.focus_mode {
+            self.focus_mode = false;
+            self.typing_quiet = false;
+            self.persist_preferences(c);
+            self.focus_writer(w, c);
+            c.notify();
+            return;
+        }
         self.typing_quiet = false;
         self.toc_narrow_open = false;
         self.toc_hover = false;
@@ -1226,6 +1262,8 @@ impl Workbench {
         self.font_picker = None;
         self.revert_language_preview(w, c);
         self.search_open = false;
+        self.prose_search_scope = None;
+        self.sync_writer_bubble_suppression(false, c);
         self.matches.clear();
         self.search_options.clear_scope();
         self.focus_writer(w, c);
@@ -1290,6 +1328,8 @@ impl Workbench {
         if self.tabs.is_empty() {
             self.active = 0;
             self.search_open = false;
+            self.prose_search_scope = None;
+            self.sync_writer_bubble_suppression(false, c);
             self.toc_narrow_open = false;
             self.toc_hover = false;
             self.focus_writer(w, c);
@@ -1759,17 +1799,44 @@ impl Workbench {
         })
         .detach();
     }
-    pub(super) fn open_search(&mut self, w: &mut Window, c: &mut Context<Self>) {
-        self.cancel_input(w, c);
+    fn sync_writer_bubble_suppression(&self, suppress: bool, c: &mut Context<Self>) {
+        for tab in &self.tabs {
+            tab.writer.update(c, |writer, c| {
+                if writer.suppress_bubble != suppress {
+                    writer.suppress_bubble = suppress;
+                    c.notify();
+                }
+            });
+        }
+    }
+    fn capture_search_scope(&mut self, only_if_non_empty: bool, c: &Context<Self>) {
         let Some(entity) = self.active_writer() else {
             return;
         };
         let writer = entity.read(c);
-        self.search_options.begin(
-            writer.editor.document.source(),
-            writer.editor.document.selection().range(),
-        );
+        if writer.is_prose_mode() {
+            let sel = writer.prose.selection();
+            if !sel.empty() {
+                self.prose_search_scope = Some(sel.from()..sel.to());
+            } else if !only_if_non_empty {
+                self.prose_search_scope = None;
+            }
+        } else {
+            let range = writer.editor.document.selection().range();
+            if !range.is_empty() || !only_if_non_empty {
+                self.search_options
+                    .begin(writer.editor.document.source(), range);
+            }
+        }
+    }
+    pub(super) fn open_search(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        self.cancel_input(w, c);
+        if self.active_writer().is_none() {
+            return;
+        }
+        self.capture_search_scope(false, c);
         self.search_open = true;
+        self.sync_writer_bubble_suppression(true, c);
         self.find_matches(c);
         self.reveal_match(w, c);
         w.focus(&self.search.focus_handle(c), c);
@@ -1789,10 +1856,16 @@ impl Workbench {
         };
         let prose_mode = writer.read(c).is_prose_mode();
         let outcome = if prose_mode {
-            writer
-                .read(c)
-                .prose
-                .find_visual_matches(&self.search_options, query.as_str())
+            let scope = if self.search_options.scoped {
+                self.prose_search_scope.clone()
+            } else {
+                None
+            };
+            writer.read(c).prose.find_visual_matches_in_scope(
+                &self.search_options,
+                query.as_str(),
+                scope,
+            )
         } else {
             let source = writer.read(c).editor.document.source();
             self.search_options.reconcile(source);
@@ -1896,7 +1969,12 @@ impl Workbench {
             0 => self.search_options.case = !self.search_options.case,
             1 => self.search_options.words = !self.search_options.words,
             2 => self.search_options.regex = !self.search_options.regex,
-            _ => self.search_options.scoped = !self.search_options.scoped,
+            _ => {
+                self.search_options.scoped = !self.search_options.scoped;
+                if self.search_options.scoped {
+                    self.capture_search_scope(true, c);
+                }
+            }
         }
         self.find_matches(c);
         self.reveal_match(w, c);

@@ -150,11 +150,7 @@ impl Workbench {
                     1 => self.set_mode(true, false, w, c),
                     2 => self.set_mode(false, true, w, c),
                     3 => {
-                        self.focus_mode = !self.focus_mode;
-                        if self.focus_mode {
-                            self.sidebar = false;
-                        }
-                        self.persist_preferences(c);
+                        self.toggle_focus_mode(w, c);
                         self.dismiss(w, c);
                     }
                     4 => {
@@ -675,15 +671,12 @@ impl Workbench {
                             p,
                         )
                         .icon("focus")
+                        .shortcut("F11")
                         .checked(self.focus_mode)
                         .highlighted(highlighted == Some(3))
                         .on_hover(hover_sync(3))
                         .on_click(cx.listener(|s, _, w, c| {
-                            s.focus_mode = !s.focus_mode;
-                            if s.focus_mode {
-                                s.sidebar = false;
-                            }
-                            s.persist_preferences(c);
+                            s.toggle_focus_mode(w, c);
                             s.dismiss(w, c);
                         })),
                     )

@@ -3101,7 +3101,23 @@ impl ProseEngine {
         search: &crate::search::Search,
         query: &str,
     ) -> Result<Vec<std::ops::Range<usize>>, String> {
+        let sel_scope = search.scoped.then(|| {
+            let s = self.selection();
+            s.from()..s.to()
+        });
+        self.find_visual_matches_in_scope(search, query, sel_scope)
+    }
+
+    pub fn find_visual_matches_in_scope(
+        &self,
+        search: &crate::search::Search,
+        query: &str,
+        sel_scope: Option<std::ops::Range<usize>>,
+    ) -> Result<Vec<std::ops::Range<usize>>, String> {
         if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        if search.scoped && sel_scope.as_ref().is_none_or(|r| r.is_empty()) {
             return Ok(Vec::new());
         }
         // Build a block-local Search preserving case/words/regex flags without raw-source scope.
@@ -3109,10 +3125,6 @@ impl ProseEngine {
         local_search.case = search.case;
         local_search.words = search.words;
         local_search.regex = search.regex;
-        let sel_scope = search.scoped.then(|| {
-            let s = self.selection();
-            s.from()..s.to()
-        });
 
         let mut results = Vec::new();
         fn walk(

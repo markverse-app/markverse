@@ -1,42 +1,30 @@
-name: Bug report
-description: Report a reproducible defect in MarkVerse
+name: 问题反馈 / Bug Report
+description: 反馈软件缺陷或异常行为 / Report a bug in MarkVerse
 title: "fix: "
 labels: [bug]
 body:
-  - type: markdown
+  - type: dropdown
+    id: platform
     attributes:
-      value: Do not attach credentials, private documents, model keys, or other sensitive material.
+      label: 操作系统 / OS
+      options:
+        - Windows
+        - macOS
+        - Linux
+    validations:
+      required: true
   - type: input
     id: version
     attributes:
-      label: Commit or release
-      placeholder: main commit SHA or v0.1.0
+      label: 版本号 / Version
+      placeholder: 例如 v0.1.1
     validations:
-      required: true
-  - type: input
-    id: platform
-    attributes:
-      label: Operating system, architecture, and display scale
-      placeholder: Windows 11 amd64, 150%
-    validations:
-      required: true
+      required: false
   - type: textarea
-    id: reproduction
+    id: description
     attributes:
-      label: Reproduction steps
-      description: Provide the smallest complete scenario and a shareable Markdown fixture when useful.
-      placeholder: "1. Open...\n2. Select...\n3. Observe..."
-    validations:
-      required: true
-  - type: textarea
-    id: expected
-    attributes:
-      label: Expected behavior
-    validations:
-      required: true
-  - type: textarea
-    id: actual
-    attributes:
-      label: Actual behavior and diagnostics
+      label: 问题描述与复现步骤 / Description & Steps
+      description: 简述发生了什么以及如何触发，可直接粘贴截图（请勿包含隐私文档或 API Key）。
+      placeholder: "1. 做了什么操作...\n2. 实际发生了什么（可贴图）..."
     validations:
       required: true

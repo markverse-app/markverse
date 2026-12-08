@@ -1,32 +1,13 @@
-name: Feature proposal
-description: Propose a user-facing capability or workflow
+name: 功能建议 / Feature Request
+description: 提出新功能想法或体验改进 / Suggest a feature or improvement
 title: "feat: "
 labels: [enhancement]
 body:
   - type: textarea
-    id: scenario
+    id: proposal
     attributes:
-      label: User scenario
-      description: What writing or knowledge task are you trying to accomplish?
+      label: 建议内容 / Proposal
+      description: 简述你的使用场景和期望效果，欢迎贴参考截图。
+      placeholder: 我希望在……场景下，可以……
     validations:
       required: true
-  - type: textarea
-    id: acceptance
-    attributes:
-      label: Acceptance criteria
-      description: List observable conditions that make this issue complete.
-      placeholder: "- Given...\n- When...\n- Then..."
-    validations:
-      required: true
-  - type: textarea
-    id: alternatives
-    attributes:
-      label: Alternatives and scope
-      description: Describe alternatives, tradeoffs, and explicit non-goals.
-    validations:
-      required: true
-  - type: textarea
-    id: design
-    attributes:
-      label: Design, privacy, or compatibility impact
-      description: Note source-format, UI, architecture, AI-context, security, or documentation impact.
