@@ -342,7 +342,7 @@ pub fn move_to_trash(path: &Path) -> io::Result<()> {
         };
         let output = Command::new("powershell.exe")
             .args(["-NoProfile", "-NonInteractive", "-Command", script])
-            .env("MV_TRASH_TARGET", path)
+            .env("MV_TRASH_TARGET", display_path(path))
             .creation_flags(CREATE_NO_WINDOW)
             .output()?;
         if !output.status.success() {

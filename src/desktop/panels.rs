@@ -52,6 +52,9 @@ impl Workbench {
                     indices.push(4); // reload
                 }
                 indices.push(5); // close
+                if tab.path.is_some() && !tab.saving {
+                    indices.push(6); // delete file
+                }
                 indices
             }
             Panel::ContextMenu => {
@@ -252,6 +255,14 @@ impl Workbench {
                         }
                     }
                     5 => self.request_close(tab_index, w, c),
+                    6 => {
+                        let tab = &self.tabs[tab_index];
+                        if !tab.saving
+                            && let Some(path) = tab.path.clone()
+                        {
+                            self.show_panel(Panel::DeleteFile(path), w, c);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1146,6 +1157,8 @@ impl Workbench {
 
                 if let Some(index) = self.tabs.iter().position(|t| t.id == id) {
                     let tab = &self.tabs[index];
+                    let delete_path = tab.path.clone();
+                    let tab_saving = tab.saving;
                     menu = menu
                         .child(
                             UiMenuLabel::new(tab.name.clone(), p)
@@ -1290,6 +1303,26 @@ impl Workbench {
                                 .on_click(cx.listener(
                                     |s, _, w, c| {
                                         s.close_clean_tabs(w, c);
+                                    },
+                                )),
+                            )
+                        })
+                        .when_some(delete_path, |m, p_delete| {
+                            m.separator(p).child(
+                                UiMenuRow::new(
+                                    "context-delete",
+                                    crate::i18n::t(self.prefs.language).dlg_delete_file_ellipsis,
+                                    p,
+                                )
+                                .compact()
+                                .icon("trash")
+                                .danger(true)
+                                .disabled(tab_saving)
+                                .highlighted(highlighted == Some(6))
+                                .on_hover(hover_sync(6))
+                                .on_click(cx.listener(
+                                    move |s, _, w, c| {
+                                        s.show_panel(Panel::DeleteFile(p_delete.clone()), w, c);
                                     },
                                 )),
                             )
