@@ -441,18 +441,18 @@ impl ThemeFamily {
 ///   (`rail` lighter than `paper`), soft off-white ink (never harsh pure white), and
 ///   luminous pastel accents.
 pub const THEME_FAMILIES: [ThemeFamily; 8] = [
-    // 1. 素白 (Paper — Signature default: pure crisp paper + ink charcoal)
+    // 1. 素白 (Paper — Signature default: crisp neutral paper + vermilion terracotta accent)
     ThemeFamily {
         id: "paper",
         name: "素白",
         name_en: "Paper",
         light: palette!(
             "paper", "素白", 0xffffff, 0xf7f7f8, 0xededf0, 0xe2e2e7, 0xe4e4e7, 0x18181b, 0x676770,
-            0x27272a, false
+            0xc25431, false
         ),
         dark: palette!(
             "paper", "素白", 0x151619, 0x1b1c20, 0x26282e, 0x31343c, 0x30323a, 0xdcdce0, 0x9799a3,
-            0xd4d4dc, true
+            0xe06d49, true
         ),
     },
     // 2. 暖陶 (Warm — Warm bookroom paper & terracotta editorial accent)
