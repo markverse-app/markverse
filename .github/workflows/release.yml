@@ -25,6 +25,20 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+      - name: Verify release tag matches Cargo.toml version
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          TAG_VERSION="${TAG#v}"
+          CARGO_VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')"
+          if [ -z "$TAG" ] || [ "$TAG_VERSION" != "$CARGO_VERSION" ]; then
+            echo "::error::Release tag '${TAG}' (version '${TAG_VERSION}') does not match Cargo.toml version '${CARGO_VERSION}'."
+            exit 1
+          fi
+          echo "Verified release tag ${TAG} matches Cargo.toml version ${CARGO_VERSION}"
       - run: rustup show active-toolchain
       - run: cargo fmt --check
       - run: cargo clippy --locked --no-default-features --all-targets -- -D warnings
@@ -51,27 +65,31 @@ jobs:
       - name: Resolve release tag
         id: meta
         shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          if [ -n "${{ inputs.tag }}" ]; then
-            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
-          fi
+          set -euo pipefail
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          printf 'tag=%s\n' "$TAG" >> "$GITHUB_OUTPUT"
       - name: Build and bundle macOS release
         if: runner.os == 'macOS'
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
         run: |
-          scripts/bundle-macos.sh --release
+          scripts/bundle-macos.sh --release --dmg --version "${TAG#v}"
           mkdir -p dist
-          cp build/MarkVerse-macos.zip "dist/MarkVerse-${{ steps.meta.outputs.tag }}-macos-arm64.zip"
-          hdiutil create -volname "MarkVerse" -srcfolder "build/MarkVerse.app" -ov -format UDZO \
-            "dist/MarkVerse-${{ steps.meta.outputs.tag }}-macos-arm64.dmg"
+          cp build/MarkVerse-macos.zip "dist/MarkVerse-${TAG}-macos-arm64.zip"
+          cp build/MarkVerse-macos.dmg "dist/MarkVerse-${TAG}-macos-arm64.dmg"
       - name: Build and bundle Windows release
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
         run: |
           scripts/bundle-windows.ps1 -Release
           New-Item -ItemType Directory -Force dist | Out-Null
-          $tag = "${{ steps.meta.outputs.tag }}"
+          $tag = $env:TAG
           $ver = $tag.TrimStart('v')
           Copy-Item build/MarkVerse-windows.zip "dist/MarkVerse-$tag-windows-x64.zip" -Force
           $iscc = (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
@@ -93,10 +111,12 @@ jobs:
             libasound2-dev libssl-dev
       - name: Build and bundle Linux release
         if: runner.os == 'Linux'
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
         run: |
           scripts/bundle-linux.sh --release
           mkdir -p dist
-          cp build/MarkVerse-linux.tar.gz "dist/MarkVerse-${{ steps.meta.outputs.tag }}-linux-x64.tar.gz"
+          cp build/MarkVerse-linux.tar.gz "dist/MarkVerse-${TAG}-linux-x64.tar.gz"
       - uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.label }}
@@ -111,7 +131,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Download packaged artifacts
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@v7
         with:
           path: dist
           pattern: release-*
@@ -124,21 +144,36 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          TAG="${{ inputs.tag || github.ref_name }}"
-          EXTRA_FLAGS=""
+          set -euo pipefail
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          EXTRA_FLAGS=()
           if [[ "$TAG" == *-* ]]; then
-            EXTRA_FLAGS="--prerelease"
+            EXTRA_FLAGS=(--prerelease)
           fi
           NOTES_FILE="docs/releases/${TAG}.md"
-          if [ -f "$NOTES_FILE" ]; then
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+            if [ -f "$NOTES_FILE" ]; then
+              gh release edit "$TAG" \
+                ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"} \
+                --title "MarkVerse $TAG" \
+                --notes-file "$NOTES_FILE"
+            else
+              gh release edit "$TAG" \
+                ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"} \
+                --title "MarkVerse $TAG"
+            fi
+          elif [ -f "$NOTES_FILE" ]; then
             gh release create "$TAG" dist/* \
-              $EXTRA_FLAGS \
+              ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"} \
               --title "MarkVerse $TAG" \
               --notes-file "$NOTES_FILE"
           else
             gh release create "$TAG" dist/* \
-              $EXTRA_FLAGS \
+              ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"} \
               --title "MarkVerse $TAG" \
               --generate-notes
           fi

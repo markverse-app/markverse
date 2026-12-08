@@ -121,71 +121,6 @@ pub fn labeled_shift_shortcut(label: &str, key: &str) -> String {
     format!("{label} ({})", shift_shortcut(key))
 }
 
-/// Resolves the enclosing `*.app` bundle directory from an executable path
-/// inside `<App>.app/Contents/MacOS/<bin>`.
-#[cfg(any(target_os = "macos", test))]
-pub fn macos_app_bundle_for_exe(exe: &std::path::Path) -> Option<std::path::PathBuf> {
-    let macos_dir = exe.parent()?;
-    if macos_dir.file_name().and_then(|n| n.to_str()) != Some("MacOS") {
-        return None;
-    }
-    let contents_dir = macos_dir.parent()?;
-    if contents_dir.file_name().and_then(|n| n.to_str()) != Some("Contents") {
-        return None;
-    }
-    let bundle = contents_dir.parent()?;
-    if bundle.extension().and_then(|e| e.to_str()) == Some("app") {
-        Some(bundle.to_path_buf())
-    } else {
-        None
-    }
-}
-
-/// Registers the running `MarkVerse.app` bundle with macOS Launch Services and
-/// sets `dev.markverse.app` as the default handler for `net.daringfireball.markdown`.
-#[cfg(target_os = "macos")]
-pub fn set_macos_default_markdown_app() -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?;
-    let Some(bundle) = macos_app_bundle_for_exe(&exe) else {
-        return Err("NOT_APP_BUNDLE".into());
-    };
-
-    // Refresh Launch Services so "Open With" immediately recognizes this bundle.
-    let lsregister = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
-    let _ = std::process::Command::new(lsregister)
-        .arg("-f")
-        .arg(&bundle)
-        .output();
-
-    // Set MarkVerse as default editor/viewer for `net.daringfireball.markdown`
-    // via built-in macOS JXA + CoreServices ObjC bridge (zero unsafe Rust).
-    let script = r#"
-ObjC.import('CoreServices');
-var role = 0x00000006; // kLSRolesEditor | kLSRolesViewer
-var rc = $.LSSetDefaultRoleHandlerForContentType(
-    $('net.daringfireball.markdown'),
-    role,
-    $('dev.markverse.app')
-);
-if (rc !== 0) {
-    throw new Error('LSSetDefaultRoleHandlerForContentType returned ' + rc);
-}
-"#;
-    let out = std::process::Command::new("/usr/bin/osascript")
-        .args(["-l", "JavaScript", "-e", script])
-        .output()
-        .map_err(|e| format!("osascript failed: {e}"))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-        return Err(if stderr.is_empty() {
-            format!("osascript exited with {}", out.status)
-        } else {
-            stderr
-        });
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,16 +185,5 @@ mod tests {
         } else {
             assert!(deduped.len() <= 3);
         }
-    }
-
-    #[test]
-    fn resolves_macos_app_bundle_from_executable_path() {
-        let bundled = std::path::Path::new("/Applications/MarkVerse.app/Contents/MacOS/markverse");
-        assert_eq!(
-            macos_app_bundle_for_exe(bundled),
-            Some(std::path::PathBuf::from("/Applications/MarkVerse.app"))
-        );
-        let bare = std::path::Path::new("/Users/dev/markverse/target/release/markverse");
-        assert_eq!(macos_app_bundle_for_exe(bare), None);
     }
 }

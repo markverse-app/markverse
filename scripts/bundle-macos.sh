@@ -4,26 +4,84 @@ set -eu
 repo_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 preview=0
 profile=debug
-for option in "$@"; do
-    case "$option" in
-        --preview) preview=1 ;;
-        --release) profile=release ;;
-        *) printf 'Unknown option: %s\n' "$option" >&2; exit 2 ;;
+build_dmg=1
+skip_build=0
+version_override=${MARKVERSE_VERSION:-}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --preview) preview=1; shift ;;
+        --release) profile=release; shift ;;
+        --dmg) build_dmg=1; shift ;;
+        --no-dmg) build_dmg=0; shift ;;
+        --skip-build) skip_build=1; shift ;;
+        --version)
+            if [ $# -lt 2 ]; then
+                printf 'Missing value for --version\n' >&2
+                exit 2
+            fi
+            version_override=$2
+            shift 2
+            ;;
+        *) printf 'Unknown option: %s\n' "$1" >&2; exit 2 ;;
     esac
 done
+
 cd "$repo_dir"
-if [ "$profile" = release ]; then cargo build --locked --release --bin markverse; else cargo build --locked --bin markverse; fi
+
+extract_cargo_version() {
+    awk '
+        /^\[package\]/ { in_pkg=1; next }
+        /^\[/ { in_pkg=0 }
+        in_pkg && /^[[:space:]]*version[[:space:]]*=/ {
+            gsub(/^[^"]*"/, "")
+            gsub(/".*$/, "")
+            print
+            exit
+        }
+    ' "$repo_dir/Cargo.toml"
+}
+
+app_version=$version_override
+if [ -z "$app_version" ]; then
+    app_version=$(extract_cargo_version)
+fi
+app_version=${app_version#v}
+if [ -z "$app_version" ]; then
+    app_version=0.1.0
+fi
+
+if [ "$skip_build" = 0 ]; then
+    if [ "$profile" = release ]; then
+        cargo build --locked --release --bin markverse
+    else
+        cargo build --locked --bin markverse
+    fi
+fi
+
+binary_path="$repo_dir/target/$profile/markverse"
+if [ ! -f "$binary_path" ]; then
+    printf 'Error: Binary not found at %s (omit --skip-build to compile it)\n' "$binary_path" >&2
+    exit 1
+fi
+
 name=MarkVerse
 identifier=dev.markverse.app
 launcher=markverse
-if [ "$preview" = 1 ]; then name="MarkVerse GPUI Preview"; identifier=dev.markverse.writing-preview; fi
+if [ "$preview" = 1 ]; then
+    name="MarkVerse GPUI Preview"
+    identifier=dev.markverse.writing-preview
+fi
+
 bundle="$repo_dir/build/$name.app"
+rm -rf "$bundle"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources/Licenses"
 cp resources/icon.png "$bundle/Contents/Resources/icon.png"
 cp LICENSE THIRD_PARTY.md THIRD_PARTY_NOTICES.md NOTICE "$bundle/Contents/Resources/Licenses/"
 cp LICENSES/* "$bundle/Contents/Resources/Licenses/"
+
 if [ "$preview" = 1 ]; then
-    cp "target/$profile/markverse" "$bundle/Contents/MacOS/markverse-bin"
+    cp "$binary_path" "$bundle/Contents/MacOS/markverse-bin"
     cat > "$bundle/Contents/MacOS/$launcher" <<'LAUNCHER'
 #!/bin/sh
 bundle_bin=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -33,12 +91,22 @@ LAUNCHER
 else
     # Use the native Mach-O binary directly as CFBundleExecutable so Launch Services,
     # Finder "Open With" / double-click Apple Events, and Dock identity work reliably.
-    cp "target/$profile/markverse" "$bundle/Contents/MacOS/$launcher"
+    cp "$binary_path" "$bundle/Contents/MacOS/$launcher"
     chmod +x "$bundle/Contents/MacOS/$launcher"
 fi
+
+tmp_icon_dir=""
+cleanup_tmp() {
+    if [ -n "$tmp_icon_dir" ] && [ -d "$tmp_icon_dir" ]; then
+        rm -rf "$tmp_icon_dir"
+    fi
+}
+trap cleanup_tmp EXIT INT TERM
+
 icon=icon.png
 if command -v iconutil >/dev/null 2>&1 && command -v sips >/dev/null 2>&1; then
-    iconset="$repo_dir/build/MarkVerse.iconset"
+    tmp_icon_dir=$(mktemp -d "${TMPDIR:-/tmp}/markverse-icon.XXXXXX")
+    iconset="$tmp_icon_dir/MarkVerse.iconset"
     mkdir -p "$iconset"
     for size in 16 32 128 256 512; do
         sips -z "$size" "$size" resources/icon.png --out "$iconset/icon_${size}x${size}.png" >/dev/null
@@ -48,6 +116,7 @@ if command -v iconutil >/dev/null 2>&1 && command -v sips >/dev/null 2>&1; then
     iconutil -c icns "$iconset" -o "$bundle/Contents/Resources/MarkVerse.icns"
     icon=MarkVerse.icns
 fi
+
 cat > "$bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -57,8 +126,8 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
 <key>CFBundleDisplayName</key><string>$name</string>
 <key>CFBundleExecutable</key><string>$launcher</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>$app_version</string>
+<key>CFBundleVersion</key><string>$app_version</string>
 <key>CFBundleIconFile</key><string>$icon</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
@@ -85,5 +154,18 @@ PLIST
 fi
 printf '</dict></plist>\n' >> "$bundle/Contents/Info.plist"
 plutil -lint "$bundle/Contents/Info.plist"
-if [ "$preview" = 0 ]; then ditto -c -k --sequesterRsrc --keepParent "$bundle" "$repo_dir/build/MarkVerse-macos.zip"; fi
-printf 'Built: %s\n' "$bundle"
+
+if command -v codesign >/dev/null 2>&1; then
+    codesign --force --deep --sign - "$bundle"
+fi
+
+if [ "$preview" = 0 ]; then
+    # Keep MarkVerse.app directly at archive root for in-place macOS updates (src/updater.rs).
+    rm -f "$repo_dir/build/MarkVerse-macos.zip"
+    ditto -c -k --sequesterRsrc --keepParent "$bundle" "$repo_dir/build/MarkVerse-macos.zip"
+    if [ "$build_dmg" = 1 ]; then
+        sh "$repo_dir/scripts/create-macos-dmg.sh" "$bundle" "$repo_dir/build/MarkVerse-macos.dmg"
+    fi
+fi
+
+printf 'Built: %s (version %s)\n' "$bundle" "$app_version"

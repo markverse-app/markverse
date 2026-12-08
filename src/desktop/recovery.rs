@@ -17,6 +17,9 @@ impl Workbench {
         if self.ephemeral || self.restoring {
             return;
         }
+        if self.exit_after_checkpoint {
+            self.quit_after_close = false;
+        }
         self.exit_after_checkpoint = false;
         self.discard_on_exit = false;
         self.session_generation = self.session_generation.saturating_add(1);
@@ -276,19 +279,54 @@ impl Workbench {
             ..Session::default()
         }
     }
-    pub(super) fn close_this_window_or_quit(&self, c: &mut Context<Self>) {
-        if c.windows().len() > 1 {
+    pub(super) fn close_this_window_or_quit(
+        &self,
+        window: Option<&mut Window>,
+        c: &mut Context<Self>,
+    ) {
+        let has_other_windows = super::live_workbench_windows(c)
+            .iter()
+            .any(|(h, _)| *h != self.window_handle);
+        if self.quit_after_close {
+            if !has_other_windows {
+                c.quit();
+                return;
+            }
             let handle = self.window_handle;
-            let _ = handle.update(c, |_, w, _| {
+            super::unregister_workbench_window(handle);
+            let removed = if let Some(w) = window {
                 w.remove_window();
-            });
-        } else {
+                true
+            } else {
+                false
+            };
+            c.spawn(async move |_, cx| {
+                if !removed {
+                    let _ = cx.update_window(handle, |_, w, _| w.remove_window());
+                }
+                cx.update(super::quit_application);
+            })
+            .detach();
+            return;
+        }
+        if !cfg!(target_os = "macos") && c.windows().len() <= 1 {
             c.quit();
+            return;
+        }
+        super::unregister_workbench_window(self.window_handle);
+        if let Some(w) = window {
+            w.remove_window();
+        } else {
+            let handle = self.window_handle;
+            c.spawn(async move |_, cx| {
+                let _ = cx.update_window(handle, |_, w, _| w.remove_window());
+            })
+            .detach();
         }
     }
-    fn finish_exit_or_install(&mut self, c: &mut Context<Self>) {
+    fn finish_exit_or_install(&mut self, window: Option<&mut Window>, c: &mut Context<Self>) {
         if !self.launch_pending_update_and_quit(c) {
-            self.close_this_window_or_quit(c);
+            self.close_this_window_or_quit(window, c);
         }
     }
     pub(super) fn checkpoint_due(&mut self, c: &mut Context<Self>) {
@@ -299,7 +337,7 @@ impl Workbench {
             && !self.session_loading
             && !self.session_writing
         {
-            self.finish_exit_or_install(c);
+            self.finish_exit_or_install(None, c);
             return;
         }
         if self.ephemeral
@@ -365,6 +403,7 @@ impl Workbench {
                         let err_str = error.to_string();
                         s.session_error = Some(t.recovery_not_backed_up(&err_str));
                         s.exit_after_checkpoint = false;
+                        s.quit_after_close = false;
                         s.cancel_pending_update_install();
                         s.panel = Some(Panel::Error(t.recovery_write_failed_dialog(&err_str)));
                         s.panel_focus_pending = true;
@@ -377,16 +416,15 @@ impl Workbench {
     }
     pub(super) fn keep_and_quit(&mut self, w: &mut Window, c: &mut Context<Self>) {
         if self.ephemeral {
-            self.finish_exit_or_install(c);
+            self.finish_exit_or_install(Some(w), c);
             return;
         }
         if self.journal.is_none() {
             if self.tabs.iter().all(|tab| !tab.dirty(c)) {
-                if !self.launch_pending_update_and_quit(c) {
-                    w.remove_window();
-                }
+                self.finish_exit_or_install(Some(w), c);
                 return;
             }
+            self.quit_after_close = false;
             self.cancel_pending_update_install();
             self.show_panel(
                 Panel::Error(
@@ -400,6 +438,7 @@ impl Workbench {
             return;
         }
         if self.session_loading {
+            self.quit_after_close = false;
             self.cancel_pending_update_install();
             self.notice = Some(
                 crate::i18n::t(self.prefs.language)
@@ -413,9 +452,10 @@ impl Workbench {
             // A corrupt/unwritable journal must not trap an already-saved
             // workspace. Keep that journal intact and allow an ordinary exit.
             if self.tabs.iter().all(|tab| !tab.dirty(c)) && !self.preferences_writing {
-                self.finish_exit_or_install(c);
+                self.finish_exit_or_install(Some(w), c);
                 return;
             }
+            self.quit_after_close = false;
             self.cancel_pending_update_install();
             self.show_panel(
                 Panel::Error(
@@ -434,7 +474,7 @@ impl Workbench {
     }
     pub(super) fn discard_and_quit(&mut self, w: &mut Window, c: &mut Context<Self>) {
         if self.ephemeral || self.journal.is_none() {
-            self.close_this_window_or_quit(c);
+            self.finish_exit_or_install(Some(w), c);
             return;
         }
         // Keep live buffers intact until the final journal write succeeds.

@@ -795,11 +795,15 @@ impl Preferences {
             };
             match key {
                 "theme" => {
-                    let Some((canonical, was_dark_only)) = normalize_legacy_theme(value) else {
+                    if let Some((canonical, was_dark_only)) = normalize_legacy_theme(value) {
+                        result.theme = canonical.into();
+                        legacy_dark_theme = was_dark_only;
+                    } else if valid_custom_theme_id(value) {
+                        result.theme = value.to_owned();
+                        legacy_dark_theme = false;
+                    } else {
                         return Err(io::Error::other("未知主题配置，保留原文件"));
-                    };
-                    result.theme = canonical.into();
-                    legacy_dark_theme = was_dark_only;
+                    }
                 }
                 "appearance" => {
                     result.appearance = AppearanceMode::parse(value)
@@ -1214,8 +1218,16 @@ update_auto_check={}\n",
     }
 }
 
+fn valid_custom_theme_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+}
+
 fn valid_font_name(value: &str) -> bool {
-    value.len() <= 96 && !value.chars().any(|c| c.is_control())
+    value.chars().count() <= 96 && value.len() <= 384 && !value.chars().any(|c| c.is_control())
 }
 
 fn sanitize_font_name(value: &str) -> String {
@@ -1587,5 +1599,31 @@ mod tests {
         assert_eq!(UiLanguage::parse("ja-JP"), Some(UiLanguage::Ja));
         assert_eq!(UiLanguage::parse("ko_KR"), Some(UiLanguage::Ko));
         assert_eq!(UiLanguage::parse("fr-FR"), None);
+    }
+
+    #[test]
+    fn custom_theme_ids_and_long_cjk_font_names_round_trip() {
+        // 40 CJK chars = 120 UTF-8 bytes (>96 bytes, <=96 chars)
+        let prefs = Preferences {
+            theme: "nord-paper_2".into(),
+            ui_font: "思源黑体".repeat(10),
+            prose_font_family: "霞鹜文楷".repeat(10),
+            code_font_family: "等距更纱黑体".repeat(8),
+            ..Preferences::default()
+        };
+        let encoded = prefs.encode();
+        let parsed = Preferences::parse(&encoded).unwrap();
+        assert_eq!(parsed.theme, "nord-paper_2");
+        assert_eq!(parsed.ui_font, prefs.ui_font);
+        assert_eq!(parsed.prose_font_family, prefs.prose_font_family);
+        assert_eq!(parsed.code_font_family, prefs.code_font_family);
+
+        // Invalid custom theme IDs are still rejected.
+        assert!(Preferences::parse("markverse-appearance-v2\ntheme=\n").is_err());
+        assert!(Preferences::parse("markverse-appearance-v2\ntheme=bad theme\n").is_err());
+        assert!(Preferences::parse("markverse-appearance-v2\ntheme=../escape\n").is_err());
+        assert!(Preferences::parse("markverse-appearance-v2\ntheme=UpperCase\n").is_err());
+        let too_long = format!("markverse-appearance-v2\ntheme={}\n", "a".repeat(65));
+        assert!(Preferences::parse(&too_long).is_err());
     }
 }

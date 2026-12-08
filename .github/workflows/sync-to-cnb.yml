@@ -57,9 +57,21 @@ jobs:
             exit 1
           fi
           git fetch origin main --tags --prune
-          CNB_AUTH_URL="https://${CNB_USERNAME}:${CNB_TOKEN}@cnb.cool/xddcode/markverse.git"
-          git push --force "$CNB_AUTH_URL" refs/remotes/origin/main:refs/heads/main
-          git push --force --prune "$CNB_AUTH_URL" "refs/tags/*:refs/tags/*"
+          ASKPASS_SCRIPT="$(mktemp "$RUNNER_TEMP/cnb-askpass.XXXXXX")"
+          trap 'rm -f "$ASKPASS_SCRIPT"' EXIT
+          chmod 700 "$ASKPASS_SCRIPT"
+          cat > "$ASKPASS_SCRIPT" <<'EOF'
+          #!/usr/bin/env bash
+          case "$1" in
+            *[Uu]sername*) printf '%s\n' "$CNB_USERNAME" ;;
+            *[Pp]assword*) printf '%s\n' "$CNB_TOKEN" ;;
+            *) exit 1 ;;
+          esac
+          EOF
+          GIT_ASKPASS="$ASKPASS_SCRIPT" GIT_TERMINAL_PROMPT=0 LC_ALL=C \
+            git -c credential.helper= push --force "${CNB_REPO_URL}" refs/remotes/origin/main:refs/heads/main
+          GIT_ASKPASS="$ASKPASS_SCRIPT" GIT_TERMINAL_PROMPT=0 LC_ALL=C \
+            git -c credential.helper= push --force --prune "${CNB_REPO_URL}" "refs/tags/*:refs/tags/*"
 
   sync-release:
     name: Synchronize Release to CNB.cool
@@ -67,6 +79,42 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Ensure release tag is mirrored to CNB.cool
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          CNB_USERNAME: ${{ secrets.CNB_USERNAME }}
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CNB_USERNAME}" ] || [ -z "${CNB_TOKEN}" ]; then
+            echo "::error::Missing CNB_USERNAME or CNB_TOKEN repository secrets."
+            exit 1
+          fi
+          if [ -z "${RELEASE_TAG}" ]; then
+            echo "::error::Missing release tag to synchronize."
+            exit 1
+          fi
+          git fetch --force origin "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
+          ASKPASS_SCRIPT="$(mktemp "$RUNNER_TEMP/cnb-askpass.XXXXXX")"
+          trap 'rm -f "$ASKPASS_SCRIPT"' EXIT
+          chmod 700 "$ASKPASS_SCRIPT"
+          cat > "$ASKPASS_SCRIPT" <<'EOF'
+          #!/usr/bin/env bash
+          case "$1" in
+            *[Uu]sername*) printf '%s\n' "$CNB_USERNAME" ;;
+            *[Pp]assword*) printf '%s\n' "$CNB_TOKEN" ;;
+            *) exit 1 ;;
+          esac
+          EOF
+          GIT_ASKPASS="$ASKPASS_SCRIPT" GIT_TERMINAL_PROMPT=0 LC_ALL=C \
+            git -c credential.helper= push --force "${CNB_REPO_URL}" "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
+
       - name: Synchronize release notes and assets
         shell: bash
         env:

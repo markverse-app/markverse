@@ -102,8 +102,10 @@ pub struct ReleaseInfo {
 impl ReleaseInfo {
     /// Short `YYYY-MM-DD` publication date extracted from ISO-8601 timestamp.
     pub fn short_date(&self) -> &str {
-        if self.published_at.len() >= 10 {
+        if self.published_at.len() >= 10 && self.published_at.is_char_boundary(10) {
             &self.published_at[..10]
+        } else if let Some((idx, _)) = self.published_at.char_indices().nth(10) {
+            &self.published_at[..idx]
         } else {
             &self.published_at
         }
@@ -312,7 +314,12 @@ pub fn parse_releases_json(source: UpdateSource, raw: &str) -> Result<Vec<Releas
                 let download_url = if is_allowed_update_url(raw_url) {
                     raw_url.to_owned()
                 } else if raw_url.starts_with('/') && source == UpdateSource::Cnb {
-                    format!("{CNB_ORIGIN}{raw_url}")
+                    let candidate = format!("{CNB_ORIGIN}{raw_url}");
+                    if is_allowed_update_url(&candidate) {
+                        candidate
+                    } else {
+                        continue;
+                    }
                 } else {
                     continue;
                 };
@@ -372,22 +379,27 @@ pub fn select_platform_asset<'a>(
     match os {
         "windows" => find_suffix("windows-x64-setup.exe")
             .or_else(|| find_suffix("windows-x64.zip"))
-            .or_else(|| find_suffix(".exe"))
-            .or_else(|| find_suffix(".zip")),
+            .or_else(|| find_suffix(".exe")),
         "macos" => {
             if arch == "aarch64" {
                 find_suffix("macos-arm64.zip")
                     .or_else(|| find_suffix("macos-arm64.dmg"))
-                    .or_else(|| find_suffix(".zip"))
-                    .or_else(|| find_suffix(".dmg"))
-            } else {
+                    .or_else(|| find_suffix("macos-universal.zip"))
+                    .or_else(|| find_suffix("macos-universal.dmg"))
+            } else if arch == "x86_64" {
                 find_suffix("macos-x64.zip")
                     .or_else(|| find_suffix("macos-x64.dmg"))
-                    .or_else(|| find_suffix("macos-arm64.zip"))
-                    .or_else(|| find_suffix(".dmg"))
+                    .or_else(|| find_suffix("macos-universal.zip"))
+                    .or_else(|| find_suffix("macos-universal.dmg"))
+            } else {
+                None
             }
         }
-        "linux" => find_suffix("linux-x64.tar.gz").or_else(|| find_suffix(".tar.gz")),
+        "linux" => match arch {
+            "x86_64" => find_suffix("linux-x64.tar.gz"),
+            "aarch64" => find_suffix("linux-arm64.tar.gz"),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -425,6 +437,7 @@ pub fn format_bytes(bytes: u64) -> String {
 pub fn fetch_releases_blocking(source: UpdateSource) -> Result<Vec<ReleaseInfo>, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(15)))
+        .https_only(true)
         .http_status_as_error(false)
         .build()
         .into();
@@ -505,6 +518,11 @@ fn fetch_github_releases_atom_fallback(agent: &ureq::Agent) -> Result<Vec<Releas
         if fetched >= 3 {
             break;
         }
+        if sanitize_tag_for_dir(&rel.tag_name).is_err()
+            || rel.tag_name.contains(['/', '\\', '?', '#'])
+        {
+            continue;
+        }
         let url = format!("{GITHUB_RELEASES_WEB}/expanded_assets/{}", rel.tag_name);
         if let Ok(mut a_resp) = agent
             .get(&url)
@@ -574,8 +592,9 @@ pub fn parse_github_releases_atom(xml: &str) -> Result<Vec<ReleaseInfo>, String>
             .map(|raw| html_fragment_to_text(&decode_xml_entities(raw)))
             .unwrap_or_default();
 
-        let html_url = if href.starts_with("https://") {
-            decode_xml_entities(&href)
+        let decoded_href = decode_xml_entities(&href);
+        let html_url = if is_allowed_update_url(&decoded_href) {
+            decoded_href
         } else {
             format!("{GITHUB_RELEASES_WEB}/tag/{tag_name}")
         };
@@ -612,6 +631,9 @@ pub fn parse_github_expanded_assets(html: &str) -> Vec<ReleaseAsset> {
             continue;
         };
         let download_url = format!("{GITHUB_ORIGIN}{path}");
+        if !is_allowed_update_url(&download_url) {
+            continue;
+        }
         if assets
             .iter()
             .any(|a: &ReleaseAsset| a.download_url == download_url)
@@ -734,8 +756,11 @@ pub fn is_allowed_update_url(raw: &str) -> bool {
     let Some(rest) = raw.strip_prefix("https://") else {
         return false;
     };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.is_empty() || authority.contains('@') {
+    let (authority, path) = match rest.find(['/', '?', '#']) {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, ""),
+    };
+    if authority.is_empty() || authority.contains('@') || authority.contains('\\') {
         return false;
     }
     let host = authority
@@ -743,12 +768,15 @@ pub fn is_allowed_update_url(raw: &str) -> bool {
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();
-    matches!(
-        host.as_str(),
-        "github.com" | "githubusercontent.com" | "cnb.cool"
-    ) || host.ends_with(".github.com")
-        || host.ends_with(".githubusercontent.com")
-        || host.ends_with(".cnb.cool")
+    match host.as_str() {
+        "github.com" => path.starts_with("/markverse-app/markverse/"),
+        "api.github.com" => path.starts_with("/repos/markverse-app/markverse/"),
+        "cnb.cool" => path.starts_with("/xddcode/markverse/"),
+        "githubusercontent.com" => true,
+        h if h.ends_with(".githubusercontent.com") => true,
+        h if h.ends_with(".cnb.cool") => true,
+        _ => false,
+    }
 }
 
 /// Sanitize a release tag into a safe single-segment directory name.
@@ -837,16 +865,14 @@ where
     let expected_sha = lookup_sha256sum(&sums_txt, safe_name)
         .ok_or_else(|| format!("SHA256SUMS.txt does not contain checksum for {safe_name}"))?;
 
-    // Reuse an already-downloaded file if its SHA-256 matches.
+    // Reuse an already-downloaded file if its streamed SHA-256 matches.
+    const MAX_UPDATE_BYTES: u64 = 512 * 1024 * 1024;
     if final_path.is_file()
-        && let Ok(bytes) = std::fs::read(&final_path)
+        && let Ok(Some((got, len))) = sha256_file_streaming(&final_path, MAX_UPDATE_BYTES)
+        && got.eq_ignore_ascii_case(&expected_sha)
     {
-        let got = hex::encode(Sha256::digest(&bytes));
-        if got.eq_ignore_ascii_case(&expected_sha) {
-            let len = bytes.len() as u64;
-            on_progress(len, len);
-            return Ok(final_path);
-        }
+        on_progress(len, len);
+        return Ok(final_path);
     }
 
     let mut resp = agent
@@ -870,18 +896,32 @@ where
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(asset.size);
 
+    struct PartGuard {
+        path: PathBuf,
+        active: bool,
+    }
+    impl Drop for PartGuard {
+        fn drop(&mut self) {
+            if self.active {
+                let _ = std::fs::remove_file(&self.path);
+            }
+        }
+    }
+
     let mut reader = resp.body_mut().as_reader();
+    let mut part_guard = PartGuard {
+        path: tmp_path.clone(),
+        active: false,
+    };
     let mut file =
         std::fs::File::create(&tmp_path).map_err(|e| format!("Failed creating temp file: {e}"))?;
+    part_guard.active = true;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 32 * 1024];
     let mut downloaded = 0u64;
-    const MAX_UPDATE_BYTES: u64 = 512 * 1024 * 1024;
 
     loop {
         if cancel.load(std::sync::atomic::Ordering::Acquire) {
-            drop(file);
-            let _ = std::fs::remove_file(&tmp_path);
             return Err("cancelled".into());
         }
         let n = reader
@@ -892,7 +932,6 @@ where
         }
         downloaded = downloaded.saturating_add(n as u64);
         if downloaded > MAX_UPDATE_BYTES {
-            let _ = std::fs::remove_file(&tmp_path);
             return Err("Update package exceeds 512 MB safety limit".into());
         }
         file.write_all(&buf[..n])
@@ -905,7 +944,6 @@ where
 
     let got = hex::encode(hasher.finalize());
     if !got.eq_ignore_ascii_case(&expected_sha) {
-        let _ = std::fs::remove_file(&tmp_path);
         return Err(format!(
             "SHA-256 verification failed (expected {}, got {})",
             &expected_sha[..12],
@@ -918,8 +956,38 @@ where
     }
     std::fs::rename(&tmp_path, &final_path)
         .map_err(|e| format!("Failed finalizing update file: {e}"))?;
+    part_guard.active = false;
 
     Ok(final_path)
+}
+
+#[cfg(feature = "desktop")]
+fn sha256_file_streaming(
+    path: &std::path::Path,
+    max_bytes: u64,
+) -> std::io::Result<Option<(String, u64)>> {
+    use sha2::{Digest, Sha256};
+
+    let meta = std::fs::metadata(path)?;
+    if !meta.is_file() || meta.len() > max_bytes {
+        return Ok(None);
+    }
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 32 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        total = total.saturating_add(n as u64);
+        if total > max_bytes {
+            return Ok(None);
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(Some((hex::encode(hasher.finalize()), total)))
 }
 
 /// Result of handing off a verified update package for installation.
@@ -963,7 +1031,7 @@ pub fn apply_downloaded_update(path: &std::path::Path) -> Result<InstallOutcome,
             let script_path = parent.join("_run_installer.ps1");
             let pid = std::process::id();
             let esc_ps = |s: &str| s.replace('\'', "''");
-            let esc = |p: &std::path::Path| esc_ps(&p.to_string_lossy());
+            let esc = |p: &std::path::Path| esc_ps(&crate::storage::display_path(p));
             let mut inno_args = vec![
                 "'/SILENT'".to_owned(),
                 "'/NORESTART'".to_owned(),
@@ -989,7 +1057,15 @@ pub fn apply_downloaded_update(path: &std::path::Path) -> Result<InstallOutcome,
                      if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}\n\
                      Start-Sleep -Milliseconds 250\n\
                  }}\n\
-                 Start-Process -FilePath '{installer}' -ArgumentList @({arg_list})\n",
+                 if (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue) {{\n\
+                     Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue\n\
+                     exit 1\n\
+                 }}\n\
+                 try {{\n\
+                     Start-Process -FilePath '{installer}' -ArgumentList @({arg_list})\n\
+                 }} finally {{\n\
+                     Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue\n\
+                 }}\n",
                 installer = esc(path),
             );
             std::fs::write(&script_path, script)
@@ -1012,123 +1088,6 @@ pub fn apply_downloaded_update(path: &std::path::Path) -> Result<InstallOutcome,
             return Ok(InstallOutcome::Restarting);
         }
         if ext == "zip" {
-            let current_exe = std::env::current_exe()
-                .map_err(|e| format!("Cannot resolve current executable: {e}"))?;
-            let parent = path
-                .parent()
-                .ok_or_else(|| "Invalid update path".to_owned())?;
-            let staging = parent.join("_staging");
-            let _ = std::fs::remove_dir_all(&staging);
-            let script_path = parent.join("_apply_update.ps1");
-            let pid = std::process::id();
-            let esc = |p: &std::path::Path| p.to_string_lossy().replace('\'', "''");
-            let script = format!(
-                "\u{FEFF}$ErrorActionPreference = 'Stop'\n\
-                 $pidToWait = {pid}\n\
-                 for ($i = 0; $i -lt 120; $i++) {{\n\
-                     if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}\n\
-                     Start-Sleep -Milliseconds 250\n\
-                 }}\n\
-                 Expand-Archive -LiteralPath '{zip}' -DestinationPath '{staging}' -Force\n\
-                 $newExe = Get-ChildItem -LiteralPath '{staging}' -Recurse -Filter 'markverse.exe' | Select-Object -First 1\n\
-                 if (-not $newExe) {{ exit 1 }}\n\
-                 $target = '{target}'\n\
-                 $backup = $target + '.old'\n\
-                 if (Test-Path -LiteralPath $backup) {{ Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue }}\n\
-                 Move-Item -LiteralPath $target -Destination $backup -Force\n\
-                 try {{\n\
-                     Copy-Item -LiteralPath $newExe.FullName -Destination $target -Force\n\
-                 }} catch {{\n\
-                     Move-Item -LiteralPath $backup -Destination $target -Force\n\
-                     exit 1\n\
-                 }}\n\
-                 Start-Process -FilePath $target\n\
-                 Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue\n\
-                 Remove-Item -LiteralPath '{staging}' -Recurse -Force -ErrorAction SilentlyContinue\n",
-                zip = esc(path),
-                staging = esc(&staging),
-                target = esc(&current_exe),
-            );
-            std::fs::write(&script_path, script)
-                .map_err(|e| format!("Failed writing updater helper: {e}"))?;
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            std::process::Command::new("powershell")
-                .args([
-                    "-NoProfile",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-WindowStyle",
-                    "Hidden",
-                    "-File",
-                ])
-                .arg(&script_path)
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn()
-                .map_err(|e| format!("Failed launching updater helper: {e}"))?;
-            return Ok(InstallOutcome::Restarting);
-        }
-        Ok(InstallOutcome::HandedOff)
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        if ext == "zip" {
-            if let Ok(cur_exe) = std::env::current_exe()
-                && let Some(app_bundle) = cur_exe.ancestors().find(|a| {
-                    a.extension()
-                        .and_then(|e| e.to_str())
-                        .is_some_and(|e| e.eq_ignore_ascii_case("app"))
-                })
-                && let Some(app_parent) = app_bundle.parent()
-                && is_dir_writable(app_parent)
-            {
-                let parent = path
-                    .parent()
-                    .ok_or_else(|| "Invalid update path".to_owned())?;
-                let staging = parent.join("_staging");
-                let _ = std::fs::remove_dir_all(&staging);
-                std::fs::create_dir_all(&staging)
-                    .map_err(|e| format!("Failed creating staging dir: {e}"))?;
-                let status = std::process::Command::new("ditto")
-                    .args(["-x", "-k"])
-                    .arg(path)
-                    .arg(&staging)
-                    .status()
-                    .map_err(|e| format!("Failed extracting update archive: {e}"))?;
-                if !status.success() {
-                    return Err("Failed extracting macOS update archive".into());
-                }
-                let new_app = staging.join("MarkVerse.app");
-                if new_app.is_dir() {
-                    let pid = std::process::id();
-                    let sh_esc = |p: &std::path::Path| {
-                        format!("'{}'", p.to_string_lossy().replace('\'', "'\\''"))
-                    };
-                    let cmd = format!(
-                        "i=0; while kill -0 {pid} 2>/dev/null && [ $i -lt 120 ]; do sleep 0.25; i=$((i+1)); done; \
-                         rm -rf {bak}; mv {app} {bak} && mv {new_app} {app} || (mv {bak} {app}; exit 1); \
-                         rm -rf {bak} {staging}; open -n {app}",
-                        app = sh_esc(app_bundle),
-                        bak = sh_esc(&app_parent.join("MarkVerse.app.old")),
-                        new_app = sh_esc(&new_app),
-                        staging = sh_esc(&staging),
-                    );
-                    std::process::Command::new("/bin/sh")
-                        .args(["-c", &cmd])
-                        .spawn()
-                        .map_err(|e| format!("Failed spawning macOS updater: {e}"))?;
-                    return Ok(InstallOutcome::Restarting);
-                }
-            }
-        }
-        let _ = std::process::Command::new("open").arg(path).spawn();
-        Ok(InstallOutcome::HandedOff)
-    }
-
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        if ext == "gz" {
             if let Ok(cur_exe) = std::env::current_exe()
                 && let Some(exe_dir) = cur_exe.parent()
                 && is_dir_writable(exe_dir)
@@ -1138,40 +1097,202 @@ pub fn apply_downloaded_update(path: &std::path::Path) -> Result<InstallOutcome,
                     .ok_or_else(|| "Invalid update path".to_owned())?;
                 let staging = parent.join("_staging");
                 let _ = std::fs::remove_dir_all(&staging);
-                std::fs::create_dir_all(&staging)
-                    .map_err(|e| format!("Failed creating staging dir: {e}"))?;
-                let status = std::process::Command::new("tar")
-                    .arg("-xzf")
-                    .arg(path)
-                    .arg("-C")
-                    .arg(&staging)
-                    .status()
-                    .map_err(|e| format!("Failed extracting tar.gz: {e}"))?;
-                if status.success() {
-                    let candidate = staging.join("MarkVerse-linux/markverse");
-                    if candidate.is_file() {
-                        let tmp_bin =
-                            exe_dir.join(format!(".markverse.new.{}", std::process::id()));
-                        std::fs::copy(&candidate, &tmp_bin)
-                            .map_err(|e| format!("Failed staging binary: {e}"))?;
-                        #[cfg(unix)]
-                        {
-                            use std::os::unix::fs::PermissionsExt;
-                            let _ = std::fs::set_permissions(
-                                &tmp_bin,
-                                std::fs::Permissions::from_mode(0o755),
-                            );
-                        }
-                        std::fs::rename(&tmp_bin, &cur_exe)
-                            .map_err(|e| format!("Failed replacing binary: {e}"))?;
+                let script_path = parent.join("_apply_update.ps1");
+                let pid = std::process::id();
+                let esc_ps = |s: &str| s.replace('\'', "''");
+                let esc = |p: &std::path::Path| esc_ps(&crate::storage::display_path(p));
+                let script = format!(
+                    "\u{FEFF}$ErrorActionPreference = 'Stop'\n\
+                     $pidToWait = {pid}\n\
+                     for ($i = 0; $i -lt 120; $i++) {{\n\
+                         if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}\n\
+                         Start-Sleep -Milliseconds 250\n\
+                     }}\n\
+                     if (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue) {{\n\
+                         Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue\n\
+                         exit 1\n\
+                     }}\n\
+                     try {{\n\
+                         Expand-Archive -LiteralPath '{zip}' -DestinationPath '{staging}' -Force\n\
+                         $newExe = Get-ChildItem -LiteralPath '{staging}' -Recurse -Filter 'markverse.exe' | Select-Object -First 1\n\
+                         if (-not $newExe) {{ exit 1 }}\n\
+                         $target = '{target}'\n\
+                         $backup = $target + '.old'\n\
+                         if (Test-Path -LiteralPath $backup) {{ Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue }}\n\
+                         Move-Item -LiteralPath $target -Destination $backup -Force\n\
+                         try {{\n\
+                             Copy-Item -LiteralPath $newExe.FullName -Destination $target -Force\n\
+                         }} catch {{\n\
+                             Move-Item -LiteralPath $backup -Destination $target -Force\n\
+                             exit 1\n\
+                         }}\n\
+                         Start-Process -FilePath $target\n\
+                         Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue\n\
+                     }} finally {{\n\
+                         Remove-Item -LiteralPath '{staging}' -Recurse -Force -ErrorAction SilentlyContinue\n\
+                         Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue\n\
+                     }}\n",
+                    zip = esc(path),
+                    staging = esc(&staging),
+                    target = esc(&cur_exe),
+                );
+                std::fs::write(&script_path, script)
+                    .map_err(|e| format!("Failed writing updater helper: {e}"))?;
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                std::process::Command::new("powershell")
+                    .args([
+                        "-NoProfile",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-WindowStyle",
+                        "Hidden",
+                        "-File",
+                    ])
+                    .arg(&script_path)
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .spawn()
+                    .map_err(|e| format!("Failed launching updater helper: {e}"))?;
+                return Ok(InstallOutcome::Restarting);
+            }
+            return Ok(InstallOutcome::HandedOff);
+        }
+        Ok(InstallOutcome::HandedOff)
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if ext == "zip"
+            && let Ok(cur_exe) = std::env::current_exe()
+            && let Some(app_bundle) = cur_exe.ancestors().find(|a| {
+                a.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("app"))
+            })
+            && let Some(app_parent) = app_bundle.parent()
+            && is_dir_writable(app_parent)
+        {
+            let pid = std::process::id();
+            // Stage inside `app_parent` so the final swap is an atomic same-FS rename.
+            let staging = app_parent.join(format!(".markverse-update-staging-{pid}"));
+            let _ = std::fs::remove_dir_all(&staging);
+            std::fs::create_dir_all(&staging)
+                .map_err(|e| format!("Failed creating staging dir: {e}"))?;
+            let status = std::process::Command::new("ditto")
+                .args(["-x", "-k"])
+                .arg(path)
+                .arg(&staging)
+                .status()
+                .map_err(|e| {
+                    let _ = std::fs::remove_dir_all(&staging);
+                    format!("Failed extracting update archive: {e}")
+                })?;
+            if !status.success() {
+                let _ = std::fs::remove_dir_all(&staging);
+                return Err("Failed extracting macOS update archive".into());
+            }
+            let new_app = staging.join("MarkVerse.app");
+            if new_app.is_dir() {
+                let sh_esc = |p: &std::path::Path| {
+                    format!("'{}'", p.to_string_lossy().replace('\'', "'\\''"))
+                };
+                let app_name = app_bundle
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("MarkVerse.app");
+                let bak = app_parent.join(format!(".{app_name}.old.{pid}"));
+                let cmd = format!(
+                    "i=0; while kill -0 {pid} 2>/dev/null && [ $i -lt 120 ]; do sleep 0.25; i=$((i+1)); done; \
+                     if kill -0 {pid} 2>/dev/null; then rm -rf {staging}; exit 1; fi; \
+                     rm -rf {bak}; \
+                     if ! mv {app} {bak}; then rm -rf {staging}; exit 1; fi; \
+                     if ! mv {new_app} {app}; then rm -rf {app}; mv {bak} {app}; rm -rf {staging}; exit 1; fi; \
+                     rm -rf {bak} {staging}; open -n {app}",
+                    app = sh_esc(app_bundle),
+                    bak = sh_esc(&bak),
+                    new_app = sh_esc(&new_app),
+                    staging = sh_esc(&staging),
+                );
+                std::process::Command::new("/bin/sh")
+                    .args(["-c", &cmd])
+                    .spawn()
+                    .map_err(|e| {
                         let _ = std::fs::remove_dir_all(&staging);
-                        std::process::Command::new(&cur_exe)
-                            .spawn()
-                            .map_err(|e| format!("Failed relaunching updated binary: {e}"))?;
-                        return Ok(InstallOutcome::Restarting);
+                        format!("Failed spawning macOS updater: {e}")
+                    })?;
+                return Ok(InstallOutcome::Restarting);
+            }
+            let _ = std::fs::remove_dir_all(&staging);
+        }
+        let _ = std::process::Command::new("open").arg(path).spawn();
+        Ok(InstallOutcome::HandedOff)
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        if ext == "gz"
+            && let Ok(cur_exe) = std::env::current_exe()
+            && let Some(exe_dir) = cur_exe.parent()
+            && is_dir_writable(exe_dir)
+        {
+            let parent = path
+                .parent()
+                .ok_or_else(|| "Invalid update path".to_owned())?;
+            let staging = parent.join("_staging");
+            let _ = std::fs::remove_dir_all(&staging);
+            std::fs::create_dir_all(&staging)
+                .map_err(|e| format!("Failed creating staging dir: {e}"))?;
+            let status = std::process::Command::new("tar")
+                .arg("-xzf")
+                .arg(path)
+                .arg("-C")
+                .arg(&staging)
+                .status()
+                .map_err(|e| {
+                    let _ = std::fs::remove_dir_all(&staging);
+                    format!("Failed extracting tar.gz: {e}")
+                })?;
+            if status.success() {
+                let candidate = staging.join("MarkVerse-linux/markverse");
+                if candidate.is_file() {
+                    let pid = std::process::id();
+                    let tmp_bin = exe_dir.join(format!(".markverse.new.{pid}"));
+                    if let Err(e) = std::fs::copy(&candidate, &tmp_bin) {
+                        let _ = std::fs::remove_file(&tmp_bin);
+                        let _ = std::fs::remove_dir_all(&staging);
+                        return Err(format!("Failed staging binary: {e}"));
                     }
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = std::fs::set_permissions(
+                            &tmp_bin,
+                            std::fs::Permissions::from_mode(0o755),
+                        );
+                    }
+                    if let Err(e) = std::fs::rename(&tmp_bin, &cur_exe) {
+                        let _ = std::fs::remove_file(&tmp_bin);
+                        let _ = std::fs::remove_dir_all(&staging);
+                        return Err(format!("Failed replacing binary: {e}"));
+                    }
+                    let _ = std::fs::remove_dir_all(&staging);
+                    let sh_esc = |p: &std::path::Path| {
+                        format!("'{}'", p.to_string_lossy().replace('\'', "'\\''"))
+                    };
+                    let cmd = format!(
+                        "i=0; while kill -0 {pid} 2>/dev/null && [ $i -lt 120 ]; do sleep 0.25; i=$((i+1)); done; \
+                         if kill -0 {pid} 2>/dev/null; then exit 1; fi; \
+                         exec {exe}",
+                        exe = sh_esc(&cur_exe),
+                    );
+                    std::process::Command::new("/bin/sh")
+                        .args(["-c", &cmd])
+                        .spawn()
+                        .map_err(|e| format!("Failed relaunching updated binary: {e}"))?;
+                    return Ok(InstallOutcome::Restarting);
                 }
             }
+            let _ = std::fs::remove_dir_all(&staging);
         }
         let _ = ext;
         Ok(InstallOutcome::HandedOff)
@@ -1362,6 +1483,15 @@ mod tests {
             "https://github.com@evil.example.com/app.exe"
         ));
         assert!(!is_allowed_update_url("https://notgithub.com/app.exe"));
+        assert!(!is_allowed_update_url(
+            "https://github.com/other/repo/releases/download/v0.1.0/app.exe"
+        ));
+        assert!(!is_allowed_update_url(
+            "https://cnb.cool/other/repo/-/releases/download/v0.1.0/app.exe"
+        ));
+        assert!(!is_allowed_update_url(
+            "https://github.com\\@evil.example.com/markverse-app/markverse/releases/download/v0.1.0/app.exe"
+        ));
 
         assert_eq!(
             sanitize_tag_for_dir("v0.1.0-beta.2").unwrap(),
@@ -1371,6 +1501,75 @@ mod tests {
         assert!(sanitize_tag_for_dir(".").is_err());
         assert!(sanitize_tag_for_dir("..").is_err());
         assert!(sanitize_tag_for_dir("v1..2").is_err());
+    }
+
+    #[test]
+    fn short_date_and_platform_asset_selection_handle_edge_cases() {
+        let make = |name: &str| ReleaseAsset {
+            name: name.to_owned(),
+            download_url: format!(
+                "https://github.com/markverse-app/markverse/releases/download/v0.2.0/{name}"
+            ),
+            size: 100,
+        };
+        let arm_only = vec![
+            make("MarkVerse-v0.2.0-macos-arm64.zip"),
+            make("MarkVerse-v0.2.0-linux-x64.tar.gz"),
+        ];
+        // Intel macOS must never fall back to arm64; Windows must never pick macOS zip;
+        // Linux aarch64 must never pick linux-x64.
+        assert!(select_platform_asset(&arm_only, "macos", "x86_64").is_none());
+        assert!(select_platform_asset(&arm_only, "windows", "x86_64").is_none());
+        assert!(select_platform_asset(&arm_only, "linux", "aarch64").is_none());
+        assert_eq!(
+            select_platform_asset(&arm_only, "linux", "x86_64")
+                .unwrap()
+                .name,
+            "MarkVerse-v0.2.0-linux-x64.tar.gz"
+        );
+
+        let linux_arm = vec![make("MarkVerse-v0.2.0-linux-arm64.tar.gz")];
+        assert_eq!(
+            select_platform_asset(&linux_arm, "linux", "aarch64")
+                .unwrap()
+                .name,
+            "MarkVerse-v0.2.0-linux-arm64.tar.gz"
+        );
+
+        let cjk_date = ReleaseInfo {
+            tag_name: "v0.2.0".into(),
+            name: "v0.2.0".into(),
+            body: String::new(),
+            prerelease: false,
+            published_at: "2026年12月08日额外".into(),
+            html_url: String::new(),
+            assets: Vec::new(),
+        };
+        assert_eq!(cjk_date.short_date(), "2026年12月08");
+
+        let untrusted_atom = r###"<feed><entry>
+            <id>tag:github.com,2008:Repository/1/v0.2.0</id>
+            <updated>2026-12-08T00:00:00Z</updated>
+            <link rel="alternate" href="https://evil.example.com/releases/tag/v0.2.0"/>
+            <title>v0.2.0</title>
+        </entry></feed>"###;
+        let parsed = parse_github_releases_atom(untrusted_atom).unwrap();
+        assert_eq!(
+            parsed[0].html_url,
+            "https://github.com/markverse-app/markverse/releases/tag/v0.2.0"
+        );
+
+        let evil_cnb = r###"{
+            "releases": [{
+                "tag_ref": "refs/tags/v0.2.0",
+                "assets": [
+                    { "name": "evil1.dmg", "path": "//evil.example.com/app.dmg" },
+                    { "name": "evil2.dmg", "path": "/other/repo/-/releases/download/v0.2.0/app.dmg" }
+                ]
+            }]
+        }"###;
+        let parsed_cnb = parse_releases_json(UpdateSource::Cnb, evil_cnb).unwrap();
+        assert!(parsed_cnb[0].assets.is_empty());
     }
 
     #[test]

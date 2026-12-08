@@ -763,24 +763,38 @@ impl Editor {
         after: Option<usize>,
     ) -> Result<bool, EditError> {
         self.cancel_composition();
-        let table = &self.projection.syntax.tables[index];
-        let source = self.document.source();
-        let reference = match after {
-            Some(row) => table.rows[row].clone(),
-            None => table.rows.first().unwrap_or(&table.head).clone(),
+        let Some(table) = self.projection.syntax.tables.get(index) else {
+            return Ok(false);
         };
-        let raw = &source[reference.clone()];
+        let source = self.document.source();
+        let (reference, at) = match after {
+            Some(row) => {
+                let Some(r) = table.rows.get(row) else {
+                    return Ok(false);
+                };
+                (r.clone(), r.end)
+            }
+            None => (
+                table.rows.first().unwrap_or(&table.head).clone(),
+                table.delimiter.end,
+            ),
+        };
+        let raw = &source[reference];
         let (body, ending) = split_ending(raw);
         let (leading, cells, trailing) = split_row(body);
         let empty: Vec<String> = cells.iter().map(|_| " ".to_owned()).collect();
-        let line = if ending.is_empty() {
-            format!("\n{}", join_row(&leading, &empty, &trailing))
+        let eol = if !ending.is_empty() {
+            ending
+        } else if source.contains("\r\n") {
+            "\r\n"
         } else {
-            format!("{}{ending}", join_row(&leading, &empty, &trailing))
+            "\n"
         };
-        let at = match after {
-            Some(row) => table.rows[row].end,
-            None => table.delimiter.end,
+        let needs_leading_eol = at > 0 && !source[..at].ends_with('\n');
+        let line = if needs_leading_eol {
+            format!("{eol}{}", join_row(&leading, &empty, &trailing))
+        } else {
+            format!("{}{eol}", join_row(&leading, &empty, &trailing))
         };
         let result = self.document.replace(at..at, &line);
         self.reproject();
@@ -788,7 +802,9 @@ impl Editor {
     }
     pub fn table_delete_row(&mut self, index: usize, row: usize) -> Result<bool, EditError> {
         self.cancel_composition();
-        let table = &self.projection.syntax.tables[index];
+        let Some(table) = self.projection.syntax.tables.get(index) else {
+            return Ok(false);
+        };
         let Some(range) = table.rows.get(row).cloned() else {
             return Ok(false);
         };
@@ -799,7 +815,9 @@ impl Editor {
     /// Insert a column so it becomes index `at` (`at == columns` appends).
     pub fn table_insert_column(&mut self, index: usize, at: usize) -> Result<bool, EditError> {
         self.cancel_composition();
-        let table = self.projection.syntax.tables[index].clone();
+        let Some(table) = self.projection.syntax.tables.get(index).cloned() else {
+            return Ok(false);
+        };
         let source = self.document.source().to_owned();
         let mut lines = vec![(table.head.clone(), " ".to_owned())];
         lines.push((table.delimiter.clone(), " --- ".to_owned()));
@@ -813,7 +831,9 @@ impl Editor {
     }
     pub fn table_delete_column(&mut self, index: usize, column: usize) -> Result<bool, EditError> {
         self.cancel_composition();
-        let table = self.projection.syntax.tables[index].clone();
+        let Some(table) = self.projection.syntax.tables.get(index).cloned() else {
+            return Ok(false);
+        };
         if table.alignments.len() <= 1 {
             return Ok(false);
         }
@@ -839,7 +859,9 @@ impl Editor {
         align: crate::markdown::Align,
     ) -> Result<bool, EditError> {
         self.cancel_composition();
-        let table = self.projection.syntax.tables[index].clone();
+        let Some(table) = self.projection.syntax.tables.get(index).cloned() else {
+            return Ok(false);
+        };
         if column >= table.alignments.len() {
             return Ok(false);
         }
@@ -975,16 +997,23 @@ impl Editor {
         {
             self.table_insert_row(index, row)?;
             let created = row.map_or(0, |row| row + 1);
-            let table = &self.projection.syntax.tables[index];
-            let start = table.rows[created].start;
-            let raw = &self.document.source()[start..];
-            // Land after the leading pipe and its padding space.
-            let caret = raw
-                .find('|')
-                .map(|i| start + i + 1 + usize::from(raw[i + 1..].starts_with(' ')))
-                .unwrap_or(start);
-            let _ = self.document.select(Selection::caret(caret));
-            self.reproject();
+            if let Some(row_range) = self
+                .projection
+                .syntax
+                .tables
+                .get(index)
+                .and_then(|table| table.rows.get(created))
+            {
+                let start = row_range.start;
+                let raw = &self.document.source()[start..];
+                // Land after the leading pipe and its padding space.
+                let caret = raw
+                    .find('|')
+                    .map(|i| start + i + 1 + usize::from(raw[i + 1..].starts_with(' ')))
+                    .unwrap_or(start);
+                let _ = self.document.select(Selection::caret(caret));
+                self.reproject();
+            }
             return Ok(true);
         }
         let line = self
@@ -1322,5 +1351,21 @@ mod word_selection_tests {
 
         let on_dots = s.find('。').unwrap();
         assert_eq!(&s[word_range_at(s, on_dots).unwrap()], "。。。");
+    }
+
+    #[test]
+    fn enter_in_header_only_table_at_eof_without_trailing_newline_inserts_clean_row() {
+        let mut editor = Editor::new("| a | b |\n| --- | --- |");
+        editor.document.select(Selection::caret(2)).unwrap();
+        assert!(editor.enter().unwrap());
+        assert_eq!(editor.document.source(), "| a | b |\n| --- | --- |\n| | |");
+        assert_eq!(editor.projection().syntax.tables.len(), 1);
+        assert_eq!(editor.projection().syntax.tables[0].rows.len(), 1);
+
+        // Out-of-bounds table indices fail safely without panicking.
+        assert!(!editor.table_insert_row(99, None).unwrap());
+        assert!(!editor.table_delete_row(99, 0).unwrap());
+        assert!(!editor.table_insert_column(99, 0).unwrap());
+        assert!(!editor.table_delete_column(99, 0).unwrap());
     }
 }

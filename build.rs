@@ -35,7 +35,10 @@ fn compile_windows_resources() -> Option<PathBuf> {
     }
     let out_dir = PathBuf::from(env::var("OUT_DIR").ok()?);
     let res_file = out_dir.join("markverse.res");
-    let rc_exe = find_rc_exe()?;
+    let Some(rc_exe) = find_rc_exe() else {
+        println!("cargo:warning=rc.exe not found; skipping markverse.rc (no icons/VERSIONINFO)");
+        return None;
+    };
 
     let pkg_ver = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.1.0".into());
     let core_ver = pkg_ver.split('-').next().unwrap_or("0.1.0");
@@ -44,7 +47,7 @@ fn compile_windows_resources() -> Option<PathBuf> {
     let minor = nums.next().unwrap_or(1);
     let patch = nums.next().unwrap_or(0);
 
-    let status = Command::new(&rc_exe)
+    let status = match Command::new(&rc_exe)
         .arg("/nologo")
         .arg(format!("/DMV_VER_MAJOR={major}"))
         .arg(format!("/DMV_VER_MINOR={minor}"))
@@ -56,7 +59,13 @@ fn compile_windows_resources() -> Option<PathBuf> {
         .arg(manifest_dir.join("resources"))
         .arg(&rc_file)
         .status()
-        .ok()?;
+    {
+        Ok(status) => status,
+        Err(err) => {
+            println!("cargo:warning=failed to run rc.exe ({err}); skipping markverse.rc");
+            return None;
+        }
+    };
 
     if status.success() && res_file.is_file() {
         Some(res_file)

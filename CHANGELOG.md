@@ -16,6 +16,8 @@
 
 ## Unreleased
 
+- Ship a drag-to-Applications macOS `.dmg` installer with an `/Applications` shortcut, Retina Paper Light background guide and deterministic Finder layout; sync bundle versions from `Cargo.toml`, ad-hoc sign the bundle and keep the `.zip` archive root compatible with in-app updates.
+- Fix P0/P1 issues in UTF-8 Markdown parsing, IME preedit lifecycle, table editing, updater asset/URL verification and rollback, multi-window Quit/single-instance IPC, Windows installer defaults and CI release/CNB sync.
 - Rename the project from MarkGo to **MarkVerse** (*Write like poetry. Save as plain text.* / *落笔如诗，存稿如初。*) with read-only fallback migration for legacy `MarkGo` preferences and recovery drafts.
 - Introduce a pure-Rust ProseMirror-style `rich_editor` engine with live visual editing, inline-editable Markdown tables, Callouts, syntax-highlighted code cards (`syntect`), selection bubble menu, block drag handles, Focus/Typewriter modes, command palette and themed HTML export.
 - Decouple appearance mode (`Light` / `Dark` / `System`) from 8 paired Light + Dark editorial theme families (16 WCAG-verified palettes) with miniature workbench split-preview cards and backward-compatible legacy theme migration.

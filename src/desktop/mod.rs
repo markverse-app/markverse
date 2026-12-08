@@ -159,8 +159,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-alt-f", OpenReplace, Some("MarkVerse")),
         KeyBinding::new("ctrl-shift-f", FolderSearch, Some("MarkVerse")),
         KeyBinding::new("cmd-shift-f", FolderSearch, Some("MarkVerse")),
-        KeyBinding::new("cmd-q", Quit, Some("MarkVerse")),
-        KeyBinding::new("ctrl-q", Quit, Some("MarkVerse")),
+        KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("ctrl-q", Quit, None),
         KeyBinding::new("cmd-=", ZoomIn, Some("MarkVerse")),
         KeyBinding::new("ctrl-=", ZoomIn, Some("MarkVerse")),
         KeyBinding::new("cmd--", ZoomOut, Some("MarkVerse")),
@@ -439,6 +439,113 @@ pub(super) fn apply_menus(lang: crate::preferences::UiLanguage, cx: &mut App) {
     ]);
 }
 
+thread_local! {
+    static LIVE_WORKBENCHES: std::cell::RefCell<
+        Vec<(gpui::AnyWindowHandle, gpui::WeakEntity<Workbench>)>,
+    > = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub(super) fn register_workbench_window(
+    handle: gpui::AnyWindowHandle,
+    view: gpui::WeakEntity<Workbench>,
+) {
+    LIVE_WORKBENCHES.with(|cell| {
+        let mut list = cell.borrow_mut();
+        list.retain(|(h, w)| *h != handle && w.upgrade().is_some());
+        list.push((handle, view));
+    });
+}
+
+pub(super) fn unregister_workbench_window(handle: gpui::AnyWindowHandle) {
+    LIVE_WORKBENCHES.with(|cell| cell.borrow_mut().retain(|(h, _)| *h != handle));
+}
+
+pub(super) fn live_workbench_windows(cx: &App) -> Vec<(gpui::AnyWindowHandle, Entity<Workbench>)> {
+    let open = cx.windows();
+    LIVE_WORKBENCHES.with(|cell| {
+        let mut list = cell.borrow_mut();
+        let mut result = Vec::new();
+        list.retain(|(h, w)| {
+            if !open.contains(h) {
+                return false;
+            }
+            if let Some(entity) = w.upgrade() {
+                result.push((*h, entity));
+                true
+            } else {
+                false
+            }
+        });
+        result
+    })
+}
+
+fn active_workbench_window(cx: &App) -> Option<(gpui::AnyWindowHandle, Entity<Workbench>)> {
+    live_workbench_windows(cx).pop()
+}
+
+fn open_paths_in_app(open_new_window: bool, paths: Vec<std::path::PathBuf>, cx: &mut App) {
+    let existing = if open_new_window {
+        None
+    } else {
+        active_workbench_window(cx)
+    };
+    if let Some((handle, view)) = existing {
+        let _ = handle.update(cx, |_, w, c| {
+            if !paths.is_empty() {
+                view.update(c, |s, c| s.open_external(paths, w, c));
+            }
+            w.activate_window();
+            c.activate(true);
+        });
+        return;
+    }
+    let restore_session = cx.windows().is_empty();
+    let opts = self::options(cx);
+    let opened = gpui_kit::open_window(opts, cx, |window, cx| {
+        cx.new(|cx| Workbench::new_window(false, restore_session, window, cx))
+    });
+    if let Ok((new_handle, new_view)) = opened {
+        let _ = new_handle.update(cx, |_, w, c| {
+            if !paths.is_empty() {
+                new_view.update(c, |s, c| s.open_external(paths, w, c));
+            }
+        });
+    }
+    cx.activate(true);
+}
+
+pub(super) fn quit_application(cx: &mut App) {
+    let windows = live_workbench_windows(cx);
+    if windows.is_empty() {
+        cx.quit();
+        return;
+    }
+    // Prompt on any window that is currently saving or has unsaved edits first.
+    for (handle, view) in &windows {
+        if view.read(cx).has_saving_or_dirty_tabs(cx) {
+            let view = view.clone();
+            let _ = handle.update(cx, |_, w, c| {
+                w.activate_window();
+                c.activate(true);
+                view.update(c, |s, c| s.request_quit_this_window(w, c));
+            });
+            return;
+        }
+    }
+    // All windows are clean: flush the primary journal window before exiting.
+    if let Some((handle, view)) = windows
+        .into_iter()
+        .find(|(_, v)| v.read(cx).has_persistent_journal())
+    {
+        let _ = handle.update(cx, |_, w, c| {
+            view.update(c, |s, c| s.request_quit_this_window(w, c));
+        });
+        return;
+    }
+    cx.quit();
+}
+
 pub fn options(cx: &App) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Maximized(Bounds::centered(
@@ -508,9 +615,15 @@ pub fn run() {
         }
         paths.push(std::path::PathBuf::from(arg));
     }
-    if !preview && single_instance::try_forward_to_existing(new_window_flag, &paths) {
-        return;
-    }
+    let instance_guard = if preview {
+        None
+    } else {
+        match single_instance::elect_or_forward(new_window_flag, &paths) {
+            single_instance::Election::Forwarded => return,
+            single_instance::Election::Primary(guard) => Some(guard),
+            single_instance::Election::Standalone => None,
+        }
+    };
     application.run(move |cx| {
         init(cx);
         cx.set_app_identity(
@@ -522,15 +635,17 @@ pub fn run() {
             "MarkVerse",
         );
         cx.on_action(move |_: &NewWindow, cx| {
+            let restore_session = cx.windows().is_empty();
             let mut opts = options(cx);
             if preview {
                 opts.app_id = Some("dev.markverse.writing-preview".into());
             }
             let _ = gpui_kit::open_window(opts, cx, |window, cx| {
-                cx.new(|cx| Workbench::new_window(preview, false, window, cx))
+                cx.new(|cx| Workbench::new_window(preview, restore_session, window, cx))
             });
             cx.activate(true);
         });
+        cx.on_action(|_: &Quit, cx| quit_application(cx));
         if !preview {
             #[cfg(not(target_os = "windows"))]
             cx.set_dock_menu(dock_menu_items(crate::preferences::UiLanguage::ZhCn));
@@ -563,9 +678,18 @@ pub fn run() {
                 view.update(c, |s, c| s.open_external(paths, w, c))
             });
             let async_cx = cx.to_async();
-            if let Some(rx) = single_instance::start_listener() {
-                let ipc_view = view.downgrade();
+            if let Some(guard) = instance_guard {
+                let single_instance::InstanceGuard { rx, cleanup } = guard;
+                let quit_cleanup = cleanup.clone();
+                cx.on_app_quit(move |cx| {
+                    let quit_cleanup = quit_cleanup.clone();
+                    cx.background_executor().spawn(async move {
+                        quit_cleanup.remove_if_owned();
+                    })
+                })
+                .detach();
                 cx.spawn(async move |cx| {
+                    let _keep_cleanup = cleanup;
                     loop {
                         let received = match rx.try_recv() {
                             Ok(msg) => Some(msg),
@@ -580,61 +704,27 @@ pub fn run() {
                         let Some((open_new_window, ipc_paths)) = received else {
                             break;
                         };
-                        let needs_new_window = open_new_window || ipc_view.upgrade().is_none();
-                        if needs_new_window {
-                            cx.update(|cx| {
-                                let opts = self::options(cx);
-                                let opened = gpui_kit::open_window(opts, cx, |window, cx| {
-                                    cx.new(|cx| Workbench::new_window(false, false, window, cx))
-                                });
-                                if let Ok((new_handle, new_view)) = opened
-                                    && !ipc_paths.is_empty()
-                                {
-                                    let _ = new_handle.update(cx, |_, w, c| {
-                                        new_view.update(c, |s, c| s.open_external(ipc_paths, w, c))
-                                    });
-                                }
-                                cx.activate(true);
-                            });
-                        } else if let Some(view) = ipc_view.upgrade() {
-                            let _ = cx.update_window(handle, |_, w, c| {
-                                if !ipc_paths.is_empty() {
-                                    view.update(c, |s, c| s.open_external(ipc_paths, w, c));
-                                }
-                                w.activate_window();
-                                c.activate(true);
-                            });
-                        }
+                        cx.update(|cx| open_paths_in_app(open_new_window, ipc_paths, cx));
                     }
                 })
                 .detach();
             }
-            let url_view = view.downgrade();
             let callback = Box::new(move |urls: Vec<String>| {
                 let mut async_cx = async_cx.clone();
                 let paths: Vec<std::path::PathBuf> = urls
                     .iter()
                     .filter_map(|s| url::Url::parse(s).ok().and_then(|u| u.to_file_path().ok()))
                     .collect();
-                if let Some(view) = url_view.upgrade() {
+                if let Some((handle, view)) = async_cx.update(|cx| active_workbench_window(cx)) {
                     let _ = async_cx.update_window(handle, |_, w, c| {
-                        view.update(c, |s, c| s.open_external(paths, w, c))
+                        if !paths.is_empty() {
+                            view.update(c, |s, c| s.open_external(paths, w, c));
+                        }
+                        w.activate_window();
+                        c.activate(true);
                     });
                 } else {
-                    async_cx.update(|cx| {
-                        let opts = self::options(cx);
-                        let opened = gpui_kit::open_window(opts, cx, |window, cx| {
-                            cx.new(|cx| Workbench::new_window(false, false, window, cx))
-                        });
-                        if let Ok((new_handle, new_view)) = opened
-                            && !paths.is_empty()
-                        {
-                            let _ = new_handle.update(cx, |_, w, c| {
-                                new_view.update(c, |s, c| s.open_external(paths, w, c))
-                            });
-                        }
-                        cx.activate(true);
-                    });
+                    async_cx.update(|cx| open_paths_in_app(true, paths, cx));
                 }
             });
             *handler.borrow_mut() = Some(callback);

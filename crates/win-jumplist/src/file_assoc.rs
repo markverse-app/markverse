@@ -31,10 +31,12 @@ pub struct FileAssociationStatus {
     pub matches_current_exe: bool,
 }
 
+#[cfg(any(target_os = "windows", test))]
 pub(crate) fn format_open_command(exe_path: &str) -> String {
     format!("\"{exe_path}\" \"%1\"")
 }
 
+#[cfg(any(target_os = "windows", test))]
 pub(crate) fn format_icon_location(exe_path: &str, icon_index: i32) -> String {
     format!("\"{exe_path}\",{icon_index}")
 }

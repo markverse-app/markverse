@@ -1515,8 +1515,8 @@ impl Workbench {
         // ── Section 1: 已打开 (仅展示草稿 / 目录外外部文件，避免与下方目录树重复) ──
         let root_prefix = self.folder.as_ref().map(|root| {
             let mut key = recent_path_key(&root.to_string_lossy());
-            if !key.ends_with('/') {
-                key.push('/');
+            if !key.ends_with(std::path::MAIN_SEPARATOR) {
+                key.push(std::path::MAIN_SEPARATOR);
             }
             key
         });
@@ -3082,10 +3082,14 @@ impl Render for Workbench {
             .on_action(cx.listener(|s, _: &SaveAsDocument, w, c| s.save(true, None, w, c)))
             .on_action(cx.listener(|s, _: &CloseDocument, w, c| s.request_close(s.active, w, c)))
             .on_action(cx.listener(|s, _: &NextDocument, w, c| {
-                s.activate((s.active + 1) % s.tabs.len(), w, c)
+                if s.tabs.len() > 1 {
+                    s.activate((s.active + 1) % s.tabs.len(), w, c);
+                }
             }))
             .on_action(cx.listener(|s, _: &PreviousDocument, w, c| {
-                s.activate((s.active + s.tabs.len() - 1) % s.tabs.len(), w, c)
+                if s.tabs.len() > 1 {
+                    s.activate((s.active + s.tabs.len() - 1) % s.tabs.len(), w, c);
+                }
             }))
             .on_action(cx.listener(|s, _: &Search, w, c| s.open_search(w, c)))
             .on_action(cx.listener(|s, _: &OpenReplace, w, c| s.open_replace(w, c)))
@@ -3140,9 +3144,7 @@ impl Render for Workbench {
             .on_action(cx.listener(|s, _: &ToggleAiDrawer, w, c| s.toggle_ai_drawer(w, c)))
             .on_action(cx.listener(|s, _: &Dismiss, w, c| s.dismiss(w, c)))
             .on_action(cx.listener(|s, _: &Quit, w, c| {
-                if s.request_window_close(w, c) {
-                    w.remove_window();
-                }
+                s.request_app_quit(w, c);
             }))
             .child(self.titlebar(sidebar_w, sidebar_inner_w, chrome_opacity, window, cx))
             .child(

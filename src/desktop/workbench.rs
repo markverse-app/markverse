@@ -313,6 +313,7 @@ pub struct Workbench {
     pub(super) exit_after_checkpoint: bool,
     pub(super) save_and_exit: bool,
     pub(super) discard_on_exit: bool,
+    pub(super) quit_after_close: bool,
     pub(super) pending_update_install: Option<(String, PathBuf)>,
     _checkpoint: Task<()>,
 }
@@ -819,6 +820,7 @@ impl Workbench {
             exit_after_checkpoint: false,
             save_and_exit: false,
             discard_on_exit: false,
+            quit_after_close: false,
             pending_update_install: None,
             _checkpoint: cx.spawn_in(window, async move |this, c| {
                 loop {
@@ -854,12 +856,15 @@ impl Workbench {
             s.active = 0;
         }
         let weak = cx.weak_entity();
+        super::register_workbench_window(window.window_handle(), weak.clone());
         window.on_window_should_close(cx, move |w, c| {
             weak.update(c, |s, c| s.request_window_close(w, c))
                 .unwrap_or(true)
         });
         let blur_sub = cx.observe_window_activation(window, |s, w, c| {
-            if !w.is_window_active() && s.prefs.autosave_on_blur && !s.ephemeral {
+            if w.is_window_active() {
+                super::register_workbench_window(w.window_handle(), c.weak_entity());
+            } else if s.prefs.autosave_on_blur && !s.ephemeral {
                 s.autosave_dirty_tabs(w, c);
             }
         });
@@ -1262,6 +1267,7 @@ impl Workbench {
         self.save_and_exit = false;
         self.exit_after_checkpoint = false;
         self.discard_on_exit = false;
+        self.quit_after_close = false;
         self.panel = None;
         self.panel_highlight = None;
         self.font_picker = None;
@@ -1294,8 +1300,45 @@ impl Workbench {
             self.remove_tab(index, w, c);
         }
     }
+    pub(super) fn has_saving_or_dirty_tabs(&self, c: &App) -> bool {
+        self.tabs.iter().any(|t| t.saving || t.dirty(c))
+    }
+    pub(super) fn has_persistent_journal(&self) -> bool {
+        !self.ephemeral && self.journal.is_some()
+    }
     pub(super) fn request_window_close(&mut self, w: &mut Window, c: &mut Context<Self>) -> bool {
-        if self.prefs.close_behavior == preferences::CloseBehavior::Minimize
+        self.request_close_or_quit(false, w, c)
+    }
+    pub(super) fn request_quit_this_window(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        if self.request_close_or_quit(true, w, c) {
+            self.close_this_window_or_quit(Some(w), c);
+        }
+    }
+    pub(super) fn request_app_quit(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        if self.has_saving_or_dirty_tabs(c) {
+            self.request_quit_this_window(w, c);
+            return;
+        }
+        let has_other_windows = super::live_workbench_windows(c)
+            .iter()
+            .any(|(h, _)| *h != self.window_handle);
+        if has_other_windows {
+            c.spawn(async move |_, cx| {
+                cx.update(super::quit_application);
+            })
+            .detach();
+            return;
+        }
+        self.request_quit_this_window(w, c);
+    }
+    fn request_close_or_quit(
+        &mut self,
+        is_quit: bool,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) -> bool {
+        if !is_quit
+            && self.prefs.close_behavior == preferences::CloseBehavior::Minimize
             && !self.ephemeral
             && !self.exit_after_checkpoint
             && !self.save_and_exit
@@ -1313,6 +1356,7 @@ impl Workbench {
             c.notify();
             return false;
         }
+        self.quit_after_close = is_quit;
         if self.tabs.iter().any(|t| t.dirty(c)) {
             self.show_panel(Panel::Exit, w, c);
             false
@@ -1680,12 +1724,14 @@ impl Workbench {
                 Ok(Err(error)) => {
                     let _ = this.update_in(c, |s, w, c| {
                         s.save_and_exit = false;
+                        s.quit_after_close = false;
                         s.show_panel(Panel::Error(error.to_string()), w, c)
                     });
                 }
                 _ => {
                     let _ = this.update_in(c, |s, w, c| {
                         s.save_and_exit = false;
+                        s.quit_after_close = false;
                         s.focus_writer(w, c);
                         c.notify();
                     });
@@ -1797,6 +1843,7 @@ impl Workbench {
                     }
                     Err(error) => {
                         s.save_and_exit = false;
+                        s.quit_after_close = false;
                         s.show_panel(
                             Panel::Error(
                                 crate::i18n::t(s.prefs.language)
@@ -3290,23 +3337,34 @@ accent = "#88c0d0"
     }
 
     pub(super) fn reveal_in_file_manager(&self, path: &std::path::Path) {
+        let is_dir = path.is_dir();
         #[cfg(target_os = "windows")]
         {
             use std::os::windows::process::CommandExt as _;
-            let clean = crate::storage::display_path(path).replace('/', "\\");
-            let _ = std::process::Command::new("explorer")
-                .raw_arg(format!("/select,\"{clean}\""))
-                .spawn();
+            let display = crate::storage::display_path(path);
+            if is_dir {
+                let _ = std::process::Command::new("explorer").arg(&display).spawn();
+            } else {
+                let clean = display.replace('/', "\\");
+                let _ = std::process::Command::new("explorer")
+                    .raw_arg(format!("/select,\"{clean}\""))
+                    .spawn();
+            }
         }
         #[cfg(target_os = "macos")]
         {
-            let _ = std::process::Command::new("open")
-                .args(["-R", &path.to_string_lossy()])
-                .spawn();
+            let display = crate::storage::display_path(path);
+            if is_dir {
+                let _ = std::process::Command::new("open").arg(&display).spawn();
+            } else {
+                let _ = std::process::Command::new("open")
+                    .args(["-R", &display])
+                    .spawn();
+            }
         }
         #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         {
-            let target = if path.is_dir() {
+            let target = if is_dir {
                 path
             } else {
                 path.parent().unwrap_or(path)

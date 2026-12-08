@@ -108,7 +108,7 @@
 
 | 系统 | 架构 | 安装包规格 |
 | :--- | :--- | :--- |
-| **macOS** | Apple Silicon (`arm64`) | `.dmg` 磁盘映像 · `.zip` 便携压缩包 |
+| **macOS** | Apple Silicon (`arm64`) | `.dmg` 安装映像（推荐，打开后将 `MarkVerse.app` 拖入「应用程序」）· `.zip` 便携版 / 应用内更新包 |
 | **Windows** | `x64` | `.exe` 安装程序 · `.zip` 便携版 Zip |
 | **Linux** | `x64` (Wayland / X11) | `.tar.gz` 压缩包 |
 

@@ -36,13 +36,25 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-latest]
+        os: [macos-15, windows-latest, ubuntu-24.04]
     steps:
       - uses: actions/checkout@v7
       - run: rustup show active-toolchain
+      - name: Install Linux desktop build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config cmake \
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libvulkan-dev libfontconfig1-dev \
+            libasound2-dev libssl-dev
       - run: cargo clippy --locked --features render-check --all-targets -- -D warnings
+      - run: cargo test --locked --lib
+      - run: cargo test --locked -p markverse-win-jumplist
       - run: cargo build --locked --bin markverse
       - name: Exercise writing, tabs, toolbar and dialogs
+        if: runner.os != 'Linux'
         run: cargo run --locked --features render-check --example render_check -- build/interaction-evidence --events-only
       - name: Regress small-stack interaction crashes
         if: runner.os == 'macOS'
@@ -57,6 +69,7 @@ jobs:
         shell: pwsh
         run: scripts/bundle-windows.ps1
       - uses: actions/upload-artifact@v7
+        if: runner.os != 'Linux'
         with:
           name: markverse-${{ runner.os }}
           path: build/MarkVerse*

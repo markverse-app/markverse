@@ -2,6 +2,8 @@
 
 check: fmt core-check
 	cargo clippy --locked --features render-check --all-targets -- -D warnings
+	cargo test --locked --lib
+	cargo test --locked -p markverse-win-jumplist
 
 fmt:
 	cargo fmt --check
@@ -12,6 +14,8 @@ core-check:
 
 test:
 	cargo test --locked --no-default-features
+	cargo test --locked --lib
+	cargo test --locked -p markverse-win-jumplist
 
 build:
 	cargo build --locked --release --bin markverse

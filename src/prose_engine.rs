@@ -31,6 +31,7 @@ pub struct ProseEngine {
     revision: u64,
     cached_markdown: Option<(u64, String)>,
     preedit: Option<Preedit>,
+    preedit_saved: Option<PreeditSaved>,
     last_op_was_delete: bool,
     /// The source the document was last read from, by top-level block.
     baseline: Baseline,
@@ -142,6 +143,14 @@ pub struct Preedit {
     pub text: String,
 }
 
+struct PreeditSaved {
+    anchor: usize,
+    head: usize,
+    is_all: bool,
+    replaced: Option<Slice>,
+    doc_before: Node,
+}
+
 impl ProseEngine {
     /// Build a new editor session initialized from GFM Markdown `source`.
     pub fn from_markdown(source: &str) -> Self {
@@ -164,6 +173,7 @@ impl ProseEngine {
             revision: 1,
             cached_markdown: None,
             preedit: None,
+            preedit_saved: None,
             last_op_was_delete: false,
             baseline: Baseline::default(),
             crlf: false,
@@ -176,6 +186,7 @@ impl ProseEngine {
 
     fn load(&mut self, source: &str) {
         self.preedit = None;
+        self.preedit_saved = None;
         let (normalized, crlf) = normalize_line_endings(source);
         let schema = self.state.schema().clone();
         let parsed = if normalized.trim().is_empty() {
@@ -261,10 +272,13 @@ impl ProseEngine {
         if self.load_error.is_some() {
             return self.with_line_endings(self.baseline.source.clone());
         }
-        if self.is_empty() {
+        let doc = match &self.preedit_saved {
+            Some(saved) => &saved.doc_before,
+            None => self.state.doc(),
+        };
+        if Self::is_doc_empty(doc) {
             return String::new();
         }
-        let doc = self.state.doc();
         let schema = self.state.schema();
         let read = |text: &str| self.markdown.parse(schema, text).ok();
         let mut canonical: Option<(String, Option<Node>)> = None;
@@ -359,7 +373,7 @@ impl ProseEngine {
     }
 
     pub fn replace_markdown(&mut self, source: &str) -> bool {
-        self.preedit = None;
+        self.cancel_preedit();
         let (normalized, crlf) = normalize_line_endings(source);
         let schema = self.state.schema().clone();
         let (new_doc, spans) = if normalized.trim().is_empty() {
@@ -426,6 +440,7 @@ impl ProseEngine {
 
     /// Execute a ProseMirror command closure against the current state.
     pub fn exec(&mut self, cmd: &BoxCommand) -> bool {
+        self.cancel_preedit();
         let mut produced: Vec<Transaction> = Vec::new();
         let handled = cmd(&self.state, Some(&mut |tr| produced.push(tr)));
         if !produced.is_empty() {
@@ -451,6 +466,7 @@ impl ProseEngine {
 
     /// Dispatch a ProseMirror key event (e.g. `KeyEvent::new("Enter")`, `Shift+Tab`, etc.).
     pub fn handle_key_event(&mut self, event: &KeyEvent) -> bool {
+        self.cancel_preedit();
         for plugin in self.state.plugins() {
             let mut produced: Vec<Transaction> = Vec::new();
             let handled = plugin.handle_key_down(&self.state, event, &mut |tr| {
@@ -493,7 +509,7 @@ impl ProseEngine {
         if text.is_empty() {
             return false;
         }
-        self.preedit = None;
+        self.cancel_preedit();
         if self.last_op_was_delete {
             self.close_history();
             self.last_op_was_delete = false;
@@ -542,7 +558,7 @@ impl ProseEngine {
         if text.is_empty() {
             return false;
         }
-        self.preedit = None;
+        self.cancel_preedit();
         if self.last_op_was_delete {
             self.close_history();
             self.last_op_was_delete = false;
@@ -723,47 +739,69 @@ impl ProseEngine {
 
     /// Stage IME composition text without polluting undo history until committed.
     pub fn set_preedit(&mut self, text: &str) {
+        if text.is_empty() {
+            self.cancel_preedit();
+            return;
+        }
         if let Some(prev) = self.preedit.take() {
             let mut tr = self.state.tr();
             tr.set_add_to_history(false);
             let doc_size = tr.doc().content().size();
             let from = prev.from.min(doc_size);
             let to = prev.to.min(doc_size);
-            if from < to {
-                let _ = tr.delete(from, to);
+            tr.insert_text(text, Some(from), Some(to));
+            let new_to = (from + utf16_len(text)).min(tr.doc().content().size());
+            let sel = TextSelection::create(tr.doc(), new_to, Some(new_to));
+            tr.set_selection(sel);
+            if self.apply(tr) {
+                self.preedit = Some(Preedit {
+                    from,
+                    to: new_to,
+                    text: text.to_owned(),
+                });
+            } else {
+                self.preedit = Some(prev);
             }
-            let _ = self.apply(tr);
-        }
-        if text.is_empty() {
             return;
         }
-        let from = self.state.selection().from();
+        let doc_before = self.state.doc().clone();
+        let sel = self.state.selection();
+        let anchor = sel.anchor();
+        let head = sel.head();
+        let sel_from = sel.from();
+        let sel_to = sel.to();
+        let is_all = sel_from == 0 && sel_to == doc_before.content().size() && sel_to > 0;
+        let replaced = if sel_from < sel_to {
+            doc_before.slice(sel_from, sel_to, false).ok()
+        } else {
+            None
+        };
         let mut tr = self.state.tr();
         tr.set_add_to_history(false);
         tr.insert_text(text, None, None);
-        let to = from + utf16_len(text);
+        let new_to = tr.selection().to();
+        let from = new_to.saturating_sub(utf16_len(text));
         if self.apply(tr) {
             self.preedit = Some(Preedit {
                 from,
-                to,
+                to: new_to,
                 text: text.to_owned(),
+            });
+            self.preedit_saved = Some(PreeditSaved {
+                anchor,
+                head,
+                is_all,
+                replaced,
+                doc_before,
             });
         }
     }
 
     /// Commit IME composition text as a single undoable input transaction.
     pub fn commit_preedit(&mut self, text: &str) -> bool {
-        if let Some(prev) = self.preedit.take() {
-            let mut tr = self.state.tr();
-            tr.set_add_to_history(false);
-            tr.set_meta("closeHistory$", Value::Bool(true));
-            let doc_size = tr.doc().content().size();
-            let from = prev.from.min(doc_size);
-            let to = prev.to.min(doc_size);
-            if from < to {
-                let _ = tr.delete(from, to);
-            }
-            let _ = self.apply(tr);
+        if self.preedit.is_some() {
+            self.cancel_preedit();
+            self.close_history();
         }
         if text.is_empty() {
             return true;
@@ -772,17 +810,40 @@ impl ProseEngine {
     }
 
     pub fn cancel_preedit(&mut self) {
-        if let Some(prev) = self.preedit.take() {
-            let mut tr = self.state.tr();
-            tr.set_add_to_history(false);
-            let doc_size = tr.doc().content().size();
-            let from = prev.from.min(doc_size);
-            let to = prev.to.min(doc_size);
-            if from < to {
+        let prev = self.preedit.take();
+        let saved = self.preedit_saved.take();
+        let Some(prev) = prev else {
+            return;
+        };
+        let mut tr = self.state.tr();
+        tr.set_add_to_history(false);
+        let doc_size = tr.doc().content().size();
+        let from = prev.from.min(doc_size);
+        let to = prev.to.min(doc_size);
+        if let Some(saved) = saved {
+            if let Some(slice) = saved.replaced {
+                let same_shape = !saved.is_all
+                    && slice.open_start == 0
+                    && slice.open_end == 0
+                    && (0..slice.content.child_count()).all(|i| slice.content.child(i).is_inline())
+                    && tr.doc().child_count() == saved.doc_before.child_count();
+                if !same_shape || tr.replace(from, to, slice).is_err() {
+                    let _ = tr.replace_with(0, doc_size, saved.doc_before.content().clone());
+                }
+            } else if from < to {
                 let _ = tr.delete(from, to);
             }
-            let _ = self.apply(tr);
+            let max = tr.doc().content().size();
+            let sel = if saved.is_all {
+                AllSelection::new(tr.doc()).into()
+            } else {
+                TextSelection::create(tr.doc(), saved.anchor.min(max), Some(saved.head.min(max)))
+            };
+            tr.set_selection(sel);
+        } else if from < to {
+            let _ = tr.delete(from, to);
         }
+        let _ = self.apply(tr);
     }
 
     /// Set a text selection between two ProseMirror document positions.
@@ -847,7 +908,7 @@ impl ProseEngine {
         if text.is_empty() {
             return false;
         }
-        self.preedit = None;
+        self.cancel_preedit();
         if self.last_op_was_delete {
             self.close_history();
             self.last_op_was_delete = false;
@@ -1042,6 +1103,7 @@ impl ProseEngine {
 
     /// Delete the current selection (for cut).
     pub fn delete_selection(&mut self) -> bool {
+        self.cancel_preedit();
         if self.state.selection().empty() {
             return false;
         }
@@ -1053,6 +1115,7 @@ impl ProseEngine {
     /// Outdent the current line in a paragraph or code block by removing up to
     /// `max_spaces` leading spaces (or a single leading `\t`).
     pub fn outdent_line(&mut self, max_spaces: usize) -> bool {
+        self.cancel_preedit();
         let sel = self.state.selection();
         if !sel.empty() {
             return false;
@@ -1064,19 +1127,10 @@ impl ProseEngine {
         if !rpos.parent().inline_content() {
             return false;
         }
+        let parent = rpos.parent();
         let block_start = rpos.start(rpos.depth);
-        let text = rpos.parent().text_content();
-        let rel_utf16 = head.saturating_sub(block_start);
-        // Find the byte offset of `head` and the start of its current line.
-        let mut utf16_acc = 0usize;
-        let mut head_byte = text.len();
-        for (b, ch) in text.char_indices() {
-            if utf16_acc >= rel_utf16 {
-                head_byte = b;
-                break;
-            }
-            utf16_acc += ch.len_utf16();
-        }
+        let text = parent.text_content();
+        let head_byte = pm_offset_to_text_byte(parent, rpos.parent_offset).min(text.len());
         let line_start_byte = text[..head_byte].rfind('\n').map_or(0, |i| i + 1);
         let line_rest = &text[line_start_byte..];
         let remove_chars = if line_rest.starts_with('\t') {
@@ -1091,9 +1145,8 @@ impl ProseEngine {
         if remove_chars == 0 {
             return false;
         }
-        let line_start_utf16: usize = text[..line_start_byte].chars().map(char::len_utf16).sum();
-        let from = block_start + line_start_utf16;
-        let to = from + remove_chars; // ASCII space / tab are 1 UTF-16 unit each
+        let from = block_start + text_byte_to_pm_offset(parent, line_start_byte);
+        let to = block_start + text_byte_to_pm_offset(parent, line_start_byte + remove_chars);
         let mut tr = self.state.tr();
         tr.set_origin(TransactionOrigin::Input);
         if tr.delete(from, to).is_ok() {
@@ -1448,16 +1501,28 @@ impl ProseEngine {
             && rpos.parent().is_textblock()
             && rpos.parent_offset < rpos.parent().content().size()
         {
-            let parent_text = rpos.parent().text_content();
+            let parent = rpos.parent();
             let block_start = rpos.start(rpos.depth);
             let target_u16 = rpos.parent_offset;
-            let mut u16_acc = 0usize;
-            for g in parent_text.graphemes(true) {
-                let step = utf16_len(g);
-                if u16_acc + step > target_u16 {
-                    return (block_start + u16_acc + step).min(max);
+            let mut pm_off = 0usize;
+            for i in 0..parent.child_count() {
+                let child = parent.child(i);
+                let child_end = pm_off + child.node_size();
+                if target_u16 < child_end {
+                    if let Some(s) = child.text() {
+                        let local_target = target_u16 - pm_off;
+                        let mut u16_acc = 0usize;
+                        for g in s.graphemes(true) {
+                            let step = utf16_len(g);
+                            if u16_acc + step > local_target {
+                                return (block_start + pm_off + u16_acc + step).min(max);
+                            }
+                            u16_acc += step;
+                        }
+                    }
+                    return (block_start + child_end).min(max);
                 }
-                u16_acc += step;
+                pm_off = child_end;
             }
         }
         let mut probe = pos + 1;
@@ -1481,20 +1546,33 @@ impl ProseEngine {
             && rpos.parent().is_textblock()
             && rpos.parent_offset > 0
         {
-            let parent_text = rpos.parent().text_content();
+            let parent = rpos.parent();
             let block_start = rpos.start(rpos.depth);
             let target_u16 = rpos.parent_offset;
-            let mut u16_acc = 0usize;
-            let mut prev_u16 = 0usize;
-            for g in parent_text.graphemes(true) {
-                let step = utf16_len(g);
-                if u16_acc + step >= target_u16 {
-                    prev_u16 = u16_acc;
-                    break;
+            let mut pm_off = 0usize;
+            for i in 0..parent.child_count() {
+                let child = parent.child(i);
+                let child_end = pm_off + child.node_size();
+                if target_u16 <= child_end {
+                    if let Some(s) = child.text() {
+                        let local_target = target_u16 - pm_off;
+                        let mut u16_acc = 0usize;
+                        let mut prev_u16 = 0usize;
+                        for g in s.graphemes(true) {
+                            let step = utf16_len(g);
+                            prev_u16 = u16_acc;
+                            if u16_acc + step >= local_target {
+                                break;
+                            }
+                            u16_acc += step;
+                        }
+                        return block_start + pm_off + prev_u16;
+                    }
+                    return block_start + pm_off;
                 }
-                u16_acc += step;
+                pm_off = child_end;
             }
-            return block_start + prev_u16;
+            return block_start + pm_off;
         }
         let mut probe = pos.saturating_sub(1);
         while probe > 0 {
@@ -2609,12 +2687,12 @@ impl ProseEngine {
         end_block: usize,
         md: &str,
     ) -> Option<usize> {
+        self.cancel_preedit();
         let lo_b = start_block.min(end_block);
         let hi_b = start_block.max(end_block);
         let (from, _) = self.top_block_bounds(lo_b)?;
         let (_, to) = self.top_block_bounds(hi_b)?;
         let parsed = self.parse_markdown_preview(md)?;
-        self.preedit = None;
         self.close_history();
         let mut tr = self.state.tr();
         tr.set_origin(TransactionOrigin::Paste);
@@ -2635,9 +2713,9 @@ impl ProseEngine {
     /// Atomically insert parsed Markdown immediately after top-level block `block_index`
     /// in ONE isolated undoable transaction.
     pub fn insert_markdown_after_block(&mut self, block_index: usize, md: &str) -> Option<usize> {
+        self.cancel_preedit();
         let (_, after) = self.top_block_bounds(block_index)?;
         let parsed = self.parse_markdown_preview(md)?;
-        self.preedit = None;
         self.close_history();
         let mut tr = self.state.tr();
         tr.set_origin(TransactionOrigin::Paste);
@@ -2711,6 +2789,7 @@ impl ProseEngine {
         item_index: usize,
         md: &str,
     ) -> Option<usize> {
+        self.cancel_preedit();
         let (item_from, item_to) = self.list_item_bounds(block_index, item_index)?;
         let parsed = self.parse_markdown_preview(md)?;
         // If the AI wrapped its response in a single-item list (e.g. `- ...`), unwrap the
@@ -2728,7 +2807,6 @@ impl ProseEngine {
         };
         let inner_from = item_from + 1;
         let inner_to = item_to.saturating_sub(1).max(inner_from);
-        self.preedit = None;
         self.close_history();
         let mut tr = self.state.tr();
         tr.set_origin(TransactionOrigin::Paste);
@@ -2750,6 +2828,7 @@ impl ProseEngine {
     /// [`Self::replace_top_block_range_with_markdown`] so replacing a heading +
     /// paragraphs never leaves an empty ghost heading behind.
     pub fn replace_range_with_markdown(&mut self, from: usize, to: usize, md: &str) -> bool {
+        self.cancel_preedit();
         let doc_size = self.state.doc().content().size();
         let (lo, hi) = (from.min(to).min(doc_size), from.max(to).min(doc_size));
         if let (Some(lo_b), Some(hi_b)) = (self.top_block_index_at(lo), self.top_block_index_at(hi))
@@ -2775,7 +2854,6 @@ impl ProseEngine {
                     .is_some();
             }
         }
-        self.preedit = None;
         self.close_history();
         let _ = self.set_text_selection(lo, hi);
         let ok = self.paste_text(md);
@@ -2860,6 +2938,7 @@ impl ProseEngine {
         if ops.is_empty() {
             return None;
         }
+        self.cancel_preedit();
         // Single inline-span replacement uses the inline range helper directly.
         if ops.len() == 1
             && let EditOp::ReplaceSpan { markdown } = &ops[0]
@@ -3007,7 +3086,6 @@ impl ProseEngine {
         }
         staged.sort_by_key(|item| std::cmp::Reverse(item.0));
 
-        self.preedit = None;
         self.close_history();
         let mut tr = self.state.tr();
         tr.set_origin(TransactionOrigin::Paste);
@@ -3215,7 +3293,7 @@ impl ProseEngine {
         if ranges.is_empty() {
             return false;
         }
-        self.preedit = None;
+        self.cancel_preedit();
         self.close_history();
         let mut tr = self.state.tr();
         tr.set_origin(TransactionOrigin::Paste);
@@ -3248,9 +3326,9 @@ impl ProseEngine {
         if text.is_empty() {
             return false;
         }
+        self.cancel_preedit();
         let doc_size = self.state.doc().content().size();
         let pos = caret_pos.min(doc_size);
-        self.preedit = None;
         self.close_history();
         let _ = self.set_text_selection(pos, pos);
         let mut tr = self.state.tr();
@@ -3266,6 +3344,7 @@ impl ProseEngine {
     /// Insert a standalone Markdown image block at the current selection (in one
     /// undoable transaction) and place the caret ready to continue writing below it.
     pub fn insert_image(&mut self, src: &str, alt: &str) -> bool {
+        self.cancel_preedit();
         let schema = self.state.schema();
         let Some(img_ty) = schema.node_type("image") else {
             return false;
@@ -3666,18 +3745,10 @@ impl ProseEngine {
         if !rpos.parent().inline_content() || rpos.parent().ty().name() == "codeBlock" {
             return None;
         }
-        let text = rpos.parent().text_content();
-        let rel_utf16 = pos.saturating_sub(rpos.start(rpos.depth));
-        let mut utf16_acc = 0usize;
-        let mut byte_idx = text.len();
-        for (b, ch) in text.char_indices() {
-            if utf16_acc >= rel_utf16 {
-                byte_idx = b;
-                break;
-            }
-            utf16_acc += ch.len_utf16();
-        }
-        let before = &text[..byte_idx.min(text.len())];
+        let parent = rpos.parent();
+        let text = parent.text_content();
+        let byte_idx = pm_offset_to_text_byte(parent, rpos.parent_offset).min(text.len());
+        let before = &text[..byte_idx];
         let open = before.rfind("[[")?;
         if before[open + 2..].contains("]]") {
             return None;
@@ -3702,18 +3773,10 @@ impl ProseEngine {
         if !rpos.parent().inline_content() || rpos.parent().ty().name() == "codeBlock" {
             return None;
         }
-        let text = rpos.parent().text_content();
-        let rel_utf16 = pos.saturating_sub(rpos.start(rpos.depth));
-        let mut utf16_acc = 0usize;
-        let mut byte_idx = text.len();
-        for (b, ch) in text.char_indices() {
-            if utf16_acc >= rel_utf16 {
-                byte_idx = b;
-                break;
-            }
-            utf16_acc += ch.len_utf16();
-        }
-        let before = &text[..byte_idx.min(text.len())];
+        let parent = rpos.parent();
+        let text = parent.text_content();
+        let byte_idx = pm_offset_to_text_byte(parent, rpos.parent_offset).min(text.len());
+        let before = &text[..byte_idx];
         let open = before.rfind("[^")?;
         if before[open + 2..].contains(']') {
             return None;
@@ -3750,12 +3813,15 @@ impl ProseEngine {
         self.state.doc().text_content().chars().count()
     }
 
-    /// Whether the document is visually empty (single empty paragraph).
-    pub fn is_empty(&self) -> bool {
-        let doc = self.state.doc();
+    fn is_doc_empty(doc: &Node) -> bool {
         doc.child_count() == 1
             && doc.child(0).ty().name() == "paragraph"
             && doc.child(0).content().size() == 0
+    }
+
+    /// Whether the document is visually empty (single empty paragraph).
+    pub fn is_empty(&self) -> bool {
+        Self::is_doc_empty(self.state.doc())
     }
 }
 
@@ -4612,5 +4678,88 @@ mod tests {
         assert!(after.contains("原生极速"));
         assert!(eng.undo());
         assert!(eng.to_markdown().contains("本地"));
+    }
+
+    #[test]
+    fn backspace_and_caret_step_cleanly_in_paragraph_with_hard_break_and_inline_image() {
+        let mut eng = ProseEngine::from_markdown("Line 1\\\nLine 2");
+        let end = eng.doc().child(0).content().size() + 1;
+        eng.set_text_selection(end, end);
+        // Backspace at the end must delete only '2', never the entire paragraph!
+        assert!(eng.delete_backward());
+        assert_eq!(eng.doc().text_content(), "Line 1\nLine ");
+        assert_eq!(eng.doc().child(0).child_count(), 3);
+
+        let before_hb = 1 + "Line 1".len();
+        eng.set_text_selection(before_hb, before_hb);
+        assert!(eng.move_horizontal(true, false));
+        assert_eq!(eng.selection().head(), before_hb + 1);
+        assert!(eng.move_horizontal(false, false));
+        assert_eq!(eng.selection().head(), before_hb);
+
+        let mut with_img = ProseEngine::from_markdown("See ![a](x.png) [[NoteOne]] and[^fn1]!");
+        let end_img = with_img.doc().child(0).content().size() + 1;
+        with_img.set_text_selection(end_img, end_img);
+        assert!(with_img.delete_backward());
+        assert!(with_img.doc().text_content().contains("NoteOne"));
+        let wiki_pos = 1 + "See ".len() + 1 + " [[No".len();
+        assert_eq!(with_img.wikilink_at(wiki_pos).as_deref(), Some("NoteOne"));
+        let fn_pos = 1 + "See ".len() + 1 + " [[NoteOne]] and[^f".len();
+        assert_eq!(with_img.footnote_at(fn_pos).as_deref(), Some("fn1"));
+
+        // Non-ASCII inline HTML comment inside styled span parses safely with textStyle active.
+        let styled = ProseEngine::from_markdown("<span style=\"color:red\">前 <!--注--> 后</span>");
+        assert!(styled.doc().text_content().contains("前"));
+        assert!(styled.doc().text_content().contains("后"));
+    }
+
+    #[test]
+    fn preedit_cancel_restores_selection_paste_cancels_preedit_and_snapshots_exclude_preedit() {
+        let mut eng = ProseEngine::from_markdown("hello world");
+        eng.set_text_selection(1, 6); // "hello"
+        eng.set_preedit("ni");
+        assert_eq!(eng.snapshot_markdown().trim(), "hello world");
+        eng.set_preedit("nihao");
+        assert_eq!(eng.snapshot_markdown().trim(), "hello world");
+        eng.cancel_preedit();
+        assert_eq!(eng.doc().text_content(), "hello world");
+        assert_eq!(eng.selection().from(), 1);
+        assert_eq!(eng.selection().to(), 6);
+
+        eng.set_preedit("ni");
+        assert!(eng.commit_preedit("你好"));
+        assert_eq!(eng.doc().text_content(), "你好 world");
+        assert!(eng.undo());
+        assert_eq!(eng.doc().text_content(), "hello world");
+
+        let end = eng.doc().child(0).content().size() + 1;
+        eng.set_text_selection(end, end);
+        eng.set_preedit("pinyin");
+        assert_eq!(eng.snapshot_markdown().trim(), "hello world");
+        assert!(eng.paste_text("!"));
+        assert_eq!(eng.doc().text_content(), "hello world!");
+        assert!(!eng.to_markdown().contains("pinyin"));
+
+        // Single-paragraph AllSelection + preedit cancel / commit / undo must not corrupt blocks.
+        let mut all_eng = ProseEngine::from_markdown("hello world");
+        assert!(all_eng.select_all());
+        all_eng.set_preedit("ni");
+        assert_eq!(all_eng.snapshot_markdown().trim(), "hello world");
+        all_eng.cancel_preedit();
+        assert_eq!(all_eng.doc().child_count(), 1);
+        assert_eq!(all_eng.doc().text_content(), "hello world");
+        all_eng.set_preedit("ni");
+        assert!(all_eng.commit_preedit("你好"));
+        assert_eq!(all_eng.doc().text_content(), "你好");
+        assert!(all_eng.undo());
+        assert_eq!(all_eng.doc().text_content(), "hello world");
+
+        // Commands during active preedit cancel preedit and do not freeze write_markdown().
+        let mut cmd_eng = ProseEngine::from_markdown("abc");
+        cmd_eng.set_text_selection(4, 4);
+        cmd_eng.set_preedit("xyz");
+        assert!(cmd_eng.insert_image("./a.png", "a"));
+        assert!(cmd_eng.to_markdown().contains("![a](./a.png)"));
+        assert!(!cmd_eng.to_markdown().contains("xyz"));
     }
 }

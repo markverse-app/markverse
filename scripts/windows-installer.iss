@@ -89,6 +89,7 @@ Root: HKA; Subkey: "Software\Classes\.mdx\OpenWithProgids"; ValueType: string; V
 ; Windows Default Apps registration
 Root: HKA; Subkey: "Software\MarkVerse\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "MarkVerse"; Flags: uninsdeletekey; Tasks: associate_md
 Root: HKA; Subkey: "Software\MarkVerse\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Local-first Markdown editor written in Rust and GPUI."; Tasks: associate_md
+Root: HKA; Subkey: "Software\MarkVerse\Capabilities"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: """{app}\markverse.exe"",0"; Tasks: associate_md
 Root: HKA; Subkey: "Software\MarkVerse\Capabilities\FileAssociations"; ValueType: string; ValueName: ".md"; ValueData: "MarkVerse.md"; Tasks: associate_md
 Root: HKA; Subkey: "Software\MarkVerse\Capabilities\FileAssociations"; ValueType: string; ValueName: ".markdown"; ValueData: "MarkVerse.md"; Tasks: associate_md
 Root: HKA; Subkey: "Software\MarkVerse\Capabilities\FileAssociations"; ValueType: string; ValueName: ".mdown"; ValueData: "MarkVerse.md"; Tasks: associate_md
@@ -98,4 +99,4 @@ Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueNa
 
 [Run]
 Filename: "{app}\markverse.exe"; Description: "{cm:LaunchProgram,MarkVerse}"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\markverse.exe"; Flags: nowait; Check: WizardSilent
+Filename: "{app}\markverse.exe"; Flags: nowait runasoriginaluser; Check: WizardSilent

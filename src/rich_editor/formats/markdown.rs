@@ -1486,13 +1486,17 @@ fn is_close_span_tag(s: &str) -> bool {
 }
 
 fn parse_open_span_style(s: &str) -> Option<Attrs> {
-    if !(s.len() > 7 && s[..5].eq_ignore_ascii_case("<span") && s.ends_with('>')) {
+    let inner = s
+        .get(..5)
+        .filter(|p| p.eq_ignore_ascii_case("<span"))
+        .and_then(|_| s.strip_suffix('>'))
+        .and_then(|rest| rest.get(5..))?;
+    if inner.len() < 2 {
         return None;
     }
-    let inner = &s[5..s.len() - 1];
     let lower = inner.to_ascii_lowercase();
     let style_pos = lower.find("style=")?;
-    let after = inner[style_pos + 6..].trim_start();
+    let after = inner.get(style_pos + 6..)?.trim_start();
     let quote = after.chars().next().filter(|&c| c == '"' || c == '\'')?;
     let rest = &after[1..];
     let end = rest.find(quote)?;
@@ -1538,7 +1542,9 @@ fn has_matching_close_tag(rest: &[mdast::Node], kind: InlineHtmlMark) -> bool {
                 }
                 InlineHtmlMark::SpanStyle => {
                     if trimmed.len() > 5
-                        && trimmed[..5].eq_ignore_ascii_case("<span")
+                        && trimmed
+                            .get(..5)
+                            .is_some_and(|p| p.eq_ignore_ascii_case("<span"))
                         && trimmed.ends_with('>')
                     {
                         depth += 1;
@@ -1991,5 +1997,20 @@ mod tests {
         let schema = starter::schema();
         let doc = MarkdownFormat::default().parse(&schema, "").unwrap();
         assert_eq!(doc.child_count(), 1);
+    }
+
+    #[test]
+    fn non_ascii_inline_html_comments_do_not_panic() {
+        let schema = starter::schema();
+        let md = "hello <!--注--> world\n\n<span style=\"color:red\">前 <!--注--> 后</span>\n";
+        let doc = MarkdownFormat::default().parse(&schema, md).unwrap();
+        let text = doc.text_content();
+        assert!(text.contains("hello"));
+        assert!(text.contains("world"));
+        assert!(text.contains("前"));
+        assert!(text.contains("后"));
+        // Directly verify helper edge cases where byte index 5 falls mid-character.
+        assert!(parse_open_span_style("<!--注-->").is_none());
+        assert!(parse_open_span_style("<中文标签>").is_none());
     }
 }

@@ -199,18 +199,34 @@ impl Syntax {
                         }
                         Tag::Strong | Tag::Emphasis | Tag::Strikethrough => {
                             let raw = &source[range.clone()];
-                            let count = if matches!(tag, Tag::Emphasis) { 1 } else { 2 };
+                            let count = if matches!(tag, Tag::Emphasis) {
+                                1
+                            } else if matches!(tag, Tag::Strikethrough) {
+                                if raw.starts_with("~~") && raw.ends_with("~~") && raw.len() >= 4 {
+                                    2
+                                } else {
+                                    1
+                                }
+                            } else {
+                                2
+                            };
                             if raw.len() >= 2 * count {
-                                result.inlines.push(Inline {
-                                    body: range.start + count..range.end - count,
-                                    full: range,
-                                    style: Style {
-                                        bold: matches!(tag, Tag::Strong),
-                                        italic: matches!(tag, Tag::Emphasis),
-                                        strike: matches!(tag, Tag::Strikethrough),
-                                        ..Style::default()
-                                    },
-                                });
+                                let body_start = range.start + count;
+                                let body_end = range.end - count;
+                                if source.is_char_boundary(body_start)
+                                    && source.is_char_boundary(body_end)
+                                {
+                                    result.inlines.push(Inline {
+                                        body: body_start..body_end,
+                                        full: range,
+                                        style: Style {
+                                            bold: matches!(tag, Tag::Strong),
+                                            italic: matches!(tag, Tag::Emphasis),
+                                            strike: matches!(tag, Tag::Strikethrough),
+                                            ..Style::default()
+                                        },
+                                    });
+                                }
                             }
                         }
                         Tag::Link { dest_url, .. } => {
@@ -612,4 +628,26 @@ fn code_range(source: &str, full: Range<usize>, language: String) -> Option<Code
         delimiter,
         count,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{document::Document, projection::Projection};
+
+    #[test]
+    fn single_and_double_tilde_strikethrough_preserve_utf8_boundaries() {
+        for (source, expected) in [
+            ("~中~", "中"),
+            ("~hello~", "hello"),
+            ("~~hello~~", "hello"),
+            ("~~中文~~", "中文"),
+        ] {
+            let doc = Document::new(source);
+            let proj = Projection::new(&doc);
+            assert_eq!(proj.text(), expected, "source={source:?}");
+            assert_eq!(proj.styles.len(), 1, "source={source:?}");
+            assert!(proj.styles[0].style.strike, "source={source:?}");
+            assert_eq!(proj.styles[0].visible, 0..expected.len());
+        }
+    }
 }

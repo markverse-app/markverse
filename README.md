@@ -108,7 +108,7 @@ Prebuilt packages are published on [GitHub Releases](https://github.com/markvers
 
 | Platform | Architecture | Packages |
 | :--- | :--- | :--- |
-| **macOS** | Apple Silicon (`arm64`) | `.dmg` Disk Image · `.zip` Portable |
+| **macOS** | Apple Silicon (`arm64`) | `.dmg` Installer (recommended — drag `MarkVerse.app` into `Applications`) · `.zip` Portable / In-App Update Archive |
 | **Windows** | `x64` | `.exe` Installer · `.zip` Portable |
 | **Linux** | `x64` (Wayland / X11) | `.tar.gz` Archive |
 
