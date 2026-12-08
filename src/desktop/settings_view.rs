@@ -2599,6 +2599,15 @@ impl Workbench {
                         .cloned()
                         .collect();
                     let rel_count = visible_releases.len();
+                    let mut changelog_list = div()
+                        .id("set-update-changelog-scroll")
+                        .w_full()
+                        .max_h(px(280.))
+                        .overflow_y_scroll()
+                        .track_scroll(&self.update_changelog_scroll)
+                        .pr(px(6.))
+                        .flex()
+                        .flex_col();
                     for (idx, rel) in visible_releases.into_iter().enumerate() {
                         let is_open = self.update.expanded_tag.as_deref() == Some(&rel.tag_name);
                         let is_current = rel.version().is_some_and(|v| v == current_ver);
@@ -2732,7 +2741,7 @@ impl Workbench {
                                 )
                             });
 
-                        changelog_group = changelog_group.child(
+                        changelog_list = changelog_list.child(
                             div()
                                 .w_full()
                                 .when(idx + 1 < rel_count, |d| {
@@ -2751,6 +2760,13 @@ impl Workbench {
                                 ),
                         );
                     }
+                    changelog_group = changelog_group.child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .child(changelog_list)
+                            .vertical_scrollbar(&self.update_changelog_scroll),
+                    );
                 }
 
                 body = body
