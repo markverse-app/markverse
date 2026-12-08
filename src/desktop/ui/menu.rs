@@ -306,10 +306,8 @@ impl RenderOnce for UiMenuRow {
         };
         let icon_fg: Hsla = if self.danger {
             rgb(danger_hex).into()
-        } else if self.checked {
+        } else if self.checked || active_vis {
             rgb(p.accent).into()
-        } else if active_vis {
-            rgb(p.ink).into()
         } else {
             rgb(p.muted).into()
         };
@@ -347,7 +345,9 @@ impl RenderOnce for UiMenuRow {
 
         btn = btn.child(
             div()
+                .group("ui-menu-row")
                 .w_full()
+                .h_full()
                 .min_w_0()
                 .flex()
                 .items_center()
@@ -363,6 +363,9 @@ impl RenderOnce for UiMenuRow {
                             .items_center()
                             .justify_center()
                             .text_color(icon_fg)
+                            .when(!self.disabled && !self.danger, |i| {
+                                i.group_hover("ui-menu-row", |s| s.text_color(rgb(p.accent)))
+                            })
                             .child(icon(name).with_size(px(icon_sz))),
                     )
                 })
