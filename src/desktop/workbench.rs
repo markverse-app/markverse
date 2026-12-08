@@ -1214,13 +1214,16 @@ impl Workbench {
         w.focus(&self.panel_focus, c);
         c.notify();
     }
+    pub(super) fn collapse_sidebar(&mut self) {
+        self.sidebar = false;
+        self.sidebar_resizing = false;
+        self.sidebar_resize_hover = false;
+        self.sidebar_resize_anchor = None;
+    }
     pub(super) fn toggle_focus_mode(&mut self, w: &mut Window, c: &mut Context<Self>) {
         self.focus_mode = !self.focus_mode;
         if self.focus_mode {
-            self.sidebar = false;
-            self.sidebar_resizing = false;
-            self.sidebar_resize_hover = false;
-            self.sidebar_resize_anchor = None;
+            self.collapse_sidebar();
         }
         self.typing_quiet = false;
         self.persist_preferences(c);
@@ -1495,6 +1498,13 @@ impl Workbench {
                         })
                     }) {
                         s.activate(index, w, c);
+                        if external_open
+                            && s.prefs.open_in_preview
+                            && s.active_writer().is_some_and(|wr| wr.read(c).read_only)
+                        {
+                            s.collapse_sidebar();
+                            c.notify();
+                        }
                         return;
                     }
                     let name = file
@@ -1533,6 +1543,7 @@ impl Workbench {
                         && let Some(writer) = s.active_writer()
                     {
                         writer.update(c, |writer, c| writer.mode(false, true, w, c));
+                        s.collapse_sidebar();
                     }
                 }
                 Err(error) => s.show_panel(
