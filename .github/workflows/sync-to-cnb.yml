@@ -17,6 +17,12 @@ on:
         required: false
         default: ''
         type: string
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Release tag to synchronize to CNB.cool, e.g. v0.1.0'
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -31,7 +37,7 @@ env:
 jobs:
   mirror:
     name: Mirror code and tags to CNB.cool
-    if: github.event_name != 'release'
+    if: github.event_name != 'release' && github.event_name != 'workflow_call'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -57,7 +63,7 @@ jobs:
 
   sync-release:
     name: Synchronize Release to CNB.cool
-    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+    if: github.event_name == 'release' || github.event_name == 'workflow_call' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:

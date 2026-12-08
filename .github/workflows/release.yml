@@ -134,3 +134,11 @@ jobs:
             $EXTRA_FLAGS \
             --title "MarkVerse $TAG" \
             --generate-notes
+
+  sync-cnb-release:
+    name: Sync Release to CNB.cool
+    needs: publish-release
+    uses: ./.github/workflows/sync-to-cnb.yml
+    with:
+      tag: ${{ inputs.tag || github.ref_name }}
+    secrets: inherit
