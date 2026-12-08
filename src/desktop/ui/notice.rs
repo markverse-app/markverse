@@ -5,7 +5,7 @@
 use crate::desktop::{assets::icon, theme::Palette};
 use gpui_kit::{
     component::{
-        Sizable,
+        ActiveTheme, Sizable,
         alert::Alert,
         button::{Button, ButtonVariants},
     },
@@ -79,14 +79,20 @@ impl UiInlineNotice {
 }
 
 impl RenderOnce for UiInlineNotice {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Use `Alert::banner()` so the leading icon and optional close button
+        // stay vertically centered with the 12px/17px notice copy instead of
+        // inheriting `Alert`'s hardcoded non-banner `mt(5px)` icon offset, then
+        // restore the theme radius via `Styled`.
         let mut alert = match self.tone {
             FeedbackTone::Info => Alert::info(self.id, self.message),
             FeedbackTone::Success => Alert::success(self.id, self.message),
             FeedbackTone::Warning => Alert::warning(self.id, self.message),
             FeedbackTone::Error => Alert::error(self.id, self.message),
         }
+        .banner()
         .xsmall()
+        .rounded(cx.theme().radius)
         .text_size(px(12.))
         .line_height(px(17.));
 
@@ -198,5 +204,102 @@ impl RenderOnce for UiToast {
                         .on_click(move |ev, w, c| cb(ev, w, c)),
                 )
             })
+    }
+}
+
+#[cfg(all(test, feature = "render-check"))]
+mod tests {
+    use super::*;
+    use crate::desktop::{self, assets::Assets, theme::resolve_palette};
+    use gpui_kit::{HeadlessAppContext, WindowBounds, WindowOptions, test::TestWindowExt};
+    use std::{cell::RefCell, rc::Rc, sync::Arc};
+
+    #[::core::prelude::v1::test]
+    fn inline_notice_renders_compact_and_aligned_in_light_and_dark() {
+        struct Gallery {
+            palette: Palette,
+            bounds: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+        }
+        impl Render for Gallery {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let p = self.palette;
+                let bounds = self.bounds.clone();
+                div()
+                    .size_full()
+                    .p(px(20.))
+                    .bg(rgb(p.paper))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .on_children_prepainted(move |children, _, _| {
+                        *bounds.borrow_mut() = children;
+                    })
+                    .child(UiInlineNotice::new("n-err", FeedbackTone::Error, "HTTP 404", p))
+                    .child(
+                        UiInlineNotice::new(
+                            "n-err-close",
+                            FeedbackTone::Error,
+                            "接口地址或模型不存在，请检查 Base URL 与模型名（HTTP 404）",
+                            p,
+                        )
+                        .on_dismiss(|_, _, _| {}),
+                    )
+                    .child(UiInlineNotice::new(
+                        "n-multi",
+                        FeedbackTone::Error,
+                        "第一行错误说明：远程服务器返回 HTTP 404，请确认路径配置正确后重试，第二行自动换行内容。",
+                        p,
+                    ))
+            }
+        }
+
+        for dark in [false, true] {
+            let platform = gpui_kit::platform::current_platform(!cfg!(target_os = "windows"));
+            let mut cx =
+                HeadlessAppContext::with_asset_source(platform.text_system(), Arc::new(Assets));
+            cx.update(desktop::init);
+            let palette = resolve_palette(0, dark);
+            cx.update(|c| palette.apply(None, c));
+            let bounds = Rc::new(RefCell::new(Vec::new()));
+            let (handle, _) = cx
+                .update(|c| {
+                    gpui_kit::open_window(
+                        WindowOptions {
+                            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                                origin: Default::default(),
+                                size: size(px(520.), px(340.)),
+                            })),
+                            show: false,
+                            focus: false,
+                            ..Default::default()
+                        },
+                        c,
+                        |_, c| {
+                            let bounds = bounds.clone();
+                            c.new(|_| Gallery { palette, bounds })
+                        },
+                    )
+                })
+                .unwrap();
+            cx.update_window(handle, |_, w, c| {
+                w.render_frame(c);
+            })
+            .unwrap();
+            let rects = bounds.borrow();
+            assert_eq!(rects.len(), 3);
+            let single = rects[0];
+            let closeable = rects[1];
+            let multi = rects[2];
+            // Single-line 17px line-height + 2*6px padding + 2*1px border = 31px.
+            // Without `.banner()`, Alert's hardcoded `mt(5px)` shifts the icon
+            // downward off-center against the 12px/17px notice copy.
+            assert!(
+                single.size.height >= px(30.) && single.size.height <= px(33.),
+                "unexpected single-line notice height: {:?}",
+                single.size.height
+            );
+            assert!(closeable.size.height >= single.size.height);
+            assert!(multi.size.height > single.size.height);
+        }
     }
 }
