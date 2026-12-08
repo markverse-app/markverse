@@ -3279,8 +3279,10 @@ accent = "#88c0d0"
     pub(super) fn reveal_in_file_manager(&self, path: &std::path::Path) {
         #[cfg(target_os = "windows")]
         {
+            use std::os::windows::process::CommandExt as _;
+            let clean = crate::storage::display_path(path).replace('/', "\\");
             let _ = std::process::Command::new("explorer")
-                .arg(format!("/select,{}", path.display()))
+                .raw_arg(format!("/select,\"{clean}\""))
                 .spawn();
         }
         #[cfg(target_os = "macos")]

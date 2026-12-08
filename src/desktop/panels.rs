@@ -230,7 +230,7 @@ impl Workbench {
                     2 => {
                         if let Some(path) = self.tabs[tab_index].path.clone() {
                             c.write_to_clipboard(ClipboardItem::new_string(
-                                path.to_string_lossy().into_owned(),
+                                crate::storage::display_path(&path),
                             ));
                             self.dismiss(w, c);
                             self.notice = Some(
@@ -1189,7 +1189,7 @@ impl Workbench {
                                     .on_hover(hover_sync(2))
                                     .on_click(cx.listener(move |s, _, w, c| {
                                         c.write_to_clipboard(ClipboardItem::new_string(
-                                            p_copy.to_string_lossy().into_owned(),
+                                            crate::storage::display_path(&p_copy),
                                         ));
                                         s.dismiss(w, c);
                                         s.notice = Some(
@@ -2507,7 +2507,7 @@ impl Workbench {
                     .icon("copy")
                     .on_click(cx.listener(move |s, _, w, c| {
                         c.write_to_clipboard(ClipboardItem::new_string(
-                            p_copy.to_string_lossy().into_owned(),
+                            crate::storage::display_path(&p_copy),
                         ));
                         s.notice = Some(
                             crate::i18n::t(s.prefs.language)
