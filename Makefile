@@ -2,8 +2,10 @@
 
 check: fmt core-check
 	cargo clippy --locked --features render-check --all-targets -- -D warnings
+	cargo clippy --locked -p markverse-macos-quicklook --all-targets -- -D warnings
 	cargo test --locked --lib
 	cargo test --locked -p markverse-win-jumplist
+	cargo test --locked -p markverse-macos-quicklook
 
 fmt:
 	cargo fmt --check
@@ -16,6 +18,7 @@ test:
 	cargo test --locked --no-default-features
 	cargo test --locked --lib
 	cargo test --locked -p markverse-win-jumplist
+	cargo test --locked -p markverse-macos-quicklook
 
 build:
 	cargo build --locked --release --bin markverse
