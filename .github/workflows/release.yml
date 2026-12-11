@@ -55,6 +55,10 @@ jobs:
         include:
           - os: macos-15
             label: macos-arm64
+            rust_target: aarch64-apple-darwin
+          - os: macos-15
+            label: macos-x64
+            rust_target: x86_64-apple-darwin
           - os: windows-latest
             label: windows-x64
           - os: ubuntu-24.04
@@ -72,15 +76,20 @@ jobs:
           set -euo pipefail
           TAG="${INPUT_TAG:-$REF_NAME}"
           printf 'tag=%s\n' "$TAG" >> "$GITHUB_OUTPUT"
+      - name: Install Rust target for macOS
+        if: runner.os == 'macOS' && matrix.rust_target != ''
+        run: rustup target add ${{ matrix.rust_target }}
       - name: Build and bundle macOS release
         if: runner.os == 'macOS'
         env:
           TAG: ${{ steps.meta.outputs.tag }}
+          LABEL: ${{ matrix.label }}
+          RUST_TARGET: ${{ matrix.rust_target }}
         run: |
-          scripts/bundle-macos.sh --release --dmg --version "${TAG#v}"
+          scripts/bundle-macos.sh --release --dmg --version "${TAG#v}" --target "$RUST_TARGET"
           mkdir -p dist
-          cp build/MarkVerse-macos.zip "dist/MarkVerse-${TAG}-macos-arm64.zip"
-          cp build/MarkVerse-macos.dmg "dist/MarkVerse-${TAG}-macos-arm64.dmg"
+          cp build/MarkVerse-macos.zip "dist/MarkVerse-${TAG}-${LABEL}.zip"
+          cp build/MarkVerse-macos.dmg "dist/MarkVerse-${TAG}-${LABEL}.dmg"
       - name: Build and bundle Windows release
         if: runner.os == 'Windows'
         shell: pwsh

@@ -6,6 +6,7 @@ preview=0
 profile=debug
 build_dmg=1
 skip_build=0
+target_triple=""
 version_override=${MARKVERSE_VERSION:-}
 
 while [ $# -gt 0 ]; do
@@ -15,6 +16,14 @@ while [ $# -gt 0 ]; do
         --dmg) build_dmg=1; shift ;;
         --no-dmg) build_dmg=0; shift ;;
         --skip-build) skip_build=1; shift ;;
+        --target)
+            if [ $# -lt 2 ]; then
+                printf 'Missing value for --target\n' >&2
+                exit 2
+            fi
+            target_triple=$2
+            shift 2
+            ;;
         --version)
             if [ $# -lt 2 ]; then
                 printf 'Missing value for --version\n' >&2
@@ -51,18 +60,49 @@ if [ -z "$app_version" ]; then
     app_version=0.1.0
 fi
 
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
+
+target_dir="$repo_dir/target/$profile"
+if [ -n "$target_triple" ]; then
+    target_dir="$repo_dir/target/$target_triple/$profile"
+fi
+
 if [ "$skip_build" = 0 ]; then
-    if [ "$profile" = release ]; then
+    if [ -n "$target_triple" ]; then
+        if [ "$profile" = release ]; then
+            cargo build --locked --release --target "$target_triple" --bin markverse
+        else
+            cargo build --locked --target "$target_triple" --bin markverse
+        fi
+    elif [ "$profile" = release ]; then
         cargo build --locked --release --bin markverse
     else
         cargo build --locked --bin markverse
     fi
 fi
 
-binary_path="$repo_dir/target/$profile/markverse"
+binary_path="$target_dir/markverse"
 if [ ! -f "$binary_path" ]; then
     printf 'Error: Binary not found at %s (omit --skip-build to compile it)\n' "$binary_path" >&2
     exit 1
+fi
+
+if [ -n "$target_triple" ] && command -v lipo >/dev/null 2>&1; then
+    expected_arch=""
+    case "$target_triple" in
+        x86_64-apple-darwin) expected_arch="x86_64" ;;
+        aarch64-apple-darwin) expected_arch="arm64" ;;
+    esac
+    if [ -n "$expected_arch" ]; then
+        actual_archs=$(lipo -archs "$binary_path" 2>/dev/null || true)
+        case " $actual_archs " in
+            *" $expected_arch "*) ;;
+            *)
+                printf 'Error: Expected Mach-O arch %s for %s, got: %s\n' "$expected_arch" "$binary_path" "$actual_archs" >&2
+                exit 1
+                ;;
+        esac
+    fi
 fi
 
 name=MarkVerse
@@ -157,9 +197,15 @@ plutil -lint "$bundle/Contents/Info.plist"
 
 appex="$bundle/Contents/PlugIns/MarkVerseQuickLook.appex"
 if [ "$preview" = 0 ] && command -v swiftc >/dev/null 2>&1; then
-    ql_lib="$repo_dir/target/$profile/libmarkverse_macos_quicklook.a"
+    ql_lib="$target_dir/libmarkverse_macos_quicklook.a"
     if [ "$skip_build" = 0 ] || [ ! -f "$ql_lib" ]; then
-        if [ "$profile" = release ]; then
+        if [ -n "$target_triple" ]; then
+            if [ "$profile" = release ]; then
+                cargo build --locked --release --target "$target_triple" -p markverse-macos-quicklook
+            else
+                cargo build --locked --target "$target_triple" -p markverse-macos-quicklook
+            fi
+        elif [ "$profile" = release ]; then
             cargo build --locked --release -p markverse-macos-quicklook
         else
             cargo build --locked -p markverse-macos-quicklook
@@ -181,19 +227,41 @@ if [ "$preview" = 0 ] && command -v swiftc >/dev/null 2>&1; then
     if [ "$profile" = release ]; then
         swift_opt="-O"
     fi
-    swiftc \
-        "$swift_opt" \
-        -parse-as-library \
-        -application-extension \
-        -import-objc-header "$repo_dir/macos/QuickLookExtension/MarkVerseQuickLook.h" \
-        "$repo_dir/macos/QuickLookExtension/PreviewProvider.swift" \
-        -L "$repo_dir/target/$profile" \
-        -lmarkverse_macos_quicklook \
-        -framework Foundation \
-        -framework Quartz \
-        -framework UniformTypeIdentifiers \
-        -Xlinker -e -Xlinker _NSExtensionMain \
-        -o "$appex/Contents/MacOS/MarkVerseQuickLook"
+    swift_target=""
+    case "$target_triple" in
+        x86_64-apple-darwin) swift_target="x86_64-apple-macos${MACOSX_DEPLOYMENT_TARGET}" ;;
+        aarch64-apple-darwin) swift_target="arm64-apple-macos${MACOSX_DEPLOYMENT_TARGET}" ;;
+    esac
+    if [ -n "$swift_target" ]; then
+        swiftc \
+            -target "$swift_target" \
+            "$swift_opt" \
+            -parse-as-library \
+            -application-extension \
+            -import-objc-header "$repo_dir/macos/QuickLookExtension/MarkVerseQuickLook.h" \
+            "$repo_dir/macos/QuickLookExtension/PreviewProvider.swift" \
+            -L "$target_dir" \
+            -lmarkverse_macos_quicklook \
+            -framework Foundation \
+            -framework Quartz \
+            -framework UniformTypeIdentifiers \
+            -Xlinker -e -Xlinker _NSExtensionMain \
+            -o "$appex/Contents/MacOS/MarkVerseQuickLook"
+    else
+        swiftc \
+            "$swift_opt" \
+            -parse-as-library \
+            -application-extension \
+            -import-objc-header "$repo_dir/macos/QuickLookExtension/MarkVerseQuickLook.h" \
+            "$repo_dir/macos/QuickLookExtension/PreviewProvider.swift" \
+            -L "$target_dir" \
+            -lmarkverse_macos_quicklook \
+            -framework Foundation \
+            -framework Quartz \
+            -framework UniformTypeIdentifiers \
+            -Xlinker -e -Xlinker _NSExtensionMain \
+            -o "$appex/Contents/MacOS/MarkVerseQuickLook"
+    fi
     chmod +x "$appex/Contents/MacOS/MarkVerseQuickLook"
 fi
 
