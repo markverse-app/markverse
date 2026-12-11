@@ -67,21 +67,41 @@ pub fn parse_global_hotkey(binding: &str) -> Result<ParsedHotkey, String> {
     let mut win = false;
     let mut key_token: Option<String> = None;
 
-    for raw in trimmed.split('-') {
-        let tok = raw.trim().to_ascii_lowercase();
-        if tok.is_empty() {
-            continue;
+    // Handle trailing `-` key (e.g. `"ctrl--"` or `"ctrl-alt--"`), matching
+    // `preferences::format_shortcut_display`.
+    let mod_source = if let Some(prefix) = trimmed.strip_suffix("--") {
+        if prefix.is_empty() || prefix.ends_with('-') {
+            return Err(format!("invalid shortcut '{binding}'"));
         }
-        match tok.as_str() {
-            "ctrl" | "control" => ctrl = true,
-            "alt" | "option" => alt = true,
-            "shift" => shift = true,
-            "cmd" | "super" | "win" | "meta" => win = true,
-            _ => {
-                if key_token.is_some() {
-                    return Err(format!("multiple key tokens in '{binding}'"));
+        key_token = Some("-".to_owned());
+        prefix
+    } else if trimmed == "-" {
+        key_token = Some("-".to_owned());
+        ""
+    } else {
+        if trimmed.starts_with('-') || trimmed.ends_with('-') {
+            return Err(format!("invalid shortcut '{binding}'"));
+        }
+        trimmed
+    };
+
+    if !mod_source.is_empty() {
+        for raw in mod_source.split('-') {
+            let tok = raw.trim().to_ascii_lowercase();
+            if tok.is_empty() {
+                return Err(format!("invalid shortcut '{binding}'"));
+            }
+            match tok.as_str() {
+                "ctrl" | "control" => ctrl = true,
+                "alt" | "option" => alt = true,
+                "shift" => shift = true,
+                "cmd" | "super" | "win" | "meta" => win = true,
+                _ => {
+                    if key_token.is_some() {
+                        return Err(format!("multiple key tokens in '{binding}'"));
+                    }
+                    key_token = Some(tok);
                 }
-                key_token = Some(tok);
             }
         }
     }
@@ -818,80 +838,84 @@ pub fn probe_occupied_hotkeys(
     bindings: &[String],
     ignore_own_hotkey: Option<&str>,
 ) -> std::collections::HashSet<String> {
-    let mut occupied = std::collections::HashSet::new();
-    let ignore_parsed = ignore_own_hotkey.and_then(|s| parse_global_hotkey(s).ok());
-
-    #[cfg(target_os = "windows")]
-    {
-        use windows::Win32::UI::Input::KeyboardAndMouse::{
-            HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
-            RegisterHotKey, UnregisterHotKey,
-        };
-        const PROBE_ID: i32 = 0x7F00;
-        for raw in bindings {
-            let Ok(hk) = parse_global_hotkey(raw) else {
-                continue;
-            };
-            if ignore_parsed == Some(hk) {
-                continue;
-            }
-            let mut mods = MOD_NOREPEAT;
-            if hk.ctrl {
-                mods |= MOD_CONTROL;
-            }
-            if hk.alt {
-                mods |= MOD_ALT;
-            }
-            if hk.shift {
-                mods |= MOD_SHIFT;
-            }
-            if hk.win {
-                mods |= MOD_WIN;
-            }
-            // SAFETY: Thread-scoped transient hotkey probe, immediately unregistered on success.
-            let free = unsafe {
-                match RegisterHotKey(None, PROBE_ID, HOT_KEY_MODIFIERS(mods.0), hk.vk) {
-                    Ok(()) => {
-                        let _ = UnregisterHotKey(None, PROBE_ID);
-                        true
-                    }
-                    Err(_) => false,
-                }
-            };
-            if !free {
-                occupied.insert(raw.trim().to_ascii_lowercase());
-            }
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        const MAC_RESERVED: &[&str] = &[
-            "cmd-space",
-            "ctrl-space",
-            "cmd-tab",
-            "cmd-shift-3",
-            "cmd-shift-4",
-            "cmd-shift-5",
-            "cmd-ctrl-q",
-        ];
-        for raw in bindings {
-            let norm = raw.trim().to_ascii_lowercase();
-            if ignore_parsed.is_some() && parse_global_hotkey(&norm).ok() == ignore_parsed {
-                continue;
-            }
-            if MAC_RESERVED.contains(&norm.as_str()) {
-                occupied.insert(norm);
-            }
-        }
-    }
-
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
-        let _ = (bindings, ignore_parsed);
+        let _ = (bindings, ignore_own_hotkey);
+        std::collections::HashSet::new()
     }
 
-    occupied
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        let mut occupied = std::collections::HashSet::new();
+        let ignore_parsed = ignore_own_hotkey.and_then(|s| parse_global_hotkey(s).ok());
+
+        #[cfg(target_os = "windows")]
+        {
+            use windows::Win32::UI::Input::KeyboardAndMouse::{
+                HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
+                RegisterHotKey, UnregisterHotKey,
+            };
+            const PROBE_ID: i32 = 0x7F00;
+            for raw in bindings {
+                let Ok(hk) = parse_global_hotkey(raw) else {
+                    continue;
+                };
+                if ignore_parsed == Some(hk) {
+                    continue;
+                }
+                let mut mods = MOD_NOREPEAT;
+                if hk.ctrl {
+                    mods |= MOD_CONTROL;
+                }
+                if hk.alt {
+                    mods |= MOD_ALT;
+                }
+                if hk.shift {
+                    mods |= MOD_SHIFT;
+                }
+                if hk.win {
+                    mods |= MOD_WIN;
+                }
+                // SAFETY: Thread-scoped transient hotkey probe, immediately unregistered on success.
+                let free = unsafe {
+                    match RegisterHotKey(None, PROBE_ID, HOT_KEY_MODIFIERS(mods.0), hk.vk) {
+                        Ok(()) => {
+                            let _ = UnregisterHotKey(None, PROBE_ID);
+                            true
+                        }
+                        Err(_) => false,
+                    }
+                };
+                if !free {
+                    occupied.insert(raw.trim().to_ascii_lowercase());
+                }
+            }
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            const MAC_RESERVED: &[&str] = &[
+                "cmd-space",
+                "ctrl-space",
+                "cmd-tab",
+                "cmd-shift-3",
+                "cmd-shift-4",
+                "cmd-shift-5",
+                "cmd-ctrl-q",
+            ];
+            for raw in bindings {
+                let norm = raw.trim().to_ascii_lowercase();
+                if ignore_parsed.is_some() && parse_global_hotkey(&norm).ok() == ignore_parsed {
+                    continue;
+                }
+                if MAC_RESERVED.contains(&norm.as_str()) {
+                    occupied.insert(norm);
+                }
+            }
+        }
+
+        occupied
+    }
 }
 
 #[cfg(test)]
@@ -911,12 +935,28 @@ mod tests {
         let hk3 = parse_global_hotkey("f9").unwrap();
         assert!(!hk3.ctrl && !hk3.alt && !hk3.shift && !hk3.win);
         assert_eq!(hk3.vk, 0x78);
+
+        let hk_minus = parse_global_hotkey("ctrl-alt--").unwrap();
+        assert!(hk_minus.ctrl && hk_minus.alt && !hk_minus.shift && !hk_minus.win);
+        assert_eq!(hk_minus.vk, 0xBD);
+
+        let hk_ctrl_minus = parse_global_hotkey("ctrl--").unwrap();
+        assert!(
+            hk_ctrl_minus.ctrl && !hk_ctrl_minus.alt && !hk_ctrl_minus.shift && !hk_ctrl_minus.win
+        );
+        assert_eq!(hk_ctrl_minus.vk, 0xBD);
     }
 
     #[test]
     fn parse_global_hotkey_rejects_unmodified_typing_keys_and_invalid() {
         assert!(parse_global_hotkey("").is_err());
         assert!(parse_global_hotkey("m").is_err());
+        assert!(parse_global_hotkey("-").is_err());
+        assert!(parse_global_hotkey("--").is_err());
+        assert!(parse_global_hotkey("ctrl-").is_err());
+        assert!(parse_global_hotkey("ctrl---").is_err());
+        assert!(parse_global_hotkey("ctrl--m").is_err());
+        assert!(parse_global_hotkey("ctrl-a--").is_err());
         assert!(parse_global_hotkey("ctrl-alt").is_err());
         assert!(parse_global_hotkey("ctrl-alt-unknownkey").is_err());
     }
