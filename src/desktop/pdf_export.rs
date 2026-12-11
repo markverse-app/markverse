@@ -227,9 +227,10 @@ fn run_command_with_timeout(
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    if let Some(h) = stderr_handle {
-                        let _ = h.join();
-                    }
+                    // Detach `stderr_handle` rather than joining so grandchild processes
+                    // holding an inherited stderr pipe (e.g. Chromium helpers on Windows)
+                    // cannot block returning the timeout error.
+                    drop(stderr_handle);
                     return Err(io::Error::new(io::ErrorKind::TimedOut, timeout_msg));
                 }
                 let remaining = deadline.saturating_duration_since(Instant::now());
@@ -463,14 +464,14 @@ mod tests {
     fn command_timeout_kills_hung_subprocess() {
         #[cfg(unix)]
         let mut cmd = {
-            let mut c = Command::new("/bin/sh");
-            c.args(["-c", "sleep 10"]);
+            let mut c = Command::new("sleep");
+            c.arg("10");
             c
         };
         #[cfg(windows)]
         let mut cmd = {
-            let mut c = Command::new("cmd");
-            c.args(["/C", "ping -n 10 127.0.0.1 >NUL"]);
+            let mut c = Command::new("ping");
+            c.args(["-n", "10", "127.0.0.1"]);
             c
         };
 
