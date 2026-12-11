@@ -955,6 +955,7 @@ define_strings!(
     err_pdf_temp_url,
     err_pdf_timeout,
     err_pdf_failed,
+    err_pdf_file_in_use,
     err_recovery_no_dir,
     err_recovery_closing,
     err_recovery_secondary_window,
@@ -973,6 +974,8 @@ define_strings!(
     err_inline_ai_empty,
     // Export
     export_toc_title,
+    ql_remote_image_hint,
+    ql_local_image_hint,
     // Theme Family Names
     theme_paper,
     theme_warm,

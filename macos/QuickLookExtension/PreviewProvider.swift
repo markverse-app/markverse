@@ -17,11 +17,13 @@ final class PreviewProvider: QLPreviewProvider, QLPreviewingController {
         let title = fileURL.deletingPathExtension().lastPathComponent
         let baseDir = fileURL.deletingLastPathComponent().path
         let isDark: UInt8 = Self.isSystemDarkMode() ? 1 : 0
+        let preferredLang = Locale.preferredLanguages.first ?? "en"
 
         let htmlData = Self.renderHTML(
             title: title,
             markdown: markdown,
             baseDir: baseDir,
+            lang: preferredLang,
             dark: isDark
         )
 
@@ -53,11 +55,13 @@ final class PreviewProvider: QLPreviewProvider, QLPreviewingController {
         title: String,
         markdown: String,
         baseDir: String,
+        lang: String,
         dark: UInt8
     ) -> Data {
         let titleBytes = Array(title.utf8)
         let mdBytes = Array(markdown.utf8)
         let baseDirBytes = Array(baseDir.utf8)
+        let langBytes = Array(lang.utf8)
 
         var outPtr: UnsafeMutablePointer<UInt8>?
         var outLen: Int = 0
@@ -65,17 +69,21 @@ final class PreviewProvider: QLPreviewProvider, QLPreviewingController {
         let rc: Int32 = titleBytes.withUnsafeBufferPointer { titleBuf in
             mdBytes.withUnsafeBufferPointer { mdBuf in
                 baseDirBytes.withUnsafeBufferPointer { dirBuf in
-                    markverse_ql_render_html(
-                        titleBuf.baseAddress,
-                        titleBuf.count,
-                        mdBuf.baseAddress,
-                        mdBuf.count,
-                        dirBuf.baseAddress,
-                        dirBuf.count,
-                        dark,
-                        &outPtr,
-                        &outLen
-                    )
+                    langBytes.withUnsafeBufferPointer { langBuf in
+                        markverse_ql_render_html_localized(
+                            titleBuf.baseAddress,
+                            titleBuf.count,
+                            mdBuf.baseAddress,
+                            mdBuf.count,
+                            dirBuf.baseAddress,
+                            dirBuf.count,
+                            langBuf.baseAddress,
+                            langBuf.count,
+                            dark,
+                            &outPtr,
+                            &outLen
+                        )
+                    }
                 }
             }
         }

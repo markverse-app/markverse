@@ -14,7 +14,12 @@ impl Workbench {
         };
         let title = tab.name.clone();
         let source = tab.writer.read(c).editor.document.source().to_owned();
-        let mut html = crate::export::to_html(
+        let base_dir = tab
+            .path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(PathBuf::from);
+        let mut html = crate::desktop::pdf_export::build_export_html(
             &title,
             &source,
             crate::export::ExportTheme {
@@ -29,8 +34,11 @@ impl Workbench {
                 column: self.column.round() as u16,
                 language: self.prefs.language,
             },
+            p,
+            base_dir.as_deref(),
+            None,
         );
-        if let Some(dir) = tab.path.as_ref().and_then(|p| p.parent())
+        if let Some(dir) = base_dir.as_deref()
             && let Ok(base_url) = url::Url::from_directory_path(dir)
             && let Some(pos) = html.find("<head>")
         {
@@ -134,7 +142,7 @@ impl Workbench {
             self.dismiss(w, c);
             return;
         }
-        let default_name = format!("{}.html", title.trim_end_matches(".md"));
+        let default_name = format!("{}.html", crate::export::strip_markdown_extension(&title));
         let directory = tab
             .path
             .as_ref()
@@ -219,7 +227,7 @@ impl Workbench {
             language: self.prefs.language,
         };
         let pdf_config = self.pdf_export_config;
-        let stem = title.trim_end_matches(".markdown").trim_end_matches(".md");
+        let stem = crate::export::strip_markdown_extension(&title);
         let default_name = format!("{stem}.pdf");
         let directory = base_dir
             .clone()
@@ -249,7 +257,12 @@ impl Workbench {
                         base_dir.as_deref(),
                         Some(pdf_config),
                     );
-                    crate::desktop::pdf_export::export_pdf_to_path(&html, &dest).map(|()| dest)
+                    crate::desktop::pdf_export::export_pdf_to_path(
+                        &html,
+                        &dest,
+                        export_theme.language,
+                    )
+                    .map(|()| dest)
                 });
                 let result = worker.await;
                 let _ = this.update_in(c, |s, w, c| match result {

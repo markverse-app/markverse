@@ -87,31 +87,116 @@ fn highlight_code_html(language: &str, code: &str, dark: bool) -> Option<String>
     Some(out)
 }
 
+fn preprocess_mermaid_source(source: &str) -> String {
+    fn visual_units(s: &str) -> f32 {
+        s.chars()
+            .map(|c| if c.is_ascii() { 0.55 } else { 1.0 })
+            .sum()
+    }
+
+    fn wrap_diamond_label(inner: &str) -> String {
+        if inner.contains("<br") || inner.contains('\n') || visual_units(inner) <= 9.5 {
+            return inner.to_owned();
+        }
+        let chars: Vec<char> = inner.chars().collect();
+        let total = visual_units(inner);
+        let lines_needed = (total / 8.5).ceil().clamp(2.0, 3.0) as usize;
+        let target_per_line = total / lines_needed as f32;
+        let mut out = String::with_capacity(inner.len() + 16);
+        let mut cur_units = 0.0_f32;
+        let mut breaks = 0usize;
+        for (i, &ch) in chars.iter().enumerate() {
+            out.push(ch);
+            cur_units += if ch.is_ascii() { 0.55 } else { 1.0 };
+            let remaining = chars.len().saturating_sub(i + 1);
+            if breaks + 1 < lines_needed && cur_units >= target_per_line && remaining >= 2 {
+                out.push_str("<br/>");
+                cur_units = 0.0;
+                breaks += 1;
+            }
+        }
+        out
+    }
+
+    let mut out_lines = Vec::new();
+    for line in source.lines() {
+        // 1. Strip outer quotes on `|"..."|` pipe edge labels.
+        let mut rebuilt = String::with_capacity(line.len());
+        let mut rest = line;
+        while let Some(open) = rest.find("|\"") {
+            rebuilt.push_str(&rest[..open]);
+            let after_open = &rest[open + 2..];
+            if let Some(close) = after_open.find("\"|") {
+                let inner = &after_open[..close];
+                if !inner.contains('"') && !inner.contains('|') {
+                    rebuilt.push('|');
+                    rebuilt.push_str(inner);
+                    rebuilt.push('|');
+                    rest = &after_open[close + 2..];
+                    continue;
+                }
+            }
+            rebuilt.push_str("|\"");
+            rest = after_open;
+        }
+        rebuilt.push_str(rest);
+
+        // 2. Wrap long single-line diamond labels `{"..."}` (excluding `{{...}}` hexagons).
+        let mut wrapped = String::with_capacity(rebuilt.len());
+        let bytes = rebuilt.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            if bytes[i] == b'{'
+                && bytes.get(i + 1) == Some(&b'"')
+                && (i == 0 || bytes[i - 1] != b'{')
+            {
+                let after = &rebuilt[i + 2..];
+                if let Some(close) = after.find("\"}") {
+                    let inner = &after[..close];
+                    if !inner.contains('"') {
+                        wrapped.push_str("{\"");
+                        wrapped.push_str(&wrap_diamond_label(inner));
+                        wrapped.push_str("\"}");
+                        i += 2 + close + 2;
+                        continue;
+                    }
+                }
+            }
+            let ch = rebuilt[i..].chars().next().unwrap();
+            wrapped.push(ch);
+            i += ch.len_utf8();
+        }
+        out_lines.push(wrapped);
+    }
+    out_lines.join("\n")
+}
+
 fn render_mermaid_svg_html(code: &str, dark: bool) -> Option<String> {
     let trimmed = code.trim();
     if trimmed.is_empty() || trimmed.len() > 64 * 1024 {
         return None;
     }
-    let parsed = parse_mermaid_strict(trimmed).ok()?;
+    let normalized = preprocess_mermaid_source(trimmed);
+    let parsed = parse_mermaid_strict(&normalized).ok()?;
     let mut theme = MermaidTheme::modern();
     theme.font_family =
         "\"PingFang SC\", \"Hiragino Sans GB\", -apple-system, \"Helvetica Neue\", sans-serif"
             .to_owned();
     theme.background = "transparent".to_owned();
     if dark {
-        theme.primary_color = hex_rgb(0x27272e);
-        theme.primary_border_color = hex_rgb(0x464652);
-        theme.primary_text_color = hex_rgb(0xe4e4e7);
-        theme.line_color = hex_rgb(0xa1a1aa);
-        theme.secondary_color = hex_rgb(0x232329);
-        theme.tertiary_color = hex_rgb(0x2a2a32);
+        theme.primary_color = hex_rgb(0x1b1c20);
+        theme.primary_border_color = hex_rgb(0x30323a);
+        theme.primary_text_color = hex_rgb(0xdcdce0);
+        theme.line_color = hex_rgb(0x9799a3);
+        theme.secondary_color = hex_rgb(0x151619);
+        theme.tertiary_color = hex_rgb(0x26282e);
     } else {
-        theme.primary_color = hex_rgb(0xf5f3ef);
-        theme.primary_border_color = hex_rgb(0xd4cfc5);
-        theme.primary_text_color = hex_rgb(0x1e1d1a);
-        theme.line_color = hex_rgb(0x6b675f);
-        theme.secondary_color = hex_rgb(0xfdfcfa);
-        theme.tertiary_color = hex_rgb(0xefece6);
+        theme.primary_color = hex_rgb(0xf7f7f8);
+        theme.primary_border_color = hex_rgb(0xe4e4e7);
+        theme.primary_text_color = hex_rgb(0x18181b);
+        theme.line_color = hex_rgb(0x676770);
+        theme.secondary_color = hex_rgb(0xffffff);
+        theme.tertiary_color = hex_rgb(0xededf0);
     }
     let mut layout = compute_layout(&parsed.graph, &theme, &LayoutConfig::default());
     // Polish LR flowchart edges so arrows attach cleanly to the vertical center
@@ -139,32 +224,33 @@ fn render_mermaid_svg_html(code: &str, dark: bool) -> Option<String> {
     Some(render_svg(&layout, &theme, &LayoutConfig::default()))
 }
 
-fn export_theme_for_appearance(dark: bool) -> ExportTheme {
+fn export_theme_for_appearance(dark: bool, language: UiLanguage) -> ExportTheme {
+    // Matches the main app's signature Paper theme (vermilion terracotta accent).
     if dark {
         ExportTheme {
-            paper: 0x18181b,
-            rail: 0x222227,
-            edge: 0x35353d,
-            ink: 0xe4e4e7,
-            muted: 0x9b9ba6,
-            accent: 0x7aa2f7,
+            paper: 0x151619,
+            rail: 0x1b1c20,
+            edge: 0x30323a,
+            ink: 0xdcdce0,
+            muted: 0x9799a3,
+            accent: 0xe06d49,
             dark: true,
             serif: false,
             column: 760,
-            language: UiLanguage::ZhCn,
+            language,
         }
     } else {
         ExportTheme {
-            paper: 0xfdfcfa,
-            rail: 0xf5f3ef,
-            edge: 0xe6e2da,
-            ink: 0x1e1d1a,
-            muted: 0x6b675f,
-            accent: 0x2d4f7c,
+            paper: 0xffffff,
+            rail: 0xf7f7f8,
+            edge: 0xe4e4e7,
+            ink: 0x18181b,
+            muted: 0x676770,
+            accent: 0xc25431,
             dark: false,
             serif: false,
             column: 760,
-            language: UiLanguage::ZhCn,
+            language,
         }
     }
 }
@@ -176,6 +262,18 @@ pub fn render_quicklook_html(
     base_dir: Option<&Path>,
     dark: bool,
 ) -> String {
+    render_quicklook_html_with_lang(title, markdown, base_dir, dark, UiLanguage::En)
+}
+
+/// Render Markdown into a self-contained HTML5 document tailored for macOS Quick Look
+/// using an explicit UI language for localized labels and sandbox image notices.
+pub fn render_quicklook_html_with_lang(
+    title: &str,
+    markdown: &str,
+    base_dir: Option<&Path>,
+    dark: bool,
+    language: UiLanguage,
+) -> String {
     let bounded = if markdown.len() > MAX_QUICKLOOK_BYTES {
         let mut end = MAX_QUICKLOOK_BYTES;
         while end > 0 && !markdown.is_char_boundary(end) {
@@ -186,7 +284,7 @@ pub fn render_quicklook_html(
         markdown
     };
 
-    let theme = export_theme_for_appearance(dark);
+    let theme = export_theme_for_appearance(dark, language);
     let hl = |lang: &str, code: &str| highlight_code_html(lang, code, dark);
     let mermaid = |code: &str| render_mermaid_svg_html(code, dark);
 
@@ -238,23 +336,22 @@ pub fn render_quicklook_html(
     html
 }
 
-/// C-ABI entry point invoked by `PreviewProvider.swift`.
-///
-/// On success, writes a heap-allocated UTF-8 HTML buffer into `*out_ptr` / `*out_len`
-/// and returns `0`. The caller must release the buffer via [`markverse_ql_free_buffer`].
+/// C-ABI entry point invoked by `PreviewProvider.swift` with explicit BCP-47 locale.
 ///
 /// # Safety
-/// - `title_ptr`, `md_ptr`, and `base_dir_ptr` (when non-null) must be valid for their
-///   respective lengths.
+/// - `title_ptr`, `md_ptr`, `base_dir_ptr`, and `lang_ptr` (when non-null) must be valid
+///   for their respective lengths.
 /// - `out_ptr` and `out_len` must be valid, writable, non-null pointers.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn markverse_ql_render_html(
+pub unsafe extern "C" fn markverse_ql_render_html_localized(
     title_ptr: *const u8,
     title_len: usize,
     md_ptr: *const u8,
     md_len: usize,
     base_dir_ptr: *const u8,
     base_dir_len: usize,
+    lang_ptr: *const u8,
+    lang_len: usize,
     dark: u8,
     out_ptr: *mut *mut u8,
     out_len: *mut usize,
@@ -282,8 +379,17 @@ pub unsafe extern "C" fn markverse_ql_render_html(
             let bytes = unsafe { slice::from_raw_parts(base_dir_ptr, base_dir_len) };
             std::str::from_utf8(bytes).ok()
         };
+        let language = if lang_ptr.is_null() || lang_len == 0 {
+            UiLanguage::En
+        } else {
+            let bytes = unsafe { slice::from_raw_parts(lang_ptr, lang_len) };
+            std::str::from_utf8(bytes)
+                .ok()
+                .and_then(UiLanguage::parse)
+                .unwrap_or(UiLanguage::En)
+        };
         let base_dir = base_dir_str.map(Path::new);
-        render_quicklook_html(title, markdown, base_dir, dark != 0)
+        render_quicklook_html_with_lang(title, markdown, base_dir, dark != 0, language)
     });
 
     match result {
@@ -299,6 +405,41 @@ pub unsafe extern "C" fn markverse_ql_render_html(
             0
         }
         Err(_) => -2,
+    }
+}
+
+/// Backward-compatible C-ABI entry point defaulting to English locale.
+///
+/// # Safety
+/// - `title_ptr`, `md_ptr`, and `base_dir_ptr` (when non-null) must be valid for their
+///   respective lengths.
+/// - `out_ptr` and `out_len` must be valid, writable, non-null pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn markverse_ql_render_html(
+    title_ptr: *const u8,
+    title_len: usize,
+    md_ptr: *const u8,
+    md_len: usize,
+    base_dir_ptr: *const u8,
+    base_dir_len: usize,
+    dark: u8,
+    out_ptr: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
+    unsafe {
+        markverse_ql_render_html_localized(
+            title_ptr,
+            title_len,
+            md_ptr,
+            md_len,
+            base_dir_ptr,
+            base_dir_len,
+            std::ptr::null(),
+            0,
+            dark,
+            out_ptr,
+            out_len,
+        )
     }
 }
 
@@ -366,7 +507,60 @@ mod tests {
         };
         unsafe { markverse_ql_free_buffer(out_ptr, out_len) };
 
-        assert!(html.contains("#18181b"));
+        assert!(html.contains("#151619"));
+        assert!(html.contains("#e06d49"));
         assert!(html.contains("<strong>world</strong>"));
+    }
+
+    #[test]
+    fn renders_paper_terracotta_accent_and_localized_ffi_locale() {
+        let light = render_quicklook_html_with_lang(
+            "demo",
+            "![Photo](https://example.com/a.png)\n",
+            None,
+            false,
+            UiLanguage::En,
+        );
+        assert!(light.contains("#c25431"));
+        assert!(light.contains("lang=\"en\""));
+        assert!(light.contains("Quick Look sandbox"));
+
+        let title = "zh-doc";
+        let md = "![封面](./cover.png)\n";
+        let lang = "zh-Hans-CN";
+        let mut out_ptr: *mut u8 = std::ptr::null_mut();
+        let mut out_len: usize = 0;
+
+        let rc = unsafe {
+            markverse_ql_render_html_localized(
+                title.as_ptr(),
+                title.len(),
+                md.as_ptr(),
+                md.len(),
+                std::ptr::null(),
+                0,
+                lang.as_ptr(),
+                lang.len(),
+                0,
+                &mut out_ptr,
+                &mut out_len,
+            )
+        };
+        assert_eq!(rc, 0);
+        let html = unsafe {
+            let bytes = slice::from_raw_parts(out_ptr, out_len);
+            std::str::from_utf8(bytes).unwrap().to_owned()
+        };
+        unsafe { markverse_ql_free_buffer(out_ptr, out_len) };
+        assert!(html.contains("lang=\"zh-CN\""));
+        assert!(html.contains("空格预览"));
+    }
+
+    #[test]
+    fn preprocess_mermaid_strips_quoted_edge_labels_and_wraps_long_diamonds() {
+        let src = "graph TD\n  A -->|\"是\"| B{\"这是一个很长很长的决策判断节点文本\"}\n";
+        let out = preprocess_mermaid_source(src);
+        assert!(out.contains("|是|"));
+        assert!(out.contains("<br/>"));
     }
 }

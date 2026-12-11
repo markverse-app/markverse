@@ -1,7 +1,10 @@
 //! Self-contained, theme-matched standalone HTML & print-ready PDF export for Markdown documents.
 use crate::{i18n, markdown, preferences::UiLanguage};
-use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Parser, Tag, TagEnd};
-use std::path::Path;
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum PdfPageSize {
@@ -113,6 +116,86 @@ fn escape_html(input: &str) -> String {
     out
 }
 
+/// Strip a trailing Markdown filename extension (`.md`, `.markdown`, `.mdown`,
+/// `.mkd`, `.mdx`, case-insensitively) for export titles and default filenames.
+pub fn strip_markdown_extension(name: &str) -> &str {
+    const EXTS: &[&str] = &[".markdown", ".mdown", ".mkd", ".mdx", ".md"];
+    for ext in EXTS {
+        if name.len() > ext.len()
+            && let Some(idx) = name.len().checked_sub(ext.len())
+            && name.is_char_boundary(idx)
+            && name[idx..].eq_ignore_ascii_case(ext)
+        {
+            return &name[..idx];
+        }
+    }
+    name
+}
+
+fn split_highlight(text: &str) -> Option<(&str, &str, &str)> {
+    let mut from = 0;
+    while let Some(open) = text[from..].find("==").map(|i| from + i) {
+        let inner_start = open + 2;
+        let rest = &text[inner_start..];
+        if let Some(close) = rest.find('=') {
+            let inner = &rest[..close];
+            if rest[close..].starts_with("==")
+                && !inner.is_empty()
+                && !inner.starts_with(char::is_whitespace)
+                && !inner.ends_with(char::is_whitespace)
+            {
+                let end = inner_start + close + 2;
+                return Some((&text[..open], inner, &text[end..]));
+            }
+        }
+        from = open + 1;
+    }
+    None
+}
+
+fn push_text_with_highlights(out: &mut String, plain_out: Option<&mut String>, text: &str) {
+    let mut rest = text;
+    let mut plain_acc = plain_out;
+    while let Some((before, inner, after)) = split_highlight(rest) {
+        if !before.is_empty() {
+            out.push_str(&escape_html(before));
+            if let Some(p) = plain_acc.as_deref_mut() {
+                p.push_str(before);
+            }
+        }
+        out.push_str("<mark>");
+        out.push_str(&escape_html(inner));
+        out.push_str("</mark>");
+        if let Some(p) = plain_acc.as_deref_mut() {
+            p.push_str(inner);
+        }
+        rest = after;
+    }
+    if !rest.is_empty() {
+        out.push_str(&escape_html(rest));
+        if let Some(p) = plain_acc {
+            p.push_str(rest);
+        }
+    }
+}
+
+fn sanitize_footnote_id(label: &str) -> String {
+    let slug = markdown::github_heading_slug(label);
+    if !slug.is_empty() {
+        return slug;
+    }
+    let mut out = String::with_capacity(label.len() * 2);
+    for byte in label.as_bytes() {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{byte:02x}");
+    }
+    if out.is_empty() {
+        "note".to_owned()
+    } else {
+        out
+    }
+}
+
 /// Render a Markdown document into a complete, offline-ready HTML5 file with
 /// MarkVerse's active theme colors, responsive table of contents and print styles.
 pub fn to_html(title: &str, source: &str, theme: ExportTheme) -> String {
@@ -139,18 +222,36 @@ pub fn to_html_with_options(
         theme.dark = false;
     }
 
+    let t = i18n::t(theme.language);
     let mut body = String::with_capacity(source.len() * 2);
     let mut toc: Vec<(u8, String, String)> = Vec::new();
-    let mut heading_open: Option<(u8, String)> = None;
+    let mut heading_open: Option<(u8, usize)> = None;
     let mut heading_text = String::new();
+    let mut heading_count = 0usize;
+    let mut seen_slugs: HashMap<String, usize> = HashMap::new();
+    let mut used_ids: HashSet<String> = HashSet::new();
+    let mut in_metadata_block = false;
     let mut in_code_block: Option<String> = None;
     let mut code_buf = String::new();
     let mut in_image: Option<(String, String, String)> = None;
     let mut alignments: Vec<Alignment> = Vec::new();
     let mut in_table_head = false;
     let mut col_idx = 0usize;
+    let mut footnote_order: Vec<String> = Vec::new();
+    let mut footnote_nums: HashMap<String, usize> = HashMap::new();
+    let mut footnote_ref_counts: HashMap<String, usize> = HashMap::new();
+    let mut footnote_defs: HashMap<String, String> = HashMap::new();
+    let mut footnote_def_order: Vec<String> = Vec::new();
+    let mut active_footnote: Option<(String, String)> = None;
 
-    for event in Parser::new_ext(source, markdown::options()) {
+    let parser_opts = markdown::options() | Options::ENABLE_FOOTNOTES;
+    for event in Parser::new_ext(source, parser_opts) {
+        if in_metadata_block {
+            if matches!(event, Event::End(TagEnd::MetadataBlock(_))) {
+                in_metadata_block = false;
+            }
+            continue;
+        }
         if let Some(lang) = &in_code_block {
             match event {
                 Event::Text(text) => code_buf.push_str(&text),
@@ -202,9 +303,9 @@ pub fn to_html_with_options(
                             src.rsplit('/').next().unwrap_or(src)
                         };
                         let hint = if src.starts_with("http://") || src.starts_with("https://") {
-                            "网络图片在空格预览中受沙盒限制无法加载，点击右上角「通过 MarkVerse 打开」查看"
+                            t.ql_remote_image_hint
                         } else {
-                            "本地关联图片在空格预览沙盒中暂不可读，点击右上角「通过 MarkVerse 打开」查看"
+                            t.ql_local_image_hint
                         };
                         body.push_str(&format!(
                             "<figure class=\"ql-img-placeholder\"><span class=\"ql-img-badge\">IMG</span><span class=\"ql-img-text\"><strong>{}</strong><small>{}</small></span></figure>",
@@ -226,6 +327,15 @@ pub fn to_html_with_options(
         }
         match event {
             Event::Start(tag) => match tag {
+                Tag::MetadataBlock(_) => {
+                    in_metadata_block = true;
+                }
+                Tag::FootnoteDefinition(label) => {
+                    if active_footnote.is_none() {
+                        let saved_body = std::mem::take(&mut body);
+                        active_footnote = Some((label.into_string(), saved_body));
+                    }
+                }
                 Tag::Paragraph => body.push_str("<p>"),
                 Tag::Heading { level, .. } => {
                     let n = match level {
@@ -236,9 +346,7 @@ pub fn to_html_with_options(
                         HeadingLevel::H5 => 5,
                         HeadingLevel::H6 => 6,
                     };
-                    let id = format!("section-{}", toc.len() + 1);
-                    body.push_str(&format!("<h{n} id=\"{id}\">"));
-                    heading_open = Some((n, id));
+                    heading_open = Some((n, body.len()));
                     heading_text.clear();
                 }
                 Tag::BlockQuote(_) => body.push_str("<blockquote>"),
@@ -311,11 +419,42 @@ pub fn to_html_with_options(
                 _ => {}
             },
             Event::End(tag) => match tag {
+                TagEnd::FootnoteDefinition => {
+                    if let Some((label, saved_body)) = active_footnote.take() {
+                        let rendered = std::mem::replace(&mut body, saved_body);
+                        if !footnote_defs.contains_key(&label) {
+                            footnote_def_order.push(label.clone());
+                        }
+                        footnote_defs.insert(label, rendered);
+                    }
+                }
                 TagEnd::Paragraph => body.push_str("</p>\n"),
                 TagEnd::Heading(_) => {
-                    if let Some((n, id)) = heading_open.take() {
+                    if let Some((n, start_idx)) = heading_open.take() {
+                        heading_count += 1;
+                        let base_slug = markdown::github_heading_slug(&heading_text);
+                        let base = if base_slug.is_empty() {
+                            format!("section-{heading_count}")
+                        } else {
+                            base_slug
+                        };
+                        let mut dup_idx = *seen_slugs
+                            .entry(base.clone())
+                            .and_modify(|c| *c += 1)
+                            .or_insert(0);
+                        let mut id = if dup_idx == 0 {
+                            base.clone()
+                        } else {
+                            format!("{base}-{dup_idx}")
+                        };
+                        while !used_ids.insert(id.clone()) {
+                            dup_idx += 1;
+                            id = format!("{base}-{dup_idx}");
+                        }
+                        let open_tag = format!("<h{n} id=\"{}\">", escape_html(&id));
+                        body.insert_str(start_idx, &open_tag);
                         body.push_str(&format!("</h{n}>\n"));
-                        if !heading_text.trim().is_empty() && n <= 3 {
+                        if !heading_text.trim().is_empty() && n <= 3 && active_footnote.is_none() {
                             toc.push((n, id, heading_text.trim().to_owned()));
                         }
                         heading_text.clear();
@@ -339,10 +478,12 @@ pub fn to_html_with_options(
                 _ => {}
             },
             Event::Text(text) => {
-                if heading_open.is_some() {
-                    heading_text.push_str(&text);
-                }
-                body.push_str(&escape_html(&text));
+                let heading_acc = if heading_open.is_some() {
+                    Some(&mut heading_text)
+                } else {
+                    None
+                };
+                push_text_with_highlights(&mut body, heading_acc, &text);
             }
             Event::Code(code) => {
                 if heading_open.is_some() {
@@ -351,6 +492,30 @@ pub fn to_html_with_options(
                 body.push_str("<code>");
                 body.push_str(&escape_html(&code));
                 body.push_str("</code>");
+            }
+            Event::FootnoteReference(label) => {
+                let label_str = label.into_string();
+                let num = if let Some(&existing) = footnote_nums.get(&label_str) {
+                    existing
+                } else {
+                    let next = footnote_order.len() + 1;
+                    footnote_order.push(label_str.clone());
+                    footnote_nums.insert(label_str.clone(), next);
+                    next
+                };
+                let occ = footnote_ref_counts
+                    .entry(label_str.clone())
+                    .and_modify(|c| *c += 1)
+                    .or_insert(1);
+                let safe_id = sanitize_footnote_id(&label_str);
+                let ref_id = if *occ == 1 {
+                    format!("fnref-{safe_id}")
+                } else {
+                    format!("fnref-{safe_id}-{occ}")
+                };
+                body.push_str(&format!(
+                    "<sup class=\"footnote-ref\" id=\"{ref_id}\"><a href=\"#fn-{safe_id}\">{num}</a></sup>"
+                ));
             }
             Event::InlineMath(math) => {
                 body.push_str(&latex_to_mathml(&math, false));
@@ -374,14 +539,62 @@ pub fn to_html_with_options(
         }
     }
 
-    let body = upgrade_callouts(body);
+    if let Some((label, saved_body)) = active_footnote.take() {
+        let rendered = std::mem::replace(&mut body, saved_body);
+        if !footnote_defs.contains_key(&label) {
+            footnote_def_order.push(label.clone());
+        }
+        footnote_defs.insert(label, rendered);
+    }
 
-    let t = i18n::t(theme.language);
+    let mut body = upgrade_callouts(body);
+
+    if !footnote_defs.is_empty() {
+        let mut ordered_labels: Vec<String> = Vec::with_capacity(footnote_defs.len());
+        let mut emitted: HashSet<String> = HashSet::new();
+        for label in &footnote_order {
+            if footnote_defs.contains_key(label) && emitted.insert(label.clone()) {
+                ordered_labels.push(label.clone());
+            }
+        }
+        for label in &footnote_def_order {
+            if emitted.insert(label.clone()) {
+                ordered_labels.push(label.clone());
+            }
+        }
+        if !ordered_labels.is_empty() {
+            body.push_str("\n<section class=\"footnotes\">\n<hr />\n<ol>\n");
+            for label in ordered_labels {
+                if let Some(def_html) = footnote_defs.get(&label) {
+                    let safe_id = sanitize_footnote_id(&label);
+                    let mut item_html = upgrade_callouts(def_html.clone());
+                    let backref = if footnote_ref_counts.contains_key(&label) {
+                        format!(
+                            " <a class=\"footnote-backref\" href=\"#fnref-{safe_id}\" aria-label=\"Back to reference\">↩</a>"
+                        )
+                    } else {
+                        String::new()
+                    };
+                    if !backref.is_empty() {
+                        if let Some(pos) = item_html.rfind("</p>") {
+                            item_html.insert_str(pos, &backref);
+                        } else {
+                            item_html.push_str(&backref);
+                        }
+                    }
+                    body.push_str(&format!("<li id=\"fn-{safe_id}\">{item_html}</li>\n"));
+                }
+            }
+            body.push_str("</ol>\n</section>\n");
+        }
+    }
+
     let toc_items_html: String = if toc.len() >= 2 {
         let mut items = String::new();
         for (level, id, label) in &toc {
             items.push_str(&format!(
-                "<li class=\"l{level}\"><a href=\"#{id}\">{}</a></li>",
+                "<li class=\"l{level}\"><a href=\"#{}\">{}</a></li>",
+                escape_html(id),
                 escape_html(label)
             ));
         }
@@ -419,7 +632,12 @@ pub fn to_html_with_options(
     } else {
         "-apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Microsoft YaHei UI\", \"Segoe UI\", sans-serif"
     };
-    let title_clean = escape_html(title.trim_end_matches(".md"));
+    let title_clean = escape_html(strip_markdown_extension(title));
+    let mark_bg = if theme.dark {
+        "rgba(235, 196, 52, 0.24)"
+    } else {
+        "rgba(245, 208, 66, 0.34)"
+    };
     let paper = hex(theme.paper);
     let rail = hex(theme.rail);
     let edge = hex(theme.edge);
@@ -502,6 +720,16 @@ h2 {{ font-size: 1.48em; margin: 1.8em 0 0.55em; }}
 h3 {{ font-size: 1.24em; margin: 1.5em 0 0.45em; }}
 p {{ margin: 0 0 1.05em; }}
 a {{ color: var(--accent); text-underline-offset: 3px; overflow-wrap: anywhere; }}
+mark {{ background: {mark_bg}; color: inherit; padding: 0.05em 0.28em; border-radius: 3px; }}
+sup.footnote-ref {{ font-size: 0.78em; line-height: 0; margin-left: 1px; }}
+sup.footnote-ref a {{ text-decoration: none; padding: 0 2px; }}
+.footnotes {{ margin-top: 2.4em; font-size: 0.9em; color: var(--muted); }}
+.footnotes hr {{ margin: 1.5em 0 1em; }}
+.footnotes ol {{ padding-left: 1.4em; margin: 0; }}
+.footnotes li {{ margin: 0.45em 0; }}
+.footnotes p {{ margin: 0 0 0.4em; }}
+.footnotes p:last-child {{ margin-bottom: 0; }}
+a.footnote-backref {{ text-decoration: none; margin-left: 4px; }}
 hr {{ border: 0; border-top: 1px solid var(--edge); margin: 2em 0; }}
 blockquote {{
   margin: 1.2em 0;
@@ -1266,5 +1494,94 @@ mod tests {
         assert!(html.contains("<mfrac>"));
         assert!(html.contains("<msqrt>"));
         assert!(html.contains("<msup><mi>c</mi><mn>2</mn></msup>"));
+    }
+
+    #[test]
+    fn export_suppresses_yaml_and_toml_frontmatter_blocks() {
+        let yaml_md =
+            "---\ntitle: Secret Meta\ntags: [rust, gpui]\n---\n\n# Visible Heading\n\nBody text.\n";
+        let yaml_html = to_html("doc.md", yaml_md, ExportTheme::default());
+        assert!(yaml_html.contains("Visible Heading"));
+        assert!(yaml_html.contains("Body text."));
+        assert!(!yaml_html.contains("Secret Meta"));
+        assert!(!yaml_html.contains("tags: [rust, gpui]"));
+
+        let toml_md = "+++\ntitle = \"TOML Meta\"\n+++\n\nHello TOML.\n";
+        let toml_html = to_html("doc.md", toml_md, ExportTheme::default());
+        assert!(toml_html.contains("Hello TOML."));
+        assert!(!toml_html.contains("TOML Meta"));
+    }
+
+    #[test]
+    fn export_generates_gfm_heading_slugs_with_duplicates_and_symbol_fallback() {
+        let md =
+            "# 1. 标题层级测试\n\n## FAQ\n\n## FAQ\n\n## !!!\n\n[跳到第一节](#1-标题层级测试)\n";
+        let html = to_html("anchors.markdown", md, ExportTheme::default());
+        assert!(html.contains("<title>anchors</title>"));
+        assert!(html.contains("<h1 id=\"1-标题层级测试\">1. 标题层级测试</h1>"));
+        assert!(html.contains("<h2 id=\"faq\">FAQ</h2>"));
+        assert!(html.contains("<h2 id=\"faq-1\">FAQ</h2>"));
+        assert!(html.contains("<h2 id=\"section-4\">!!!</h2>"));
+        assert!(html.contains("href=\"#1-标题层级测试\""));
+    }
+
+    #[test]
+    fn export_renders_highlights_and_footnotes_cleanly() {
+        let md = "# ==重点== 章节\n\n这是一段 ==高亮内容==，保留 a == b == c 不误伤，带脚注[^note1]。\n\n[^note1]: 脚注说明内容。\n";
+        let html = to_html("rich.md", md, ExportTheme::default());
+        assert!(html.contains("<h1 id=\"重点-章节\"><mark>重点</mark> 章节</h1>"));
+        assert!(html.contains("<mark>高亮内容</mark>"));
+        assert!(html.contains("a == b == c"));
+        assert!(html.contains(
+            "<sup class=\"footnote-ref\" id=\"fnref-note1\"><a href=\"#fn-note1\">1</a></sup>"
+        ));
+        assert!(html.contains("<section class=\"footnotes\">"));
+        assert!(html.contains("<li id=\"fn-note1\"><p>脚注说明内容。"));
+        assert!(html.contains("href=\"#fnref-note1\""));
+    }
+
+    #[test]
+    fn quicklook_image_placeholder_hints_follow_export_language() {
+        let md = "![Diagram](https://example.com/a.png)\n\n![Local](./pic.png)\n";
+        let en_html = to_html_with_options(
+            "demo.md",
+            md,
+            ExportTheme {
+                language: UiLanguage::En,
+                ..ExportTheme::default()
+            },
+            ExportRenderHooks {
+                inline_local_images: true,
+                ..ExportRenderHooks::default()
+            },
+        );
+        assert!(en_html.contains("Quick Look sandbox"));
+        assert!(!en_html.contains("空格预览"));
+
+        let zh_html = to_html_with_options(
+            "demo.md",
+            md,
+            ExportTheme {
+                language: UiLanguage::ZhCn,
+                ..ExportTheme::default()
+            },
+            ExportRenderHooks {
+                inline_local_images: true,
+                ..ExportRenderHooks::default()
+            },
+        );
+        assert!(zh_html.contains("空格预览"));
+    }
+
+    #[test]
+    fn strip_markdown_extension_handles_standard_suffixes_case_insensitively() {
+        assert_eq!(strip_markdown_extension("notes.md"), "notes");
+        assert_eq!(strip_markdown_extension("README.MD"), "README");
+        assert_eq!(strip_markdown_extension("guide.markdown"), "guide");
+        assert_eq!(strip_markdown_extension("draft.mdown"), "draft");
+        assert_eq!(strip_markdown_extension("post.mkd"), "post");
+        assert_eq!(strip_markdown_extension("page.mdx"), "page");
+        assert_eq!(strip_markdown_extension("plain.txt"), "plain.txt");
+        assert_eq!(strip_markdown_extension(".md"), ".md");
     }
 }

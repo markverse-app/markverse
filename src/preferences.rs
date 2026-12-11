@@ -266,6 +266,22 @@ impl UiLanguage {
             "en" | "en-us" | "en-gb" => Some(Self::En),
             "ja" | "ja-jp" => Some(Self::Ja),
             "ko" | "ko-kr" => Some(Self::Ko),
+            _ if normalized.starts_with("zh-hant-")
+                || normalized.starts_with("zh-tw-")
+                || normalized.starts_with("zh-hk-")
+                || normalized.starts_with("zh-mo-") =>
+            {
+                Some(Self::ZhTw)
+            }
+            _ if normalized.starts_with("zh-hans-")
+                || normalized.starts_with("zh-cn-")
+                || normalized.starts_with("zh-sg-") =>
+            {
+                Some(Self::ZhCn)
+            }
+            _ if normalized.starts_with("en-") => Some(Self::En),
+            _ if normalized.starts_with("ja-") => Some(Self::Ja),
+            _ if normalized.starts_with("ko-") => Some(Self::Ko),
             _ => None,
         }
     }
@@ -2234,9 +2250,12 @@ mod tests {
         }
         assert_eq!(UiLanguage::parse("zh"), Some(UiLanguage::ZhCn));
         assert_eq!(UiLanguage::parse("zh_Hans"), Some(UiLanguage::ZhCn));
+        assert_eq!(UiLanguage::parse("zh-Hans-CN"), Some(UiLanguage::ZhCn));
         assert_eq!(UiLanguage::parse("zh-HK"), Some(UiLanguage::ZhTw));
         assert_eq!(UiLanguage::parse("zh_Hant"), Some(UiLanguage::ZhTw));
+        assert_eq!(UiLanguage::parse("zh-Hant-TW"), Some(UiLanguage::ZhTw));
         assert_eq!(UiLanguage::parse("en-US"), Some(UiLanguage::En));
+        assert_eq!(UiLanguage::parse("en-AU"), Some(UiLanguage::En));
         assert_eq!(UiLanguage::parse("ja-JP"), Some(UiLanguage::Ja));
         assert_eq!(UiLanguage::parse("ko_KR"), Some(UiLanguage::Ko));
         assert_eq!(UiLanguage::parse("fr-FR"), None);
