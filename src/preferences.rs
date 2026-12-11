@@ -856,6 +856,8 @@ pub struct AiPreferences {
     /// When true, bare `Enter` sends the AI chat message (`Shift+Enter` inserts newline);
     /// when false, `Ctrl+Enter` / `⌘+Enter` sends (`Enter` inserts newline).
     pub enter_to_send: bool,
+    /// When true, persist AI chat sessions locally under `<app_data_dir>/ai_history/`.
+    pub save_history: bool,
 }
 
 impl Default for AiPreferences {
@@ -876,6 +878,7 @@ impl Default for AiPreferences {
             temperature_x100: 70,
             system_prompt: String::new(),
             enter_to_send: true,
+            save_history: true,
         }
     }
 }
@@ -1483,6 +1486,9 @@ impl Preferences {
                 "ai_enter_to_send" => {
                     result.ai.enter_to_send = value.parse().map_err(io::Error::other)?;
                 }
+                "ai_save_history" => {
+                    result.ai.save_history = value.parse().map_err(io::Error::other)?;
+                }
                 "startup_behavior" => {
                     result.startup_behavior = StartupBehavior::parse(value)
                         .ok_or_else(|| io::Error::other("未知启动行为配置"))?;
@@ -1635,6 +1641,7 @@ ai_fast_model={}\n\
 ai_temperature={}\n\
 ai_system_prompt={}\n\
 ai_enter_to_send={}\n\
+ai_save_history={}\n\
 update_source={}\n\
 update_include_prerelease={}\n\
 startup_behavior={}\n\
@@ -1698,6 +1705,7 @@ update_auto_check={}\n",
             self.ai.temperature_x100.min(200),
             encode_multiline_setting(&self.ai.system_prompt),
             self.ai.enter_to_send,
+            self.ai.save_history,
             self.update_source.as_str(),
             self.update_include_prerelease,
             self.startup_behavior.as_str(),
@@ -2034,17 +2042,17 @@ fn config_base() -> Option<PathBuf> {
 }
 
 pub fn path() -> Option<PathBuf> {
-    config_base().map(|p| p.join("MarkVerse/native/appearance.conf"))
+    config_base().map(|p| p.join("MarkVerse").join("native").join("appearance.conf"))
 }
 
 /// Directory for user-supplied custom theme palettes (`*.toml`).
 pub fn themes_dir() -> Option<PathBuf> {
-    config_base().map(|p| p.join("MarkVerse/themes"))
+    config_base().map(|p| p.join("MarkVerse").join("themes"))
 }
 
 /// Legacy MarkGo settings path checked read-only when upgrading to MarkVerse.
 pub fn legacy_path() -> Option<PathBuf> {
-    config_base().map(|p| p.join("MarkGo/native/appearance.conf"))
+    config_base().map(|p| p.join("MarkGo").join("native").join("appearance.conf"))
 }
 
 #[cfg(test)]
@@ -2140,6 +2148,7 @@ mod tests {
                 system_prompt:
                     "保持克制简洁的中文技术写作风格\n- 优先使用短句\n- 路径用 C:\\Docs 示例".into(),
                 enter_to_send: false,
+                save_history: false,
             },
             startup_behavior: StartupBehavior::BlankPage,
             close_behavior: CloseBehavior::Minimize,

@@ -684,13 +684,15 @@ impl Workbench {
         self.focus_writer(w, c);
         c.notify();
     }
-    pub(super) fn shutdown_checkpoint(&self, c: &mut Context<Self>) -> Task<()> {
+    pub(super) fn shutdown_checkpoint(&mut self, c: &mut Context<Self>) -> Task<()> {
         let journal = self.journal.clone();
         let state = self.session_snapshot(c);
         let generation = self.session_generation;
         let skip = self.ephemeral
             || self.session_error.is_some()
             || (self.exit_after_checkpoint && self.session_saved == generation);
+        let (ai_history_root, ai_history_ops, ai_history_in_flight) =
+            self.take_pending_ai_history_flush();
         c.background_executor().spawn(async move {
             if !skip
                 && let Some(journal) = journal
@@ -698,6 +700,11 @@ impl Workbench {
                 && let Err(error) = journal.write(generation, state)
             {
                 eprintln!("MarkVerse: shutdown recovery failed: {error}");
+            }
+            if let Some(root) = ai_history_root
+                && (ai_history_in_flight || !ai_history_ops.is_empty())
+            {
+                super::ai_history::flush_pending_ai_history_ops(root, ai_history_ops);
             }
         })
     }

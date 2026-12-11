@@ -565,8 +565,10 @@ pub fn apply_mv_patch(source: &str, patch_body: &str) -> Option<String> {
                 }
                 let byte_start = blocks[*start].range.start;
                 let byte_end = blocks[*end].range.end;
-                let trailing_nl = source[byte_start..byte_end].ends_with('\n');
-                let mut rep = normalize_nl(markdown.trim_end_matches(['\r', '\n']));
+                let orig_slice = &source[byte_start..byte_end];
+                let trailing_nl = orig_slice.ends_with('\n');
+                let decoded = unescape_llm_xml_entities(markdown, Some(orig_slice));
+                let mut rep = normalize_nl(decoded.trim_end_matches(['\r', '\n']));
                 if trailing_nl {
                     rep.push_str(nl);
                 }
@@ -586,7 +588,8 @@ pub fn apply_mv_patch(source: &str, patch_body: &str) -> Option<String> {
                     rep.push_str(nl);
                 }
                 rep.push_str(nl);
-                rep.push_str(&normalize_nl(markdown.trim_end_matches(['\r', '\n'])));
+                let decoded = unescape_llm_xml_entities(markdown, None);
+                rep.push_str(&normalize_nl(decoded.trim_end_matches(['\r', '\n'])));
                 rep.push_str(nl);
                 splices.push((anchor_end, anchor_end, rep));
             }
@@ -627,6 +630,60 @@ pub fn apply_mv_patch(source: &str, patch_body: &str) -> Option<String> {
     }
 
     Some(out)
+}
+
+/// Safely undo accidental XML entity escaping (`&gt;`, `&lt;`) emitted by LLMs inside
+/// `<mv_patch>` / `<mv_doc>` / `<replace>` / `<insert>` envelopes while preserving
+/// legitimate HTML-entity examples when `original_block` already contained them.
+pub fn unescape_llm_xml_entities(markdown: &str, original_block: Option<&str>) -> String {
+    if !markdown.contains("&gt;") && !markdown.contains("&lt;") {
+        return markdown.to_owned();
+    }
+    // If we have the original block being replaced and it contained neither `&gt;` nor `&lt;`,
+    // any `&gt;` / `&lt;` in the replacement came purely from the LLM XML-escaping the body.
+    if let Some(orig) = original_block
+        && !orig.contains("&gt;")
+        && !orig.contains("&lt;")
+    {
+        return markdown.replace("&lt;", "<").replace("&gt;", ">");
+    }
+
+    // Otherwise (new insert, full `<mv_doc>`, or original block itself mentions HTML entities),
+    // surgically unescape unambiguous Markdown/HTML constructs:
+    // 1. Line-leading blockquote markers (`&gt; ...`, `&gt;&gt; ...`)
+    // 2. Escaped HTML tags (`&lt;u&gt;`, `&lt;/u&gt;`, `&lt;br/&gt;`, `&lt;kbd&gt;`, etc.)
+    // 3. Common arrow operators (`--&gt;`, `-&gt;`, `=&gt;`)
+    static HTML_TAG_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let tag_re = HTML_TAG_RE.get_or_init(|| {
+        regex::Regex::new(r"&lt;(/?[A-Za-z][A-Za-z0-9-]*(?:\s[^&\n<>]{0,120})?\s*/?)&gt;")
+            .expect("valid html tag unescape regex")
+    });
+
+    let mut out = String::with_capacity(markdown.len());
+    for line in markdown.split_inclusive('\n') {
+        let trimmed_start = line.trim_start_matches([' ', '\t']);
+        let indent_len = line.len() - trimmed_start.len();
+        if trimmed_start.starts_with("&gt;") {
+            out.push_str(&line[..indent_len]);
+            let mut rest = trimmed_start;
+            while let Some(after) = rest.strip_prefix("&gt;") {
+                out.push('>');
+                rest = after;
+                if let Some(sp) = rest.strip_prefix(' ') {
+                    out.push(' ');
+                    rest = sp;
+                }
+            }
+            out.push_str(rest);
+        } else {
+            out.push_str(line);
+        }
+    }
+
+    let out = tag_re.replace_all(&out, "<$1>").into_owned();
+    out.replace("--&gt;", "-->")
+        .replace("-&gt;", "->")
+        .replace("=&gt;", "=>")
 }
 
 #[cfg(test)]
@@ -802,5 +859,23 @@ mod tests {
         assert!(patched.contains("> [!TIP]\r\n> Inserted callout.\r\n"));
         assert!(patched.contains("```rust\r\nfn ok() {}\r\n```"));
         assert!(!patched.contains("Old paragraph."));
+    }
+
+    #[test]
+    fn apply_mv_patch_unescapes_llm_xml_entities_in_callouts_and_html_tags() {
+        let src = "> \\[!NOTE\\]\n> Original note.\n\n| `<u>underline</u>` | <u>underline</u> |\n";
+        let patch = "<replace blocks=\"b0\">&gt; [!NOTE]\n&gt; Clean note.</replace>\n\
+                     <replace blocks=\"b1\">| `&lt;u&gt;underline&lt;/u&gt;` | &lt;u&gt;underline&lt;/u&gt; |</replace>";
+        let patched = apply_mv_patch(src, patch).expect("patch should apply");
+        assert!(patched.contains("> [!NOTE]\n> Clean note."));
+        assert!(patched.contains("| `<u>underline</u>` | <u>underline</u> |"));
+        assert!(!patched.contains("&gt;"));
+        assert!(!patched.contains("&lt;"));
+
+        // When the original block intentionally documents HTML entities, preserve bare `&lt;`
+        // while still fixing line-leading `&gt;` blockquotes and `&lt;tag&gt;`.
+        let entity_doc = "Use `&lt;` for less-than.\n";
+        let kept = unescape_llm_xml_entities("Use `&lt;` for less-than.\n", Some(entity_doc));
+        assert_eq!(kept, "Use `&lt;` for less-than.\n");
     }
 }

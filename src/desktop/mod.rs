@@ -1,5 +1,6 @@
 mod ai_actions;
 mod ai_drawer;
+mod ai_history;
 pub mod assets;
 mod controls;
 mod highlight;
@@ -552,16 +553,19 @@ fn open_paths_in_app(open_new_window: bool, paths: Vec<std::path::PathBuf>, cx: 
     }
     let restore_session = cx.windows().is_empty();
     let opts = self::options(cx);
-    let opened = gpui_kit::open_window(opts, cx, |window, cx| {
+    let open_task = gpui_kit::open_window(opts, cx, move |window, cx| {
         cx.new(|cx| Workbench::new_window(false, restore_session, window, cx))
     });
-    if let Ok((new_handle, new_view)) = opened {
-        let _ = new_handle.update(cx, |_, w, c| {
-            if !paths.is_empty() {
-                new_view.update(c, |s, c| s.open_external(paths, w, c));
-            }
-        });
-    }
+    cx.spawn(async move |cx| {
+        if let Ok((new_handle, new_view)) = open_task.await {
+            let _ = cx.update_window(new_handle, |_, w, c| {
+                if !paths.is_empty() {
+                    new_view.update(c, |s, c| s.open_external(paths, w, c));
+                }
+            });
+        }
+    })
+    .detach();
     cx.activate(true);
 }
 
@@ -645,9 +649,10 @@ pub fn run() {
             if preview {
                 opts.app_id = Some("dev.markverse.writing-preview".into());
             }
-            let _ = gpui_kit::open_window(opts, cx, |window, cx| {
+            gpui_kit::open_window(opts, cx, move |window, cx| {
                 cx.new(|cx| Workbench::new(preview, window, cx))
-            });
+            })
+            .detach_and_log_err(cx);
         }
         cx.activate(true);
     });
@@ -695,9 +700,10 @@ pub fn run() {
             if preview {
                 opts.app_id = Some("dev.markverse.writing-preview".into());
             }
-            let _ = gpui_kit::open_window(opts, cx, |window, cx| {
+            gpui_kit::open_window(opts, cx, move |window, cx| {
                 cx.new(|cx| Workbench::new_window(preview, restore_session, window, cx))
-            });
+            })
+            .detach_and_log_err(cx);
             cx.activate(true);
         });
         cx.on_action(|_: &Quit, cx| quit_application(cx));
@@ -766,10 +772,9 @@ pub fn run() {
                 .detach();
             }
         }
-        let (handle, view) = gpui_kit::open_window(options, cx, |window, cx| {
+        let open_task = gpui_kit::open_window(options, cx, move |window, cx| {
             cx.new(|cx| Workbench::new(preview, window, cx))
-        })
-        .expect("无法打开 MarkVerse 窗口");
+        });
         if !preview {
             let mut paths = paths;
             paths.extend(
@@ -778,9 +783,13 @@ pub fn run() {
                     .drain(..)
                     .filter_map(|s| url::Url::parse(&s).ok().and_then(|u| u.to_file_path().ok())),
             );
-            let _ = handle.update(cx, |_, w, c| {
-                view.update(c, |s, c| s.open_external(paths, w, c))
-            });
+            cx.spawn(async move |cx| {
+                let (handle, view) = open_task.await.expect("无法打开 MarkVerse 窗口");
+                let _ = cx.update_window(handle, |_, w, c| {
+                    view.update(c, |s, c| s.open_external(paths, w, c))
+                });
+            })
+            .detach();
             let async_cx = cx.to_async();
             if let Some(guard) = instance_guard {
                 let single_instance::InstanceGuard { rx, cleanup } = guard;
@@ -832,6 +841,8 @@ pub fn run() {
                 }
             });
             *handler.borrow_mut() = Some(callback);
+        } else {
+            open_task.detach_and_log_err(cx);
         }
         cx.activate(true);
     });

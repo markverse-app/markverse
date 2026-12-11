@@ -1,0 +1,465 @@
+//! Unified layout geometry, hit-testing, caret bounds, selection rects, and vertical navigation.
+
+use crate::rich_editor::model::utf16_len;
+use gpui_kit::*;
+use std::{ops::Range, rc::Rc};
+
+/// Measured layout entry for one rendered ProseMirror textblock (paragraph,
+/// heading, code block, or paragraph inside a table cell / list item).
+#[derive(Clone)]
+pub(in crate::desktop) struct TextBlockLayout {
+    /// ProseMirror document position of the first character inside this textblock.
+    pub content_start: usize,
+    /// ProseMirror document position just after the last character inside this textblock.
+    pub content_end: usize,
+    /// Rendered plain UTF-8 text of this textblock.
+    pub text: String,
+    /// Shaped wrapped lines from GPUI's text system (one entry per `\n`-separated line).
+    pub lines: Vec<ShapedSegment>,
+    pub bounds: Bounds<Pixels>,
+    pub font_size: Pixels,
+    pub line_height: Pixels,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::desktop) enum PillKind {
+    Code,
+    Highlight,
+    Math,
+    BgColor(u32),
+}
+
+#[derive(Clone)]
+pub(in crate::desktop) struct ShapedSegment {
+    /// Byte range inside `TextBlockLayout::text`.
+    pub byte_range: Range<usize>,
+    /// UTF-16 offset range relative to `content_start`.
+    pub u16_range: Range<usize>,
+    /// Inline code / highlight pill byte ranges relative to this segment's text.
+    pub pills: Vec<(Range<usize>, PillKind)>,
+    pub shape: Rc<WrappedLine>,
+    pub origin: Point<Pixels>,
+    pub height: Pixels,
+}
+
+/// Active drag-and-drop state for reordering top-level blocks via the `⋮⋮` grip.
+#[derive(Clone, Debug)]
+pub(in crate::desktop) struct BlockDrag {
+    pub from_index: usize,
+    pub start_pos: Point<Pixels>,
+    pub current_pos: Point<Pixels>,
+    pub dragging: bool,
+    pub preview: String,
+    pub drop_before: usize,
+}
+
+/// Above this top-level block count, `render_prose_canvas` activates viewport virtualization
+/// (rendering only the visible window + generous overscan with measured/estimated spacers).
+pub(in crate::desktop) const VIRTUALIZE_THRESHOLD: usize = 140;
+
+/// Shared layout geometry collected during `prepaint` across all rendered
+/// `TextBlockElement`s in the current frame.
+#[derive(Default)]
+pub(in crate::desktop) struct ProseLayout {
+    pub blocks: Vec<TextBlockLayout>,
+    pub top_blocks: Vec<(usize, Bounds<Pixels>)>,
+    /// Exact visual bounding boxes `(table_node_pos, bounds)` of rendered tables.
+    pub table_bounds: Vec<(usize, Bounds<Pixels>)>,
+    /// Persistent per-top-level-block height cache (in px) for large-document virtualization.
+    pub measured_heights: Vec<f32>,
+    /// Frame-local `(block_index, min_top, max_bottom)` spans so multi-unit lists accumulate cleanly.
+    frame_block_spans: Vec<(usize, f32, f32)>,
+    pub cached_metrics: (f32, f32),
+    pub total_blocks: usize,
+    pub last_virtual_scroll_y: f32,
+}
+
+impl ProseLayout {
+    pub fn clear(&mut self) {
+        self.blocks.clear();
+        self.top_blocks.clear();
+        self.table_bounds.clear();
+        self.frame_block_spans.clear();
+    }
+
+    pub fn is_virtualized(&self) -> bool {
+        self.total_blocks > VIRTUALIZE_THRESHOLD
+    }
+
+    /// Incrementally reconcile `measured_heights` when top-level blocks are
+    /// inserted or removed around `pivot_block`, preserving measured heights of
+    /// all untouched blocks so pressing Enter/Backspace in large documents does
+    /// not wipe the height cache and cause scroll jumps.
+    pub fn reconcile_measured_heights(
+        &mut self,
+        metrics: (f32, f32),
+        total_blocks: usize,
+        pivot_block: usize,
+    ) {
+        if self.cached_metrics != metrics || self.measured_heights.is_empty() {
+            self.cached_metrics = metrics;
+            self.measured_heights.clear();
+            self.measured_heights.resize(total_blocks, 0.0);
+            return;
+        }
+        let old_len = self.measured_heights.len();
+        if old_len < total_blocks {
+            let added = total_blocks - old_len;
+            let insert_at = pivot_block.min(old_len);
+            self.measured_heights
+                .splice(insert_at..insert_at, std::iter::repeat_n(0.0_f32, added));
+        } else if old_len > total_blocks {
+            let removed = old_len - total_blocks;
+            let remove_at = pivot_block.min(total_blocks);
+            let remove_end = (remove_at + removed).min(old_len);
+            self.measured_heights.drain(remove_at..remove_end);
+            if self.measured_heights.len() != total_blocks {
+                self.measured_heights.resize(total_blocks, 0.0);
+            }
+        }
+    }
+
+    pub fn estimated_y_for_block(&self, block_index: usize) -> Option<f32> {
+        if self.measured_heights.is_empty() {
+            return None;
+        }
+        let end = block_index.min(self.measured_heights.len());
+        Some(self.measured_heights[..end].iter().sum())
+    }
+
+    pub fn push(&mut self, block: TextBlockLayout) {
+        self.blocks.push(block);
+    }
+
+    pub fn push_top_block(
+        &mut self,
+        unit_index: usize,
+        block_index: usize,
+        bounds: Bounds<Pixels>,
+    ) {
+        self.top_blocks.push((unit_index, bounds));
+        let top = f32::from(bounds.top());
+        let bottom = f32::from(bounds.bottom());
+        if bottom > top && block_index < self.measured_heights.len() {
+            if let Some(span) = self
+                .frame_block_spans
+                .iter_mut()
+                .rev()
+                .find(|(b, _, _)| *b == block_index)
+            {
+                span.1 = span.1.min(top);
+                span.2 = span.2.max(bottom);
+                self.measured_heights[block_index] = (span.2 - span.1).max(16.0);
+            } else {
+                self.frame_block_spans.push((block_index, top, bottom));
+                self.measured_heights[block_index] = (bottom - top).max(16.0);
+            }
+        }
+    }
+
+    /// Find the top-level block index under vertical coordinate `y` (flicker-free hover tracking).
+    pub fn top_block_at_y(&self, y: Pixels) -> Option<usize> {
+        self.top_blocks
+            .iter()
+            .find(|(_, b)| y >= b.top() && y <= b.bottom())
+            .map(|(idx, _)| *idx)
+    }
+
+    /// Compute the top-level insertion slot (`0..=count`) for pointer `y` during drag-reorder.
+    pub fn drop_before_for_y(&self, y: Pixels, total_blocks: usize) -> usize {
+        for &(idx, bounds) in &self.top_blocks {
+            if y < bounds.origin.y + bounds.size.height / 2. {
+                return idx;
+            }
+        }
+        total_blocks
+    }
+
+    /// Record a rendered table's exact visual border box.
+    pub fn push_table_bounds(&mut self, table_pos: usize, bounds: Bounds<Pixels>) {
+        self.table_bounds.push((table_pos, bounds));
+    }
+
+    /// Return the document position of the table whose visual box directly
+    /// contains `pt`, or `None` if `pt` is outside every rendered table.
+    pub fn table_at(&self, pt: Point<Pixels>) -> Option<usize> {
+        self.table_bounds
+            .iter()
+            .rev()
+            .find(|(_, b)| b.contains(&pt))
+            .map(|(pos, _)| *pos)
+    }
+
+    /// Whether `pt` directly lands inside any rendered textblock's bounding box.
+    pub fn hit_test_block(&self, pt: Point<Pixels>) -> bool {
+        self.blocks.iter().any(|b| b.bounds.contains(&pt))
+    }
+
+    /// Map a window-space pointer coordinate to the nearest ProseMirror UTF-16 position.
+    pub fn pos_at(&self, pt: Point<Pixels>) -> Option<usize> {
+        self.pos_at_with_affinity(pt).map(|(pos, _)| pos)
+    }
+
+    /// Map a window-space pointer coordinate to `(pos, caret_downstream)`.
+    ///
+    /// At a soft-wrap boundary (where visual line `k` ends and line `k + 1`
+    /// starts at the same byte offset), `caret_downstream = true` places the
+    /// caret at the start of line `k + 1`, while `false` places it at the end
+    /// of line `k`.
+    pub fn pos_at_with_affinity(&self, pt: Point<Pixels>) -> Option<(usize, bool)> {
+        if self.blocks.is_empty() {
+            return None;
+        }
+        // Prefer an exact bounding-box hit (crucial for multi-column table cells!)
+        let best = self
+            .blocks
+            .iter()
+            .find(|b| b.bounds.contains(&pt))
+            .or_else(|| {
+                self.blocks.iter().min_by(|a, b| {
+                    let da = dist_to_bounds(pt, a.bounds);
+                    let db = dist_to_bounds(pt, b.bounds);
+                    da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+                })
+            })?;
+        // Pick the closest wrapped line inside that textblock
+        let seg = best
+            .lines
+            .iter()
+            .find(|s| pt.y >= s.origin.y && pt.y <= s.origin.y + s.height)
+            .or_else(|| {
+                best.lines.iter().min_by(|a, b| {
+                    let ya = (pt.y - (a.origin.y + a.height / 2.)).abs();
+                    let yb = (pt.y - (b.origin.y + b.height / 2.)).abs();
+                    ya.partial_cmp(&yb).unwrap_or(std::cmp::Ordering::Equal)
+                })
+            })?;
+        let max_line_y =
+            ((seg.shape.wrap_boundaries.len() + 1) as f32 * f32::from(best.line_height) - 0.5)
+                .max(0.0);
+        let local = point(
+            (pt.x - seg.origin.x).max(px(0.)),
+            (pt.y - seg.origin.y)
+                .max(px(0.))
+                .min((seg.height - px(1.)).max(px(0.)))
+                .min(px(max_line_y)),
+        );
+        let seg_text = &best.text[seg.byte_range.clone()];
+        let byte_idx = if seg_text.is_empty() {
+            0
+        } else {
+            seg.shape
+                .closest_index_for_position(local, best.line_height)
+                .unwrap_or_else(|i| i)
+                .min(seg_text.len())
+        };
+        let mut safe_byte = byte_idx;
+        while safe_byte > 0 && !seg_text.is_char_boundary(safe_byte) {
+            safe_byte -= 1;
+        }
+        let row_ix = if f32::from(best.line_height) > 0.0 {
+            (f32::from(local.y) / f32::from(best.line_height))
+                .floor()
+                .max(0.0) as usize
+        } else {
+            0
+        };
+        let boundary_index = |k: usize| -> Option<usize> {
+            let b = seg.shape.wrap_boundaries.get(k)?;
+            let run = seg.shape.unwrapped_layout.runs.get(b.run_ix)?;
+            run.glyphs.get(b.glyph_ix).map(|g| g.index)
+        };
+        let downstream = if row_ix > 0 && boundary_index(row_ix - 1) == Some(safe_byte) {
+            true
+        } else {
+            boundary_index(row_ix) != Some(safe_byte)
+        };
+        let u16_off = utf16_len(&seg_text[..safe_byte]);
+        let pos = (best.content_start + seg.u16_range.start + u16_off).min(best.content_end);
+        Some((pos, downstream))
+    }
+
+    /// Caret screen rectangle for ProseMirror document position `pos`.
+    pub fn caret_bounds(&self, pos: usize) -> Option<Bounds<Pixels>> {
+        self.caret_bounds_with_affinity(pos, true)
+    }
+
+    /// Caret screen rectangle for ProseMirror document position `pos`, respecting
+    /// soft-wrap affinity (`downstream = true` prefers the start of the wrapped
+    /// line; `false` prefers the end of the previous visual line).
+    pub fn caret_bounds_with_affinity(
+        &self,
+        pos: usize,
+        downstream: bool,
+    ) -> Option<Bounds<Pixels>> {
+        let block = self
+            .blocks
+            .iter()
+            .find(|b| pos >= b.content_start && pos <= b.content_end)?;
+        let rel_u16 = pos.saturating_sub(block.content_start);
+        let seg = block
+            .lines
+            .iter()
+            .find(|s| rel_u16 >= s.u16_range.start && rel_u16 <= s.u16_range.end)
+            .or_else(|| block.lines.last())?;
+        let seg_text = &block.text[seg.byte_range.clone()];
+        let local_u16 = rel_u16.saturating_sub(seg.u16_range.start);
+        let byte_idx = u16_to_byte(seg_text, local_u16);
+        let local_pt = if seg_text.is_empty() {
+            point(px(0.), px(0.))
+        } else {
+            caret_position_for_index(&seg.shape, byte_idx, block.line_height, downstream)
+        };
+        let height = (block.font_size * 1.25).min(block.line_height);
+        let top = seg.origin.y + local_pt.y + (block.line_height - height) / 2.;
+        Some(Bounds::new(
+            point(seg.origin.x + local_pt.x, top),
+            size(px(1.5), height),
+        ))
+    }
+
+    /// Selection highlight rectangles spanning `from..to` (supports cross-block selections).
+    pub fn selection_rects(&self, from: usize, to: usize) -> Vec<Bounds<Pixels>> {
+        if from >= to {
+            return Vec::new();
+        }
+        let mut rects = Vec::new();
+        for block in &self.blocks {
+            if to <= block.content_start || from >= block.content_end {
+                continue;
+            }
+            let b_from = from.max(block.content_start) - block.content_start;
+            let b_to = to.min(block.content_end) - block.content_start;
+            for seg in &block.lines {
+                if b_to <= seg.u16_range.start || b_from >= seg.u16_range.end {
+                    continue;
+                }
+                let seg_text = &block.text[seg.byte_range.clone()];
+                let s_u16 = b_from.max(seg.u16_range.start) - seg.u16_range.start;
+                let e_u16 = b_to.min(seg.u16_range.end) - seg.u16_range.start;
+                let a = if seg_text.is_empty() {
+                    point(px(0.), px(0.))
+                } else {
+                    caret_position_for_index(
+                        &seg.shape,
+                        u16_to_byte(seg_text, s_u16),
+                        block.line_height,
+                        true,
+                    )
+                };
+                let b = if seg_text.is_empty() {
+                    point(px(4.), px(0.))
+                } else {
+                    caret_position_for_index(
+                        &seg.shape,
+                        u16_to_byte(seg_text, e_u16),
+                        block.line_height,
+                        false,
+                    )
+                };
+                let mut y = a.y;
+                while y <= b.y {
+                    let x = if y == a.y { a.x } else { px(0.) };
+                    let right = if y == b.y {
+                        b.x
+                    } else {
+                        seg.shape.width().max(px(6.))
+                    };
+                    rects.push(Bounds::new(
+                        seg.origin + point(x, y),
+                        size((right - x).max(px(3.)), block.line_height),
+                    ));
+                    y += block.line_height;
+                }
+            }
+        }
+        rects
+    }
+
+    /// Vertical caret movement across blocks with column memory and soft-wrap affinity.
+    pub fn move_vertical(
+        &self,
+        pos: usize,
+        downstream: bool,
+        down: bool,
+        preferred_x: Pixels,
+    ) -> Option<(usize, bool)> {
+        let caret = self.caret_bounds_with_affinity(pos, downstream)?;
+        let step = caret.size.height.max(px(18.));
+        // Probe vertically in small increments to smoothly cross block margins
+        for mult in 1..=12 {
+            let dy = step * (mult as f32 * 0.85);
+            let probe_y = if down {
+                caret.bottom() + dy * 0.65
+            } else {
+                caret.top() - dy * 0.65
+            };
+            if let Some((candidate, cand_downstream)) =
+                self.pos_at_with_affinity(point(preferred_x, probe_y))
+                && (candidate != pos || cand_downstream != downstream)
+                && let Some(c_bounds) = self.caret_bounds_with_affinity(candidate, cand_downstream)
+            {
+                let moved = if down {
+                    c_bounds.top() > caret.top() + px(2.)
+                } else {
+                    c_bounds.top() + px(2.) < caret.top()
+                };
+                if moved {
+                    return Some((candidate, cand_downstream));
+                }
+            }
+        }
+        None
+    }
+}
+
+pub(super) fn caret_position_for_index(
+    shape: &WrappedLine,
+    index: usize,
+    line_height: Pixels,
+    downstream: bool,
+) -> Point<Pixels> {
+    if downstream {
+        for (k, boundary) in shape.wrap_boundaries.iter().enumerate() {
+            if let Some(run) = shape.unwrapped_layout.runs.get(boundary.run_ix)
+                && let Some(glyph) = run.glyphs.get(boundary.glyph_ix)
+                && glyph.index == index
+            {
+                return point(px(0.), (k + 1) as f32 * line_height);
+            }
+        }
+    }
+    shape
+        .position_for_index(index, line_height)
+        .unwrap_or_default()
+}
+
+fn dist_to_bounds(pt: Point<Pixels>, b: Bounds<Pixels>) -> f32 {
+    let dx = if pt.x < b.left() {
+        f32::from(b.left() - pt.x)
+    } else if pt.x > b.right() {
+        f32::from(pt.x - b.right())
+    } else {
+        0.
+    };
+    let dy = if pt.y < b.top() {
+        f32::from(b.top() - pt.y)
+    } else if pt.y > b.bottom() {
+        f32::from(pt.y - b.bottom())
+    } else {
+        0.
+    };
+    // Weight vertical distance strongly so clicking in side margins lands on the right line
+    dy * 8. + dx
+}
+
+pub(super) fn u16_to_byte(text: &str, u16_offset: usize) -> usize {
+    let mut acc = 0usize;
+    for (byte_i, ch) in text.char_indices() {
+        if acc >= u16_offset {
+            return byte_i;
+        }
+        acc += ch.len_utf16();
+    }
+    text.len()
+}

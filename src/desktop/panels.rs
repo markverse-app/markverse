@@ -3147,6 +3147,121 @@ impl Workbench {
                 .into_any_element()
             }
 
+            Panel::RenameAiSession(session_id) => {
+                let submit_id = session_id.clone();
+                let t = crate::i18n::t(self.prefs.language);
+                UiDialog::new(
+                    t.ai_history_rename_title,
+                    p,
+                    self.panel_focus.clone(),
+                    progress,
+                    interactive,
+                    make_dismiss(),
+                )
+                .width(420.0)
+                .body_child(
+                    UiTextField::new("rename-ai-session-input", &self.new_file_name, p)
+                        .height(36.)
+                        .aria_label(t.ai_history_rename_title),
+                )
+                .body_when_some(self.entry_error.clone(), |d, err| {
+                    d.body_child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(rgb(p.danger()))
+                            .child(err),
+                    )
+                })
+                .footer_right(
+                    UiButton::new("ren-ai-cancel", t.cancel, p)
+                        .tone(ButtonTone::Secondary)
+                        .scale(ButtonScale::Lg)
+                        .on_click(cx.listener(|s, _, w, c| s.dismiss(w, c))),
+                )
+                .footer_right(
+                    UiButton::new("ren-ai-confirm", t.save, p)
+                        .tone(ButtonTone::Primary)
+                        .scale(ButtonScale::Lg)
+                        .on_click(cx.listener(move |s, _, w, c| {
+                            s.confirm_rename_ai_session(submit_id.clone(), w, c);
+                        })),
+                )
+                .into_any_element()
+            }
+
+            Panel::DeleteAiSession { id, title } => {
+                let del_id = id.clone();
+                let t = crate::i18n::t(self.prefs.language);
+                UiDialog::new(
+                    t.ai_history_delete,
+                    p,
+                    self.panel_focus.clone(),
+                    progress,
+                    interactive,
+                    make_dismiss(),
+                )
+                .tone(DialogTone::Danger)
+                .width(420.0)
+                .body_child(
+                    div()
+                        .text_size(px(13.5))
+                        .line_height(px(21.))
+                        .text_color(rgb(p.ink))
+                        .child(t.ai_history_delete_confirm_body(&title)),
+                )
+                .footer_right(
+                    UiButton::new("del-ai-cancel", t.cancel, p)
+                        .tone(ButtonTone::Secondary)
+                        .scale(ButtonScale::Lg)
+                        .on_click(cx.listener(|s, _, w, c| s.dismiss(w, c))),
+                )
+                .footer_right(
+                    UiButton::new("del-ai-confirm", t.delete, p)
+                        .tone(ButtonTone::Danger)
+                        .scale(ButtonScale::Lg)
+                        .on_click(cx.listener(move |s, _, w, c| {
+                            s.confirm_delete_ai_session(del_id.clone(), w, c);
+                        })),
+                )
+                .into_any_element()
+            }
+
+            Panel::ClearAiHistory => {
+                let t = crate::i18n::t(self.prefs.language);
+                UiDialog::new(
+                    t.ai_history_clear_confirm_title,
+                    p,
+                    self.panel_focus.clone(),
+                    progress,
+                    interactive,
+                    make_dismiss(),
+                )
+                .tone(DialogTone::Danger)
+                .width(420.0)
+                .body_child(
+                    div()
+                        .text_size(px(13.5))
+                        .line_height(px(21.))
+                        .text_color(rgb(p.ink))
+                        .child(t.ai_history_clear_confirm_body),
+                )
+                .footer_right(
+                    UiButton::new("clr-ai-cancel", t.cancel, p)
+                        .tone(ButtonTone::Secondary)
+                        .scale(ButtonScale::Lg)
+                        .on_click(cx.listener(|s, _, w, c| s.dismiss(w, c))),
+                )
+                .footer_right(
+                    UiButton::new("clr-ai-confirm", t.ai_history_clear_all, p)
+                        .tone(ButtonTone::Danger)
+                        .scale(ButtonScale::Lg)
+                        .on_click(cx.listener(|s, _, w, c| {
+                            s.confirm_clear_ai_history(w, c);
+                        })),
+                )
+                .into_any_element()
+            }
+
             Panel::NewFile => UiDialog::new(
                 crate::i18n::t(self.prefs.language).dlg_new_file_title,
                 p,

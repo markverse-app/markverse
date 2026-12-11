@@ -8,7 +8,7 @@ MarkVerse does **not** collect, store, or transmit telemetry, usage analytics, c
 
 ## Local data
 
-Documents, preferences, recent file lists, and crash-recovery checkpoints are stored locally on your device.
+Documents, preferences, recent file lists, optional local AI conversation history, and crash-recovery checkpoints are stored locally on your device. You can disable or clear local AI conversation history at any time in Settings.
 
 ## User-initiated network features
 

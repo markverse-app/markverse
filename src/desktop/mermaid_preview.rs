@@ -1377,7 +1377,9 @@ pub(super) fn render_mermaid_preview(
     p: Palette,
     cx: &mut Context<Writer>,
 ) -> Option<AnyElement> {
-    let selected = writer.prose.is_block_selected(node_pos);
+    let is_card_selected = writer.selected_image == Some(node_pos);
+    let is_card_select_all = is_card_selected && writer.block_select_all_armed;
+    let selected = writer.prose.is_block_selected(node_pos) || is_card_select_all;
     let rendered = cached_render_mermaid(source, p, selected)?;
     let group_id = SharedString::from(format!("mermaid-preview-{node_pos}"));
     let card_bg = card_surface_rgb(p);
@@ -1438,9 +1440,17 @@ pub(super) fn render_mermaid_preview(
                             },
                         ));
                     } else if ev.click_count >= 2 && s.prose.focus_block(node_pos) {
+                        s.selected_image = None;
+                        s.block_select_all_armed = false;
                         s.caret_placed = true;
                         s.changed(w, c);
                         s.focus(w, c);
+                    } else {
+                        s.selected_image = Some(node_pos);
+                        s.block_select_all_armed = false;
+                        s.prose_overlay_dirty = true;
+                        s.focus(w, c);
+                        c.notify();
                     }
                 }),
             )
@@ -1452,9 +1462,16 @@ pub(super) fn render_mermaid_preview(
                     .rounded(px(8.))
                     .bg(rgb(card_bg))
                     .border_1()
-                    .border_color(Hsla {
-                        a: 0.52,
-                        ..rgb(p.edge).into()
+                    .border_color(if is_card_selected {
+                        Hsla {
+                            a: 0.85,
+                            ..rgb(p.accent).into()
+                        }
+                    } else {
+                        Hsla {
+                            a: 0.52,
+                            ..rgb(p.edge).into()
+                        }
                     })
                     .group_hover(group_id.clone(), move |s| {
                         s.border_color(Hsla {

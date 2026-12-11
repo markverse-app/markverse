@@ -1,0 +1,1262 @@
+//! Recursive ProseMirror block node rendering (headings, paragraphs, lists, code, tables, diagrams, HTML).
+
+use super::bubble_menu::floating_palette;
+use super::hooks::{CodeHorizontalScroll, TableBoundsHook};
+use super::images::{parse_frontmatter_entries, render_image_card, render_inline_badge_image};
+use super::inline::{
+    collect_code_spans, collect_inline_spans, detect_callout, is_standalone_math_paragraph,
+    render_inline_math_paragraph, render_math_editor_card, trim_leading_spans,
+};
+use super::preview::compute_table_col_shares;
+use super::text_element::TextBlockElement;
+use crate::desktop::assets::icon;
+use crate::desktop::controls::IconButton;
+use crate::desktop::writer::{Changed, Writer};
+use crate::rich_editor::model::Node;
+use gpui_kit::{
+    component::{
+        ActiveTheme, Sizable,
+        button::{Button, ButtonVariants},
+    },
+    prelude::*,
+    *,
+};
+use serde_json::Value;
+
+#[derive(Clone, Copy)]
+pub(super) struct BlockCtx {
+    pub(super) dimmed: bool,
+    pub(super) task_done: bool,
+    pub(super) in_quote: bool,
+    pub(super) in_table: bool,
+    pub(super) in_table_header: bool,
+    pub(super) list_depth: usize,
+    pub(super) active_table_pos: Option<usize>,
+    pub(super) show_empty_placeholder: bool,
+    pub(super) hide_prefix_bytes: usize,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_block_node(
+    writer: &Writer,
+    node: &Node,
+    node_pos: usize,
+    bctx: BlockCtx,
+    code_idx: &mut usize,
+    task_idx: &mut usize,
+    table_idx: &mut usize,
+    cx: &mut Context<Writer>,
+) -> AnyElement {
+    let p = writer.palette;
+    let prose_size = writer.prose_size;
+    let dimmed = bctx.dimmed;
+    let name = node.ty().name();
+
+    match name {
+        "heading" => {
+            let level = node
+                .attrs()
+                .get("level")
+                .and_then(Value::as_u64)
+                .unwrap_or(1) as u8;
+            let scale = match level {
+                1 => 1.85,
+                2 => 1.44,
+                3 => 1.22,
+                4 => 1.08,
+                _ => 0.98,
+            };
+            let font_size = px(prose_size * scale);
+            let line_height = font_size
+                * match level {
+                    1 => 1.28,
+                    2 => 1.32,
+                    3 => 1.36,
+                    _ => 1.42,
+                };
+            let weight = if level <= 2 {
+                FontWeight::BOLD
+            } else {
+                FontWeight::SEMIBOLD
+            };
+            let heading_color: Hsla = if level >= 5 {
+                rgb(p.muted).into()
+            } else {
+                rgb(p.heading_ink()).into()
+            };
+            let (mut text, mut runs_spec) = collect_inline_spans(node);
+            let mut content_start = node_pos + 1;
+            let content_end = content_start + node.content().size();
+            if bctx.hide_prefix_bytes > 0
+                && bctx.hide_prefix_bytes <= text.len()
+                && text.is_char_boundary(bctx.hide_prefix_bytes)
+            {
+                trim_leading_spans(&mut text, &mut runs_spec, bctx.hide_prefix_bytes);
+                content_start += bctx.hide_prefix_bytes;
+            }
+            let placeholder = if text.is_empty() {
+                Some(SharedString::from(match level {
+                    1 => crate::i18n::current().ph_heading_1,
+                    2 => crate::i18n::current().ph_heading_2,
+                    3 => crate::i18n::current().ph_heading_3,
+                    _ => crate::i18n::current().ph_heading,
+                }))
+            } else {
+                None
+            };
+            div()
+                .w_full()
+                .mb(px(match level {
+                    1 => 6.,
+                    2 => 4.,
+                    3 => 2.,
+                    _ => 0.,
+                }))
+                .child(TextBlockElement {
+                    writer: cx.entity(),
+                    layout: writer.prose_layout.clone(),
+                    content_start,
+                    content_end,
+                    text,
+                    runs_spec,
+                    placeholder,
+                    font_size,
+                    line_height,
+                    base_weight: weight,
+                    is_code: false,
+                    soft_wrap: true,
+                    gutter_width: px(0.),
+                    dimmed,
+                    align: TextAlign::Left,
+                    text_color: heading_color,
+                })
+                .into_any_element()
+        }
+        "paragraph" => {
+            let font_size = px(if bctx.in_table {
+                prose_size * 0.89
+            } else {
+                prose_size
+            });
+            let line_height = font_size
+                * if bctx.in_table {
+                    1.46
+                } else {
+                    writer.line_height_ratio
+                };
+            let (mut text, mut runs_spec) = collect_inline_spans(node);
+            let mut content_start = node_pos + 1;
+            let content_end = content_start + node.content().size();
+            if bctx.hide_prefix_bytes > 0
+                && bctx.hide_prefix_bytes <= text.len()
+                && text.is_char_boundary(bctx.hide_prefix_bytes)
+            {
+                trim_leading_spans(&mut text, &mut runs_spec, bctx.hide_prefix_bytes);
+                content_start += bctx.hide_prefix_bytes;
+            }
+            let placeholder = if bctx.show_empty_placeholder && text.is_empty() {
+                Some(SharedString::from(crate::i18n::current().ph_prose_empty))
+            } else {
+                None
+            };
+            // Check if this paragraph contains ONLY a standalone inline image node
+            if node.child_count() == 1 && node.child(0).ty().name() == "image" {
+                let img_node = node.child(0);
+                return render_image_card(writer, img_node, node_pos + 1, Some(node_pos), p, cx);
+            }
+            let mut inline_images: Vec<(Node, usize)> = Vec::new();
+            let mut scan_pos = node_pos + 1;
+            for idx in 0..node.child_count() {
+                let child = node.child(idx);
+                if child.ty().name() == "image" {
+                    inline_images.push((child.clone(), scan_pos));
+                }
+                scan_pos += child.node_size();
+            }
+            let text_color: Hsla = if bctx.task_done {
+                Hsla {
+                    a: 0.78,
+                    ..rgb(p.prose_ink()).into()
+                }
+            } else if bctx.in_quote {
+                Hsla {
+                    a: 0.86,
+                    ..rgb(p.prose_ink()).into()
+                }
+            } else {
+                rgb(p.prose_ink()).into()
+            };
+            let base_weight = if bctx.in_table_header {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::NORMAL
+            };
+            let sel = writer.prose.selection();
+            let editing_para = writer.caret_placed
+                && !writer.read_only
+                && sel.from() >= node_pos
+                && sel.to() <= node_pos + node.node_size();
+            let standalone_math = inline_images.is_empty()
+                && !bctx.in_table
+                && is_standalone_math_paragraph(&text, &runs_spec);
+            if standalone_math {
+                if !editing_para {
+                    return crate::desktop::math_preview::render_math_block_preview(
+                        writer, &text, node_pos, p, cx,
+                    );
+                }
+                let block_id = *code_idx;
+                *code_idx += 1;
+                return render_math_editor_card(
+                    writer,
+                    block_id,
+                    node_pos,
+                    content_start,
+                    content_end,
+                    text,
+                    dimmed,
+                    p,
+                    cx,
+                );
+            }
+            if !editing_para && inline_images.is_empty() && runs_spec.iter().any(|sp| sp.math) {
+                return render_inline_math_paragraph(
+                    writer,
+                    &text,
+                    &runs_spec,
+                    node_pos,
+                    font_size,
+                    line_height,
+                    base_weight,
+                    text_color,
+                    bctx.in_table,
+                    p,
+                    cx,
+                );
+            }
+            let mut para_box = div()
+                .w_full()
+                .py(px(if bctx.in_table { 0. } else { 1. }))
+                .flex()
+                .flex_col()
+                .child(TextBlockElement {
+                    writer: cx.entity(),
+                    layout: writer.prose_layout.clone(),
+                    content_start,
+                    content_end,
+                    text,
+                    runs_spec,
+                    placeholder,
+                    font_size,
+                    line_height,
+                    base_weight,
+                    is_code: false,
+                    soft_wrap: true,
+                    gutter_width: px(0.),
+                    dimmed,
+                    align: TextAlign::Left,
+                    text_color,
+                });
+            if inline_images.len() == 1 {
+                let (img_node, img_pos) = &inline_images[0];
+                para_box =
+                    para_box.child(render_image_card(writer, img_node, *img_pos, None, p, cx));
+            } else if inline_images.len() > 1 {
+                let mut row = div()
+                    .w_full()
+                    .my(px(4.))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.));
+                for (img_node, img_pos) in inline_images {
+                    row = row.child(render_inline_badge_image(writer, &img_node, img_pos, p, cx));
+                }
+                para_box = para_box.child(row);
+            }
+            para_box.into_any_element()
+        }
+        "blockquote" => {
+            let callout = detect_callout(node, p);
+            let mut inner = div().w_full().flex().flex_col().gap(px(4.));
+            let mut cpos = node_pos + 1;
+            let child_ctx = BlockCtx {
+                in_quote: callout.is_none(),
+                show_empty_placeholder: false,
+                hide_prefix_bytes: 0,
+                ..bctx
+            };
+            let sel = writer.prose.selection();
+            let (sel_from, sel_to) = (sel.from(), sel.to());
+            for i in 0..node.child_count() {
+                let c = node.child(i).clone();
+                let sz = c.node_size();
+                if i == 0
+                    && let Some((_, _, prefix_len)) = callout
+                {
+                    let first_start = cpos + 1;
+                    let prefix_end = first_start + prefix_len;
+                    let editing_marker =
+                        !writer.read_only && sel_from < prefix_end && sel_to >= first_start;
+                    if !editing_marker {
+                        if node.child_count() > 1 && prefix_len >= c.text_content().len() {
+                            cpos += sz;
+                            continue;
+                        }
+                        let mut first_ctx = child_ctx;
+                        first_ctx.hide_prefix_bytes = prefix_len;
+                        inner = inner.child(render_block_node(
+                            writer, &c, cpos, first_ctx, code_idx, task_idx, table_idx, cx,
+                        ));
+                        cpos += sz;
+                        continue;
+                    }
+                }
+                inner = inner.child(render_block_node(
+                    writer, &c, cpos, child_ctx, code_idx, task_idx, table_idx, cx,
+                ));
+                cpos += sz;
+            }
+            if let Some((label, color_hex, _)) = callout {
+                div()
+                    .w_full()
+                    .my(px(6.))
+                    .px(px(14.))
+                    .py(px(10.))
+                    .rounded(px(8.))
+                    .bg(Hsla {
+                        a: if p.dark { 0.12 } else { 0.06 },
+                        ..rgb(color_hex).into()
+                    })
+                    .border_1()
+                    .border_color(Hsla {
+                        a: 0.24,
+                        ..rgb(color_hex).into()
+                    })
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(rgb(color_hex))
+                            .child(label),
+                    )
+                    .child(inner)
+                    .into_any_element()
+            } else {
+                div()
+                    .w_full()
+                    .my(px(4.))
+                    .flex()
+                    .items_stretch()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .w(px(2.5))
+                            .my(px(2.))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(Hsla {
+                                a: 0.36,
+                                ..rgb(p.muted).into()
+                            }),
+                    )
+                    .child(div().flex_1().min_w_0().child(inner))
+                    .into_any_element()
+            }
+        }
+        "bulletList" | "orderedList" => {
+            let ordered = name == "orderedList";
+            let start_num = node
+                .attrs()
+                .get("start")
+                .and_then(Value::as_u64)
+                .unwrap_or(1);
+            let bullet_glyph = match bctx.list_depth % 3 {
+                0 => "•",
+                1 => "◦",
+                _ => "▪",
+            };
+            let first_line_h = px(prose_size * 1.68);
+            let mut list = div().w_full().my(px(2.)).flex().flex_col().gap(px(2.));
+            let mut cpos = node_pos + 1;
+            let child_ctx = BlockCtx {
+                list_depth: bctx.list_depth + 1,
+                show_empty_placeholder: false,
+                ..bctx
+            };
+            for i in 0..node.child_count() {
+                let item = node.child(i).clone();
+                let sz = item.node_size();
+                let marker = if ordered {
+                    format!("{}.", start_num + i as u64)
+                } else {
+                    bullet_glyph.to_owned()
+                };
+                let mut item_body = div().flex_1().min_w_0().flex().flex_col().gap(px(2.));
+                let mut ipos = cpos + 1;
+                for j in 0..item.child_count() {
+                    let sub = item.child(j).clone();
+                    let ssz = sub.node_size();
+                    item_body = item_body.child(render_block_node(
+                        writer, &sub, ipos, child_ctx, code_idx, task_idx, table_idx, cx,
+                    ));
+                    ipos += ssz;
+                }
+                list = list.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_start()
+                        .gap(px(10.))
+                        .pl(px(4.))
+                        .child(
+                            div()
+                                .w(px(20.))
+                                .h(first_line_h)
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_end()
+                                .text_size(px(if ordered {
+                                    prose_size * 0.94
+                                } else {
+                                    prose_size * 1.05
+                                }))
+                                .text_color(Hsla {
+                                    a: if dimmed {
+                                        0.25
+                                    } else if ordered {
+                                        0.72
+                                    } else {
+                                        0.84
+                                    },
+                                    ..rgb(if ordered { p.muted } else { p.ink }).into()
+                                })
+                                .child(marker),
+                        )
+                        .child(item_body),
+                );
+                cpos += sz;
+            }
+            list.into_any_element()
+        }
+        "taskList" => {
+            let first_line_h = px(prose_size * 1.68);
+            let mut list = div().w_full().my(px(2.)).flex().flex_col().gap(px(2.));
+            let mut cpos = node_pos + 1;
+            for i in 0..node.child_count() {
+                let item = node.child(i).clone();
+                let item_pos = cpos;
+                let my_task_id = *task_idx;
+                *task_idx += 1;
+                let sz = item.node_size();
+                let checked = item
+                    .attrs()
+                    .get("checked")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let mut item_body = div().flex_1().min_w_0().flex().flex_col().gap(px(2.));
+                let child_ctx = BlockCtx {
+                    task_done: checked,
+                    list_depth: bctx.list_depth + 1,
+                    show_empty_placeholder: false,
+                    ..bctx
+                };
+                let mut ipos = cpos + 1;
+                for j in 0..item.child_count() {
+                    let sub = item.child(j).clone();
+                    let ssz = sub.node_size();
+                    item_body = item_body.child(render_block_node(
+                        writer, &sub, ipos, child_ctx, code_idx, task_idx, table_idx, cx,
+                    ));
+                    ipos += ssz;
+                }
+                list = list.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_start()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .occlude()
+                                .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                                .h(first_line_h)
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .child(
+                                    Button::new(("task", my_task_id))
+                                        .ghost()
+                                        .w(px(24.))
+                                        .h(px(24.))
+                                        .p(px(0.))
+                                        .rounded(px(5.))
+                                        .accessibility_label(if checked {
+                                            crate::i18n::current().task_mark_incomplete
+                                        } else {
+                                            crate::i18n::current().task_mark_complete
+                                        })
+                                        .child(
+                                            div()
+                                                .size(px(15.))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .border_1()
+                                                .border_color(rgb(if checked {
+                                                    p.accent
+                                                } else {
+                                                    p.muted
+                                                }))
+                                                .when(checked, |d| {
+                                                    d.bg(rgb(p.accent))
+                                                        .text_color(rgb(p.on_accent()))
+                                                })
+                                                .rounded(px(4.))
+                                                .when(checked, |d| {
+                                                    d.child(icon("check").with_size(px(11.)))
+                                                }),
+                                        )
+                                        .on_click(cx.listener(move |s, _, w, c| {
+                                            if !s.read_only && s.prose.toggle_task_at(item_pos) {
+                                                s.after_prose_edit(w, c);
+                                            }
+                                            s.focus(w, c);
+                                        })),
+                                ),
+                        )
+                        .child(item_body),
+                );
+                cpos += sz;
+            }
+            list.into_any_element()
+        }
+        "codeBlock" => {
+            let block_id = *code_idx;
+            *code_idx += 1;
+            let raw_kind = node.attrs().get("raw").and_then(Value::as_str);
+            let text = node.text_content();
+            let sel = writer.prose.selection();
+            let editing_raw = writer.caret_placed
+                && !writer.read_only
+                && sel.from() >= node_pos
+                && sel.to() <= node_pos + node.node_size();
+            if raw_kind == Some("html") && !editing_raw {
+                return crate::desktop::html_preview::render_html_block_preview(
+                    writer, &text, node_pos, dimmed, p, cx,
+                );
+            }
+            if raw_kind == Some("frontmatter") && !editing_raw {
+                let entries = parse_frontmatter_entries(&text);
+                let mut card = div()
+                    .id(("raw-block-preview", node_pos))
+                    .w_full()
+                    .my(px(8.))
+                    .px(px(14.))
+                    .py(px(10.))
+                    .rounded(px(9.))
+                    .bg(rgb(p.rail))
+                    .border_1()
+                    .border_color(Hsla {
+                        a: 0.55,
+                        ..rgb(p.edge).into()
+                    })
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                    .on_click(cx.listener(move |s, _, w, c| {
+                        if !s.read_only && s.prose.focus_block(node_pos) {
+                            s.caret_placed = true;
+                            s.changed(w, c);
+                            s.focus(w, c);
+                        }
+                    }))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(p.muted))
+                                    .child(crate::i18n::current().frontmatter_label),
+                            )
+                            .when(!writer.read_only, |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(Hsla {
+                                            a: 0.72,
+                                            ..rgb(p.muted).into()
+                                        })
+                                        .child("YAML"),
+                                )
+                            }),
+                    );
+                if entries.is_empty() {
+                    card = card.child(
+                        div()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_size(px(writer.code_size.clamp(12., 16.) * 0.90))
+                            .line_height(px(writer.code_size.clamp(12., 16.) * 1.48))
+                            .text_color(rgb(p.muted))
+                            .child(text),
+                    );
+                } else {
+                    for (key, values) in entries {
+                        let value_el: AnyElement = if values.len() > 1 {
+                            let mut pills = div().flex_1().min_w_0().flex().flex_wrap().gap(px(5.));
+                            for v in values {
+                                pills = pills.child(
+                                    div()
+                                        .px(px(7.))
+                                        .py(px(1.5))
+                                        .rounded(px(4.))
+                                        .bg(rgb(p.paper))
+                                        .border_1()
+                                        .border_color(Hsla {
+                                            a: 0.55,
+                                            ..rgb(p.edge).into()
+                                        })
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(p.ink))
+                                        .child(v),
+                                );
+                            }
+                            pills.into_any_element()
+                        } else {
+                            let single = values.into_iter().next().unwrap_or_default();
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(12.5))
+                                .text_color(rgb(p.ink))
+                                .child(single)
+                                .into_any_element()
+                        };
+                        card = card.child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_start()
+                                .gap(px(10.))
+                                .child(
+                                    div()
+                                        .w(px(96.))
+                                        .flex_shrink_0()
+                                        .text_size(px(12.))
+                                        .text_color(rgb(p.muted))
+                                        .truncate()
+                                        .child(key),
+                                )
+                                .child(value_el),
+                        );
+                    }
+                }
+                return card.into_any_element();
+            }
+            if raw_kind == Some("math") {
+                if !editing_raw {
+                    return crate::desktop::math_preview::render_math_block_preview(
+                        writer, &text, node_pos, p, cx,
+                    );
+                }
+                let content_start = node_pos + 1;
+                let content_end = content_start + node.content().size();
+                return render_math_editor_card(
+                    writer,
+                    block_id,
+                    node_pos,
+                    content_start,
+                    content_end,
+                    text,
+                    dimmed,
+                    p,
+                    cx,
+                );
+            }
+            if raw_kind == Some("footnote") && !editing_raw {
+                let trimmed = text.trim();
+                let (label, body) = trimmed
+                    .split_once("]:")
+                    .map(|(l, b)| (format!("{l}]"), b.trim().to_owned()))
+                    .unwrap_or_else(|| {
+                        (
+                            crate::i18n::current().footnote_label.into(),
+                            trimmed.to_owned(),
+                        )
+                    });
+                return div()
+                    .id(("footnote-preview", node_pos))
+                    .w_full()
+                    .my(px(4.))
+                    .px(px(12.))
+                    .py(px(8.))
+                    .rounded(px(7.))
+                    .bg(Hsla {
+                        a: 0.42,
+                        ..rgb(p.rail).into()
+                    })
+                    .border_l_2()
+                    .border_color(rgb(p.edge))
+                    .when(!writer.read_only, |d| {
+                        d.cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                            .on_click(cx.listener(move |s, _, w, c| {
+                                if !s.read_only && s.prose.focus_block(node_pos) {
+                                    s.caret_placed = true;
+                                    s.changed(w, c);
+                                    s.focus(w, c);
+                                }
+                            }))
+                    })
+                    .flex()
+                    .items_start()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .px(px(5.))
+                            .py(px(1.))
+                            .rounded(px(4.))
+                            .bg(rgb(p.paper))
+                            .border_1()
+                            .border_color(Hsla {
+                                a: 0.6,
+                                ..rgb(p.edge).into()
+                            })
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(p.accent))
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(13.))
+                            .line_height(px(20.))
+                            .text_color(rgb(p.muted))
+                            .child(body),
+                    )
+                    .into_any_element();
+            }
+            let lang = node
+                .attrs()
+                .get("language")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            if raw_kind.is_none()
+                && !editing_raw
+                && lang.eq_ignore_ascii_case("mermaid")
+                && let Some(preview) = crate::desktop::mermaid_preview::render_mermaid_preview(
+                    writer, &text, node_pos, p, cx,
+                )
+            {
+                return preview;
+            }
+            let line_count = text.split('\n').count().max(1);
+            let runs_spec = collect_code_spans(writer, block_id, &lang, &text);
+            let content_start = node_pos + 1;
+            let content_end = content_start + node.content().size();
+            let font_size = px(writer.code_size.clamp(12., 18.));
+            let line_height = font_size * 1.62;
+            let label = if lang.is_empty() {
+                crate::i18n::current().code_plain_text.to_owned()
+            } else {
+                lang.clone()
+            };
+            let copied = writer.copied_code.is_some_and(|(i, t)| {
+                i == node_pos && t.elapsed() < std::time::Duration::from_secs(2)
+            });
+            let copy_text = text.clone();
+
+            // Subtle line numbers gutter (pinned on the left while code scrolls horizontally)
+            let mut gutter = div()
+                .w(px(32.))
+                .pr(px(10.))
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .items_end()
+                .font_family(cx.theme().mono_font_family.clone())
+                .text_size(px(prose_size * 0.76))
+                .text_color(Hsla {
+                    a: if dimmed { 0.14 } else { 0.36 },
+                    ..rgb(p.muted).into()
+                });
+            for n in 1..=line_count {
+                gutter = gutter.child(
+                    div()
+                        .h(line_height)
+                        .flex()
+                        .items_center()
+                        .child(format!("{n}")),
+                );
+            }
+
+            let soft_wrap = raw_kind.is_some();
+            let code_group = SharedString::from(format!("code-card-{block_id}"));
+            let sel_head = writer.prose.selection().head();
+            let caret_in_code = sel_head >= content_start && sel_head <= content_end;
+            let show_code_actions = copied || caret_in_code;
+            div()
+                .group(code_group.clone())
+                .w_full()
+                .my(px(10.))
+                .bg(rgb(p.rail))
+                .border_1()
+                .border_color(Hsla {
+                    a: 0.68,
+                    ..rgb(if caret_in_code && !writer.read_only {
+                        p.accent
+                    } else {
+                        p.edge
+                    })
+                    .into()
+                })
+                .hover(move |s| {
+                    s.border_color(Hsla {
+                        a: 0.68,
+                        ..rgb(p.accent).into()
+                    })
+                })
+                .rounded(px(9.))
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .h(px(32.))
+                        .px(px(8.))
+                        .border_b_1()
+                        .border_color(Hsla {
+                            a: 0.50,
+                            ..rgb(p.edge).into()
+                        })
+                        .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(if writer.read_only {
+                            div()
+                                .px(px(6.))
+                                .text_size(px(11.5))
+                                .text_color(rgb(p.muted))
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .child(label)
+                                .into_any_element()
+                        } else {
+                            Button::new(("code-language", block_id))
+                                .ghost()
+                                .h(px(24.))
+                                .px(px(7.))
+                                .rounded(px(5.))
+                                .text_size(px(11.5))
+                                .text_color(rgb(p.muted))
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .label(label)
+                                .tooltip(crate::i18n::current().code_set_language)
+                                .on_click(
+                                    cx.listener(move |_, _, _, c| c.emit(Changed::Code(node_pos))),
+                                )
+                                .into_any_element()
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(2.))
+                                .opacity(if show_code_actions { 1. } else { 0. })
+                                .group_hover(code_group, |s| s.opacity(1.))
+                                .child(
+                                    Button::new(("copy-code", block_id))
+                                        .ghost()
+                                        .h(px(24.))
+                                        .px(px(7.))
+                                        .rounded(px(5.))
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(if copied { p.accent } else { p.muted }))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(4.))
+                                                .child(
+                                                    icon(if copied { "check" } else { "copy" })
+                                                        .with_size(px(12.5)),
+                                                )
+                                                .child(if copied {
+                                                    crate::i18n::current().copied
+                                                } else {
+                                                    crate::i18n::current().copy
+                                                }),
+                                        )
+                                        .on_click(cx.listener(move |s, _, w, c| {
+                                            c.write_to_clipboard(ClipboardItem::new_string(
+                                                copy_text.clone(),
+                                            ));
+                                            s.copied_code =
+                                                Some((node_pos, std::time::Instant::now()));
+                                            c.notify();
+                                            s.focus(w, c);
+                                        })),
+                                )
+                                .when(!writer.read_only, |d| {
+                                    d.child(
+                                        Button::new(("continue-code", block_id))
+                                            .ghost()
+                                            .h(px(24.))
+                                            .px(px(7.))
+                                            .rounded(px(5.))
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(p.muted))
+                                            .label(crate::i18n::current().code_continue_writing)
+                                            .on_click(cx.listener(move |s, _, w, c| {
+                                                if !s.read_only
+                                                    && s.prose.continue_after_block(node_pos)
+                                                {
+                                                    s.after_prose_edit(w, c);
+                                                }
+                                                s.focus(w, c);
+                                            })),
+                                    )
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .px(px(12.))
+                        .py(px(12.))
+                        .flex()
+                        .items_start()
+                        .when(!soft_wrap, |d| d.child(gutter))
+                        .child(if soft_wrap {
+                            div()
+                                .id(("code-scroll", block_id))
+                                .flex_1()
+                                .min_w_0()
+                                .child(TextBlockElement {
+                                    writer: cx.entity(),
+                                    layout: writer.prose_layout.clone(),
+                                    content_start,
+                                    content_end,
+                                    text,
+                                    runs_spec,
+                                    placeholder: Some(crate::i18n::current().ph_code_empty.into()),
+                                    font_size,
+                                    line_height,
+                                    base_weight: FontWeight::NORMAL,
+                                    is_code: true,
+                                    soft_wrap: true,
+                                    gutter_width: px(0.),
+                                    dimmed,
+                                    align: TextAlign::Left,
+                                    text_color: rgb(p.ink).into(),
+                                })
+                                .into_any_element()
+                        } else {
+                            CodeHorizontalScroll {
+                                id: ("code-scroll", block_id).into(),
+                                content: div().pb(px(10.)).child(TextBlockElement {
+                                    writer: cx.entity(),
+                                    layout: writer.prose_layout.clone(),
+                                    content_start,
+                                    content_end,
+                                    text,
+                                    runs_spec,
+                                    placeholder: Some(crate::i18n::current().ph_code_empty.into()),
+                                    font_size,
+                                    line_height,
+                                    base_weight: FontWeight::NORMAL,
+                                    is_code: true,
+                                    soft_wrap: false,
+                                    gutter_width: px(0.),
+                                    dimmed,
+                                    align: TextAlign::Left,
+                                    text_color: rgb(p.ink).into(),
+                                }),
+                            }
+                            .into_any_element()
+                        }),
+                )
+                .into_any_element()
+        }
+        "table" => {
+            // REAL PERSISTENT VISUAL TABLE GRID — stays a crisp grid while typing inside ANY cell!
+            let my_table_id = *table_idx;
+            *table_idx += 1;
+            let col_shares = if writer.table_auto_width {
+                compute_table_col_shares(node)
+            } else {
+                Vec::new()
+            };
+            let is_active =
+                !writer.read_only && writer.caret_placed && bctx.active_table_pos == Some(node_pos);
+            let selected_cells: Vec<usize> = writer
+                .prose
+                .selection()
+                .as_custom::<crate::rich_editor::tables::CellSelection>()
+                .map(|cs| cs.cell_positions())
+                .unwrap_or_default();
+            let mut table_box = div()
+                .id(("pm-table", my_table_id))
+                .relative()
+                .w_full()
+                .bg(rgb(p.paper))
+                .border_1()
+                .border_color(if is_active {
+                    Hsla {
+                        a: 0.42,
+                        ..rgb(p.accent).into()
+                    }
+                } else {
+                    Hsla {
+                        a: 0.68,
+                        ..rgb(p.edge).into()
+                    }
+                })
+                .rounded(px(9.))
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .child(TableBoundsHook {
+                    table_pos: node_pos,
+                    layout: writer.prose_layout.clone(),
+                });
+
+            let mut rpos = node_pos + 1;
+            for r_idx in 0..node.child_count() {
+                let row = node.child(r_idx).clone();
+                let r_sz = row.node_size();
+                let mut row_div = div()
+                    .w_full()
+                    .flex()
+                    .items_stretch()
+                    .when(r_idx > 0, |d| d.border_t_1().border_color(rgb(p.edge)));
+
+                let mut cpos = rpos + 1;
+                let col_count = row.child_count();
+                let mut col_cursor = 0usize;
+                for c_idx in 0..col_count {
+                    let cell = row.child(c_idx).clone();
+                    let c_sz = cell.node_size();
+                    let colspan = cell
+                        .attrs()
+                        .get("colspan")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(1)
+                        .max(1) as usize;
+                    let share: f32 = if !col_shares.is_empty() {
+                        let end = (col_cursor + colspan).min(col_shares.len());
+                        col_shares[col_cursor.min(end)..end].iter().sum()
+                    } else {
+                        1.0 / (col_count.max(1) as f32)
+                    };
+                    col_cursor += colspan;
+                    let is_header = cell.ty().name() == "tableHeader";
+                    let cell_ctx = BlockCtx {
+                        in_table: true,
+                        in_table_header: is_header,
+                        show_empty_placeholder: false,
+                        ..bctx
+                    };
+                    let mut cell_content = div().w_full().flex().flex_col().gap(px(2.));
+                    let mut ipos = cpos + 1;
+                    for k in 0..cell.child_count() {
+                        let sub = cell.child(k).clone();
+                        let ssz = sub.node_size();
+                        cell_content = cell_content.child(render_block_node(
+                            writer, &sub, ipos, cell_ctx, code_idx, task_idx, table_idx, cx,
+                        ));
+                        ipos += ssz;
+                    }
+                    let cell_selected = selected_cells.contains(&cpos);
+                    row_div = row_div.child(
+                        div()
+                            .w(relative(share))
+                            .flex_shrink_0()
+                            .min_w_0()
+                            .px(px(11.))
+                            .py(px(6.))
+                            .when(is_header && !cell_selected, |d| {
+                                d.bg(Hsla {
+                                    a: 0.72,
+                                    ..rgb(p.rail).into()
+                                })
+                                .when(r_idx == 0 && c_idx == 0, |d| d.rounded_tl(px(8.)))
+                                .when(r_idx == 0 && c_idx + 1 == col_count, |d| {
+                                    d.rounded_tr(px(8.))
+                                })
+                            })
+                            .when(cell_selected, |d| {
+                                d.bg(p.selection_bg())
+                                    .when(r_idx == 0 && c_idx == 0, |d| d.rounded_tl(px(8.)))
+                                    .when(r_idx == 0 && c_idx + 1 == col_count, |d| {
+                                        d.rounded_tr(px(8.))
+                                    })
+                            })
+                            .when(c_idx > 0, |d| d.border_l_1().border_color(rgb(p.edge)))
+                            .child(cell_content),
+                    );
+                    cpos += c_sz;
+                }
+                table_box = table_box.child(row_div);
+                rpos += r_sz;
+            }
+
+            let surface = floating_palette(p);
+            let make_tbtn = |id: (&'static str, usize),
+                             ic: &'static str,
+                             tip: &'static str,
+                             cmd: &'static str,
+                             danger: bool| {
+                let btn = IconButton::new(id, ic, tip, surface).compact().quiet();
+                let btn = if danger { btn.danger() } else { btn };
+                btn.on_click(cx.listener(move |s, _, w, c| {
+                    if !s.read_only && s.prose.run_command(cmd, Value::Null) {
+                        s.after_prose_edit(w, c);
+                    }
+                    s.focus(w, c);
+                }))
+            };
+
+            div()
+                .relative()
+                .w_full()
+                .my(px(8.))
+                .child(table_box)
+                .when(
+                    is_active
+                        && !writer.read_only
+                        && !writer.dragging
+                        && (writer.prose.selection().empty() || writer.suppress_bubble),
+                    |d| {
+                        d.child(
+                            div()
+                                .id(("pm-table-bar", my_table_id))
+                                .role(Role::Toolbar)
+                                .aria_label(crate::i18n::current().table_ops_aria)
+                                .occlude()
+                                .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                                .on_scroll(|_, _, c| c.stop_propagation())
+                                .absolute()
+                                .top(px(-38.))
+                                .left_0()
+                                .h(px(32.))
+                                .px(px(4.))
+                                .flex()
+                                .items_center()
+                                .gap(px(1.))
+                                .bg(rgb(surface.paper))
+                                .border_1()
+                                .border_color(rgb(surface.edge))
+                                .rounded(px(8.))
+                                .shadow_md()
+                                .child(make_tbtn(
+                                    ("pm-row-up", my_table_id),
+                                    "row-above",
+                                    crate::i18n::current().table_row_above,
+                                    "addRowBefore",
+                                    false,
+                                ))
+                                .child(make_tbtn(
+                                    ("pm-row-dn", my_table_id),
+                                    "row-below",
+                                    crate::i18n::current().table_row_below,
+                                    "addRowAfter",
+                                    false,
+                                ))
+                                .child(make_tbtn(
+                                    ("pm-row-rm", my_table_id),
+                                    "row-delete",
+                                    crate::i18n::current().table_row_delete,
+                                    "deleteRow",
+                                    true,
+                                ))
+                                .child(div().w(px(1.)).h(px(16.)).mx(px(3.)).bg(rgb(surface.edge)))
+                                .child(make_tbtn(
+                                    ("pm-col-l", my_table_id),
+                                    "col-before",
+                                    crate::i18n::current().table_col_left,
+                                    "addColumnBefore",
+                                    false,
+                                ))
+                                .child(make_tbtn(
+                                    ("pm-col-r", my_table_id),
+                                    "col-after",
+                                    crate::i18n::current().table_col_right,
+                                    "addColumnAfter",
+                                    false,
+                                ))
+                                .child(make_tbtn(
+                                    ("pm-col-rm", my_table_id),
+                                    "col-delete",
+                                    crate::i18n::current().table_col_delete,
+                                    "deleteColumn",
+                                    true,
+                                ))
+                                .child(div().w(px(1.)).h(px(16.)).mx(px(3.)).bg(rgb(surface.edge)))
+                                .child(make_tbtn(
+                                    ("pm-tbl-del", my_table_id),
+                                    "trash",
+                                    crate::i18n::current().table_delete,
+                                    "deleteTable",
+                                    true,
+                                )),
+                        )
+                    },
+                )
+                .into_any_element()
+        }
+        "horizontalRule" => {
+            let selected = writer.prose.is_block_selected(node_pos);
+            div()
+                .w_full()
+                .py(px(14.))
+                .rounded(px(3.))
+                .when(selected, |d| d.bg(p.selection_bg()))
+                .child(div().w_full().h(px(1.)).bg(Hsla {
+                    a: 0.58,
+                    ..rgb(p.edge).into()
+                }))
+                .into_any_element()
+        }
+        "image" => render_image_card(writer, node, node_pos, Some(node_pos), p, cx),
+        _ => {
+            // Generic container fallback
+            let mut box_div = div().w_full().flex().flex_col().gap(px(2.));
+            let mut cpos = node_pos + 1;
+            for i in 0..node.child_count() {
+                let c = node.child(i).clone();
+                let sz = c.node_size();
+                box_div = box_div.child(render_block_node(
+                    writer,
+                    &c,
+                    cpos,
+                    BlockCtx {
+                        show_empty_placeholder: false,
+                        ..bctx
+                    },
+                    code_idx,
+                    task_idx,
+                    table_idx,
+                    cx,
+                ));
+                cpos += sz;
+            }
+            box_div.into_any_element()
+        }
+    }
+}

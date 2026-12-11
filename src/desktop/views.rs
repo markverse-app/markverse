@@ -1116,6 +1116,100 @@ impl Workbench {
         (headings, active)
     }
 
+    /// Expand any collapsed ancestor headings in the left outline and scroll
+    /// `self.toc_scroll` so the heading enclosing `pos` is visible and highlighted.
+    pub(in crate::desktop) fn reveal_toc_heading(&mut self, pos: usize, cx: &mut Context<Self>) {
+        let Some(writer) = self.active_writer() else {
+            return;
+        };
+        let headings = writer.read(cx).cached_headings();
+        let Some(target_idx) = headings.iter().rposition(|(p, _, _)| *p <= pos) else {
+            return;
+        };
+
+        // Expand any collapsed ancestor heading that hides `target_idx`.
+        let mut expanded = false;
+        for idx in 0..target_idx {
+            if !self.toc_collapsed.contains(&idx) {
+                continue;
+            }
+            let level = headings[idx].1;
+            let mut child_end = idx + 1;
+            while child_end < headings.len() && headings[child_end].1 > level {
+                child_end += 1;
+            }
+            if target_idx < child_end {
+                self.toc_collapsed.remove(&idx);
+                expanded = true;
+            }
+        }
+
+        // Compute the visible row index of `target_idx` in the outline tree.
+        let mut vis_row = 0usize;
+        let mut idx = 0usize;
+        let mut found_row = None;
+        while idx < headings.len() {
+            if idx == target_idx {
+                found_row = Some(vis_row);
+                break;
+            }
+            vis_row += 1;
+            if self.toc_collapsed.contains(&idx) {
+                let level = headings[idx].1;
+                let mut child_end = idx + 1;
+                while child_end < headings.len() && headings[child_end].1 > level {
+                    child_end += 1;
+                }
+                idx = child_end;
+            } else {
+                idx += 1;
+            }
+        }
+
+        let Some(row) = found_row else {
+            return;
+        };
+        const ROW_H: f32 = 28.0;
+        const ROW_GAP: f32 = 2.0;
+        const TOP_PAD: f32 = 4.0;
+        let row_top = TOP_PAD + (row as f32) * (ROW_H + ROW_GAP);
+        let row_bottom = row_top + ROW_H;
+        let viewport_h = f32::from(self.toc_scroll.bounds().size.height);
+        if viewport_h > 0.0 {
+            let cur_scroll = f32::from(-self.toc_scroll.offset().y);
+            let margin = ROW_H;
+            if row_top < cur_scroll + margin || row_bottom > cur_scroll + viewport_h - margin {
+                let target_y = (row_top - (viewport_h - ROW_H) * 0.35).max(0.0);
+                self.start_toc_smooth_scroll(target_y, !expanded, cx);
+            }
+        }
+    }
+
+    fn start_toc_smooth_scroll(&mut self, target_y: f32, clamp_now: bool, cx: &mut Context<Self>) {
+        let max_y = f32::from(self.toc_scroll.max_offset().y).abs();
+        let target_y = if clamp_now && max_y > 0.0 {
+            target_y.clamp(0.0, max_y)
+        } else {
+            target_y.max(0.0)
+        };
+        let start_y = f32::from(-self.toc_scroll.offset().y).max(0.0);
+        let dist = (target_y - start_y).abs();
+        if cx.reduce_motion() || dist < 1.5 {
+            self.toc_scroll_anim = None;
+            self.toc_scroll.set_offset(point(px(0.), px(-target_y)));
+            cx.notify();
+            return;
+        }
+        let ms = (200.0 + (dist / 800.0).sqrt() * 160.0).clamp(200.0, 380.0);
+        self.toc_scroll_anim = Some(crate::desktop::writer::ScrollAnim {
+            start_y,
+            target_y,
+            started_at: cx.background_executor().now(),
+            duration: std::time::Duration::from_secs_f32(ms / 1000.0),
+        });
+        cx.notify();
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn build_toc_nodes(
         &self,
@@ -1280,6 +1374,9 @@ impl Workbench {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.toc_scroll)
+            .on_scroll(cx.listener(|s, _, _, _| {
+                s.toc_scroll_anim = None;
+            }))
             .px(px(6.))
             .py(px(4.))
             .flex()
@@ -3065,6 +3162,31 @@ impl Workbench {
 
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(anim) = self.toc_scroll_anim {
+            let now = cx.background_executor().now();
+            let elapsed = now.saturating_duration_since(anim.started_at);
+            let raw_t = if cx.reduce_motion() || anim.duration.is_zero() {
+                1.0
+            } else {
+                (elapsed.as_secs_f32() / anim.duration.as_secs_f32()).clamp(0.0, 1.0)
+            };
+            // Quartic ease-out matching Writer's smooth heading jump
+            let ease = 1.0 - (1.0 - raw_t).powi(4);
+            let max_y = f32::from(self.toc_scroll.max_offset().y).abs();
+            let target = if max_y > 0.0 {
+                anim.target_y.clamp(0.0, max_y)
+            } else {
+                anim.target_y.max(0.0)
+            };
+            let y = (anim.start_y + (target - anim.start_y) * ease).max(0.0);
+            let y = if max_y > 0.0 { y.min(max_y) } else { y };
+            self.toc_scroll.set_offset(point(px(0.), px(-y)));
+            if raw_t < 1.0 {
+                window.request_animation_frame();
+            } else {
+                self.toc_scroll_anim = None;
+            }
+        }
         self.sync_window_title(window, cx);
         self.reconcile_ai_active_document(cx);
         let vp_w = f32::from(window.viewport_size().width);

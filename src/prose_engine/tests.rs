@@ -1,0 +1,703 @@
+use super::*;
+use crate::rich_editor::tables::CellSelection;
+
+#[test]
+fn markdown_roundtrip_preserves_tables_tasks_code_and_headings() {
+    let src = "# MarkVerse\n\n**bold** and `code`\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n- [x] done\n- [ ] todo\n\n```rust\nlet x = 1;\n```\n";
+    let mut engine = ProseEngine::from_markdown(src);
+    assert_eq!(engine.headings().len(), 1);
+    assert_eq!(engine.headings()[0].2, "MarkVerse");
+    let md = engine.to_markdown();
+    assert!(md.contains("# MarkVerse"));
+    assert!(md.contains("**bold**"));
+    assert!(md.contains("| A | B |"));
+    assert!(md.contains("let x = 1;"));
+}
+
+#[test]
+fn input_rules_convert_heading_and_bold_and_undo() {
+    let mut engine = ProseEngine::from_markdown("");
+    assert!(engine.insert_text("#"));
+    assert!(engine.insert_text(" "));
+    assert_eq!(engine.active_heading_level(), Some(1));
+    assert!(engine.insert_text("Hello"));
+    assert!(engine.to_markdown().starts_with("# Hello"));
+    assert!(engine.undo());
+}
+
+#[test]
+fn table_cell_tab_and_row_commands_work_in_prosemirror() {
+    let mut engine = ProseEngine::from_markdown("| H1 | H2 |\n| --- | --- |\n| C1 | C2 |\n");
+    let first_cell_pos = 4;
+    engine.set_text_selection(first_cell_pos, first_cell_pos);
+    assert!(engine.in_table());
+    assert!(engine.handle_key("Tab"));
+    assert!(engine.run_command("addRowAfter", Value::Null));
+    let md = engine.to_markdown();
+    assert!(md.contains("| H1 | H2 |"));
+    assert!(md.contains("| C1 | C2 |"));
+}
+
+#[test]
+fn smart_wrap_and_url_paste_work() {
+    let mut engine = ProseEngine::from_markdown("hello world");
+    engine.set_text_selection(1, 6);
+    assert_eq!(engine.selected_text(), "hello");
+    assert!(engine.insert_text("*"));
+    assert!(engine.is_mark_active("italic"));
+    assert!(engine.paste_text("https://markverse.dev"));
+    assert!(engine.is_mark_active("link"));
+    assert!(engine.to_markdown().contains("https://markverse.dev"));
+}
+
+#[test]
+fn backspace_and_delete_remove_graphemes_inside_textblocks_and_join_blocks() {
+    let mut engine = ProseEngine::from_markdown("你好👩‍💻ab");
+    // Put caret at end of paragraph
+    let end = engine.doc().child(0).content().size() + 1;
+    engine.set_text_selection(end, end);
+    assert!(engine.delete_backward());
+    assert_eq!(engine.doc().text_content(), "你好👩‍💻a");
+    assert!(engine.delete_backward());
+    assert_eq!(engine.doc().text_content(), "你好👩‍💻");
+    // Deletes the entire multi-codepoint emoji grapheme in one press!
+    assert!(engine.delete_backward());
+    assert_eq!(engine.doc().text_content(), "你好");
+    // Move to start and forward-delete one Chinese character
+    engine.set_text_selection(1, 1);
+    assert!(engine.delete_forward());
+    assert_eq!(engine.doc().text_content(), "好");
+}
+
+#[test]
+fn right_arrow_at_end_exits_inline_code_mark() {
+    let mut engine = ProseEngine::from_markdown("`code`");
+    let end = engine.doc().child(0).content().size() + 1;
+    engine.set_text_selection(end, end);
+    assert!(engine.is_mark_active("code"));
+    assert!(engine.move_horizontal(true, false));
+    assert!(!engine.is_mark_active("code"));
+    assert!(engine.insert_text(" plain"));
+    assert!(engine.to_markdown().contains("`code` plain"));
+}
+
+#[test]
+fn move_top_block_to_reorders_blocks_and_undoes_cleanly() {
+    let mut engine = ProseEngine::from_markdown("111\n\n222\n\n333\n");
+    assert_eq!(engine.top_block_preview(0), "111");
+    assert!(engine.move_top_block_to(0, 2));
+    assert_eq!(engine.doc().child(0).text_content(), "222");
+    assert_eq!(engine.doc().child(1).text_content(), "111");
+    assert_eq!(engine.doc().child(2).text_content(), "333");
+    assert!(engine.undo());
+    assert_eq!(engine.doc().child(0).text_content(), "111");
+}
+
+#[test]
+fn copy_and_paste_preserve_full_markdown_formatting_and_crlf() {
+    let src = "# 主标题\r\n\r\n包含**加粗**、*斜体*、`行内代码` 与 [链接](https://markverse.dev)。\r\n\r\n- [x] 已完成\r\n- [ ] 待办\r\n\r\n| 列A | 列B |\r\n| --- | --- |\r\n| 一 | 二 |\r\n\r\n```rust\r\nlet x = 1;\r\n```\r\n";
+    let mut src_doc = ProseEngine::from_markdown(src);
+    src_doc.select_all();
+    let copied = src_doc.selected_markdown();
+    assert!(copied.contains("# 主标题"), "copied={copied:?}");
+    assert!(copied.contains("**加粗**"), "copied={copied:?}");
+    assert!(copied.contains("| 列A | 列B |"), "copied={copied:?}");
+    assert!(copied.contains("```rust"), "copied={copied:?}");
+
+    // Paste into a brand-new empty document
+    let mut dst = ProseEngine::from_markdown("");
+    assert!(dst.paste_text(&copied));
+    let out = dst.to_markdown();
+    assert!(out.contains("# 主标题"), "out={out:?}");
+    assert!(out.contains("**加粗**"), "out={out:?}");
+    assert!(out.contains("`行内代码`"), "out={out:?}");
+    assert!(out.contains("[链接](https://markverse.dev)"), "out={out:?}");
+    assert!(out.contains("- [x] 已完成"), "out={out:?}");
+    assert!(out.contains("| 列A | 列B |"), "out={out:?}");
+    assert!(out.contains("```rust"), "out={out:?}");
+
+    // Also test pasting raw Windows CRLF Markdown directly into an empty document
+    let mut dst_crlf = ProseEngine::from_markdown("");
+    assert!(dst_crlf.paste_text(src));
+    assert_eq!(dst_crlf.headings().len(), 1);
+    assert!(dst_crlf.to_markdown().contains("**加粗**"));
+
+    // Partial inline selection copy -> paste into another paragraph preserves marks
+    let mut partial = ProseEngine::from_markdown("前缀 **重要** 后缀");
+    partial.set_text_selection(4, 6); // "重要"
+    let inline_copied = partial.selected_markdown();
+    assert_eq!(inline_copied, "**重要**");
+    let mut target = ProseEngine::from_markdown("你好");
+    let end = target.doc().child(0).content().size() + 1;
+    target.set_text_selection(end, end);
+    assert!(target.insert_text(" "));
+    assert!(target.paste_text(&inline_copied));
+    let merged = target.to_markdown();
+    assert!(merged.contains("你好 **重要**"), "merged={merged:?}");
+}
+
+#[test]
+fn move_drag_unit_handles_lists_cross_lists_and_splits() {
+    // Units: 0="Intro", 1="- A", 2="- B", 3="- C", 4="- [x] T1", 5="- [ ] T2"
+    let src = "Intro\n\n- A\n- B\n- C\n\n- [x] T1\n- [ ] T2\n";
+    let mut engine = ProseEngine::from_markdown(src);
+    assert_eq!(engine.drag_unit_count(), 6);
+    assert_eq!(engine.drag_unit_preview(1), "A");
+    assert_eq!(engine.drag_unit_preview(4), "T1");
+
+    // Scenario 2: Reorder individual bullet item `- C` (unit 3) before `- A` (unit 1)
+    assert!(engine.move_drag_unit_to(3, 1));
+    assert_eq!(engine.drag_unit_preview(1), "C");
+    assert_eq!(engine.drag_unit_preview(2), "A");
+    assert_eq!(engine.drag_unit_preview(3), "B");
+    assert!(engine.undo());
+    assert_eq!(engine.drag_unit_preview(1), "A");
+
+    // Scenario 3: Drag bullet `- B` (unit 2) directly between task items T1 (4) and T2 (5)
+    // -> adapts seamlessly into an unchecked taskItem inside the taskList!
+    assert!(engine.move_drag_unit_to(2, 5));
+    let md_cross = engine.to_markdown();
+    assert!(
+        md_cross.contains("- [x] T1\n- [ ] B\n- [ ] T2"),
+        "cross-list adapt failed: {md_cross:?}"
+    );
+    assert!(engine.undo());
+
+    // Scenario 4: Drag bullet `- B` (unit 2) out to very top (before "Intro", unit 0)
+    assert!(engine.move_drag_unit_to(2, 0));
+    let md_out = engine.to_markdown();
+    assert!(md_out.starts_with("- B\n\nIntro"), "md_out={md_out:?}");
+    assert!(engine.undo());
+
+    // Scenario 5: Drag paragraph "Intro" (unit 0) between `- A` (1) and `- B` (2) -> splits list!
+    assert!(engine.move_drag_unit_to(0, 2));
+    let md_split = engine.to_markdown();
+    assert!(
+        md_split.contains("- A\n\nIntro\n\n- B"),
+        "split failed: {md_split:?}"
+    );
+    assert!(engine.undo());
+    assert!(engine.to_markdown().starts_with("Intro"));
+}
+
+#[test]
+fn drag_and_heading_jump_place_caret_at_target_end() {
+    // 1. Heading TOC jump lands at the end of the heading text (`标题|`)
+    let mut engine = ProseEngine::from_markdown("# 主标题\n\n正文段落\n\n## 二级标题\n\n尾部\n");
+    let headings = engine.headings();
+    assert_eq!(headings.len(), 2);
+    let h2_pos = headings[1].0;
+    let h2_end = engine.textblock_end(h2_pos);
+    assert!(h2_end > h2_pos);
+    engine.set_text_selection(h2_end, h2_end);
+    assert!(engine.insert_text("（续）"));
+    assert!(
+        engine.to_markdown().contains("## 二级标题（续）"),
+        "heading jump should append at end: {:?}",
+        engine.to_markdown()
+    );
+
+    // 2. Dragging a paragraph lands caret at the end of the moved paragraph
+    let mut drag_doc = ProseEngine::from_markdown("第一段\n\n第二段\n\n- 列表甲\n- 列表乙\n");
+    assert!(drag_doc.move_drag_unit_to(0, 2));
+    assert!(drag_doc.insert_text("！"));
+    assert!(
+        drag_doc.to_markdown().contains("第二段\n\n第一段！"),
+        "dragged paragraph caret should land at end: {:?}",
+        drag_doc.to_markdown()
+    );
+
+    // 3. Dragging a list item lands caret at the end of the moved list item
+    assert!(drag_doc.move_drag_unit_to(3, 2));
+    assert!(drag_doc.insert_text("✓"));
+    assert!(
+        drag_doc.to_markdown().contains("- 列表乙✓\n- 列表甲"),
+        "dragged list item caret should land at end: {:?}",
+        drag_doc.to_markdown()
+    );
+}
+
+#[test]
+fn insert_image_creates_standalone_block_and_undoes_cleanly() {
+    // 1. Inserting into an empty document places the image block + writable paragraph below
+    let mut empty = ProseEngine::from_markdown("");
+    assert!(empty.insert_image("./assets/demo.png", "封面图"));
+    assert!(empty.insert_text("图片说明"));
+    let md = empty.to_markdown();
+    assert!(
+        md.contains("![封面图](./assets/demo.png)") && md.contains("图片说明"),
+        "md={md:?}"
+    );
+
+    // 2. Inserting from a non-empty paragraph creates a standalone image block below & undoes in one step
+    let mut doc = ProseEngine::from_markdown("第一段文字\n");
+    let end = doc.textblock_end(1);
+    doc.set_text_selection(end, end);
+    assert!(doc.insert_image("https://img.example.com/a.webp", "架构图"));
+    let after = doc.to_markdown();
+    assert!(
+        after.contains("第一段文字") && after.contains("![架构图](https://img.example.com/a.webp)"),
+        "after={after:?}"
+    );
+    assert!(doc.undo());
+    assert_eq!(doc.to_markdown().trim(), "第一段文字");
+
+    // 3. Two-step protective deletion: caret below image detects adjacent image block
+    //    (1st Backspace selects it in Writer; 2nd Backspace deletes it via delete_block_at)
+    assert!(doc.insert_image("./assets/pic.png", "示例"));
+    assert!(doc.to_markdown().contains("![示例](./assets/pic.png)"));
+    let img_block = doc.adjacent_image_block(false);
+    assert!(
+        img_block.is_some(),
+        "caret below image should detect image block"
+    );
+    assert!(doc.delete_block_at(img_block.unwrap()));
+    assert!(
+        !doc.to_markdown().contains("pic.png"),
+        "deleting selected image block should remove it: {:?}",
+        doc.to_markdown()
+    );
+    assert!(doc.undo());
+    assert!(doc.to_markdown().contains("![示例](./assets/pic.png)"));
+
+    // 4. Caret at end of paragraph above image detects adjacent image block for Delete too
+    let p1_end = doc.textblock_end(1);
+    doc.set_text_selection(p1_end, p1_end);
+    let next_img = doc.adjacent_image_block(true);
+    assert!(
+        next_img.is_some(),
+        "caret above image should detect image block"
+    );
+    assert!(doc.delete_forward());
+    assert!(
+        !doc.to_markdown().contains("pic.png"),
+        "delete before image should delete it: {:?}",
+        doc.to_markdown()
+    );
+
+    // 5. Select All (Ctrl+A) + Copy (Ctrl+C) + Paste (Ctrl+V) preserves images cleanly
+    let mut img_doc = ProseEngine::from_markdown("# 封面\n");
+    assert!(img_doc.insert_image("C:/Users/demo/images/test.png", "示例图"));
+    assert!(img_doc.select_all());
+    let copied = img_doc.selected_markdown();
+    assert!(
+        copied.contains("![示例图](C:/Users/demo/images/test.png)"),
+        "Ctrl+A copy must include image markdown: {copied:?}"
+    );
+    // Paste into an empty document
+    let mut target_empty = ProseEngine::from_markdown("");
+    assert!(target_empty.paste_text(&copied));
+    assert!(
+        target_empty
+            .to_markdown()
+            .contains("![示例图](C:/Users/demo/images/test.png)"),
+        "paste into empty doc lost image: {:?}",
+        target_empty.to_markdown()
+    );
+    // Paste over an AllSelection in a non-empty document
+    let mut target_all = ProseEngine::from_markdown("旧内容\n");
+    assert!(target_all.select_all());
+    assert!(target_all.paste_text(&copied));
+    assert!(
+        target_all
+            .to_markdown()
+            .contains("![示例图](C:/Users/demo/images/test.png)"),
+        "paste over Ctrl+A lost image: {:?}",
+        target_all.to_markdown()
+    );
+    // Copy & paste a document containing ONLY an image
+    let mut solo = ProseEngine::from_markdown("");
+    assert!(solo.insert_image("./assets/only.png", ""));
+    assert!(solo.select_all());
+    let solo_md = solo.selected_markdown();
+    assert!(
+        solo_md.contains("![](./assets/only.png)"),
+        "solo image Ctrl+A copy failed: {solo_md:?}"
+    );
+    let mut solo_dest = ProseEngine::from_markdown("段落文字\n");
+    let end = solo_dest.textblock_end(1);
+    solo_dest.set_text_selection(end, end);
+    assert!(solo_dest.paste_text(&solo_md));
+    assert!(
+        solo_dest.to_markdown().contains("![](./assets/only.png)"),
+        "pasting solo image markdown into text doc failed: {:?}",
+        solo_dest.to_markdown()
+    );
+
+    // 6. Image alignment & width round-trip cleanly through GFM HTML and revert to pure Markdown
+    let mut aligned = ProseEngine::from_markdown("");
+    assert!(aligned.insert_image("./assets/fig.png", "结构图"));
+    assert!(aligned.set_image_align(1, Some("center")));
+    assert!(aligned.set_image_width(1, Some(480)));
+    let md_html = aligned.to_markdown();
+    assert!(
+        md_html.contains(
+            "<p align=\"center\"><img src=\"./assets/fig.png\" alt=\"结构图\" width=\"480\" /></p>"
+        ),
+        "aligned/resized image markdown={md_html:?}"
+    );
+    let reparsed = ProseEngine::from_markdown(&md_html);
+    let img_node = reparsed.doc().child(0).child(0);
+    assert_eq!(img_node.ty().name(), "image");
+    assert_eq!(
+        img_node.attrs().get("align").and_then(Value::as_str),
+        Some("center")
+    );
+    assert_eq!(
+        img_node.attrs().get("width").and_then(Value::as_u64),
+        Some(480)
+    );
+    // Resetting back to default left + auto width returns to pure Markdown `![...](...)`
+    assert!(aligned.set_image_align(1, None));
+    assert!(aligned.set_image_width(1, None));
+    assert!(
+        aligned
+            .to_markdown()
+            .contains("![结构图](./assets/fig.png)"),
+        "default align/width should stay pure markdown: {:?}",
+        aligned.to_markdown()
+    );
+}
+
+#[test]
+fn inline_ai_commit_and_ghost_ink_are_isolated_single_undo() {
+    let original = "第一段原始文字。\n\n第二段保留内容。\n";
+    let mut eng = ProseEngine::from_markdown(original);
+    assert_eq!(eng.top_block_index_at(2), Some(0));
+
+    // Detached preview parsing never mutates the live document
+    let preview = eng.parse_markdown_preview("- 要点一\n- 要点二").unwrap();
+    assert_eq!(preview.child_count(), 1);
+    assert_eq!(eng.to_markdown().trim(), original.trim());
+
+    // Atomic block replacement commits cleanly and rolls back in ONE undo
+    assert_eq!(
+        eng.replace_top_block_with_markdown(0, "**优化后的第一段。**"),
+        Some(0)
+    );
+    assert!(eng.to_markdown().contains("**优化后的第一段。**"));
+    assert!(eng.undo());
+    assert_eq!(eng.to_markdown().trim(), original.trim());
+
+    // Atomic insert after block + Ghost Ink single-undo
+    assert_eq!(eng.insert_markdown_after_block(0, "> 补充引用"), Some(1));
+    assert!(eng.to_markdown().contains("> 补充引用"));
+    assert!(eng.undo());
+    assert_eq!(eng.to_markdown().trim(), original.trim());
+
+    let end0 = eng.textblock_end(1);
+    assert!(eng.insert_ghost_ink_at(end0, "这是续写的句子。"));
+    assert!(
+        eng.to_markdown()
+            .contains("第一段原始文字。这是续写的句子。")
+    );
+    assert!(eng.undo());
+    assert_eq!(eng.to_markdown().trim(), original.trim());
+}
+
+#[test]
+fn visual_search_ignores_hidden_urls_matches_unescaped_text_and_undoes_once() {
+    let md = "访问 [官网链接](https://secret-url.example) 并查看 a\\_b 和 **本地**优先。\n";
+    let mut eng = ProseEngine::from_markdown(md);
+    let search = crate::search::Search::default();
+
+    // Hidden link URL is NOT matched in visual mode.
+    assert!(
+        eng.find_visual_matches(&search, "secret-url")
+            .unwrap()
+            .is_empty()
+    );
+    // Escaped underscore `a\_b` IS matched as visible `a_b`.
+    let u_matches = eng.find_visual_matches(&search, "a_b").unwrap();
+    assert_eq!(u_matches.len(), 1);
+    // Cross-mark bold text `**本地**优先` IS matched as visible `本地优先`.
+    let bold_matches = eng.find_visual_matches(&search, "本地优先").unwrap();
+    assert_eq!(bold_matches.len(), 1);
+
+    // Visual replace commits in ONE undoable step and preserves link URL untouched.
+    assert!(eng.replace_visual_matches(&bold_matches, "原生极速"));
+    let after = eng.to_markdown();
+    assert!(after.contains("https://secret-url.example"));
+    assert!(after.contains("原生极速"));
+    assert!(eng.undo());
+    assert!(eng.to_markdown().contains("本地"));
+}
+
+#[test]
+fn backspace_and_caret_step_cleanly_in_paragraph_with_hard_break_and_inline_image() {
+    let mut eng = ProseEngine::from_markdown("Line 1\\\nLine 2");
+    let end = eng.doc().child(0).content().size() + 1;
+    eng.set_text_selection(end, end);
+    // Backspace at the end must delete only '2', never the entire paragraph!
+    assert!(eng.delete_backward());
+    assert_eq!(eng.doc().text_content(), "Line 1\nLine ");
+    assert_eq!(eng.doc().child(0).child_count(), 3);
+
+    let before_hb = 1 + "Line 1".len();
+    eng.set_text_selection(before_hb, before_hb);
+    assert!(eng.move_horizontal(true, false));
+    assert_eq!(eng.selection().head(), before_hb + 1);
+    assert!(eng.move_horizontal(false, false));
+    assert_eq!(eng.selection().head(), before_hb);
+
+    let mut with_img = ProseEngine::from_markdown("See ![a](x.png) [[NoteOne]] and[^fn1]!");
+    let end_img = with_img.doc().child(0).content().size() + 1;
+    with_img.set_text_selection(end_img, end_img);
+    assert!(with_img.delete_backward());
+    assert!(with_img.doc().text_content().contains("NoteOne"));
+    let wiki_pos = 1 + "See ".len() + 1 + " [[No".len();
+    assert_eq!(with_img.wikilink_at(wiki_pos).as_deref(), Some("NoteOne"));
+    let fn_pos = 1 + "See ".len() + 1 + " [[NoteOne]] and[^f".len();
+    assert_eq!(with_img.footnote_at(fn_pos).as_deref(), Some("fn1"));
+
+    // Non-ASCII inline HTML comment inside styled span parses safely with textStyle active.
+    let styled = ProseEngine::from_markdown("<span style=\"color:red\">前 <!--注--> 后</span>");
+    assert!(styled.doc().text_content().contains("前"));
+    assert!(styled.doc().text_content().contains("后"));
+}
+
+#[test]
+fn preedit_cancel_restores_selection_paste_cancels_preedit_and_snapshots_exclude_preedit() {
+    let mut eng = ProseEngine::from_markdown("hello world");
+    eng.set_text_selection(1, 6); // "hello"
+    eng.set_preedit("ni");
+    assert_eq!(eng.snapshot_markdown().trim(), "hello world");
+    eng.set_preedit("nihao");
+    assert_eq!(eng.snapshot_markdown().trim(), "hello world");
+    eng.cancel_preedit();
+    assert_eq!(eng.doc().text_content(), "hello world");
+    assert_eq!(eng.selection().from(), 1);
+    assert_eq!(eng.selection().to(), 6);
+
+    eng.set_preedit("ni");
+    assert!(eng.commit_preedit("你好"));
+    assert_eq!(eng.doc().text_content(), "你好 world");
+    assert!(eng.undo());
+    assert_eq!(eng.doc().text_content(), "hello world");
+
+    let end = eng.doc().child(0).content().size() + 1;
+    eng.set_text_selection(end, end);
+    eng.set_preedit("pinyin");
+    assert_eq!(eng.snapshot_markdown().trim(), "hello world");
+    assert!(eng.paste_text("!"));
+    assert_eq!(eng.doc().text_content(), "hello world!");
+    assert!(!eng.to_markdown().contains("pinyin"));
+
+    // Single-paragraph AllSelection + preedit cancel / commit / undo must not corrupt blocks.
+    let mut all_eng = ProseEngine::from_markdown("hello world");
+    assert!(all_eng.select_all());
+    all_eng.set_preedit("ni");
+    assert_eq!(all_eng.snapshot_markdown().trim(), "hello world");
+    all_eng.cancel_preedit();
+    assert_eq!(all_eng.doc().child_count(), 1);
+    assert_eq!(all_eng.doc().text_content(), "hello world");
+    all_eng.set_preedit("ni");
+    assert!(all_eng.commit_preedit("你好"));
+    assert_eq!(all_eng.doc().text_content(), "你好");
+    assert!(all_eng.undo());
+    assert_eq!(all_eng.doc().text_content(), "hello world");
+
+    // Commands during active preedit cancel preedit and do not freeze write_markdown().
+    let mut cmd_eng = ProseEngine::from_markdown("abc");
+    cmd_eng.set_text_selection(4, 4);
+    cmd_eng.set_preedit("xyz");
+    assert!(cmd_eng.insert_image("./a.png", "a"));
+    assert!(cmd_eng.to_markdown().contains("![a](./a.png)"));
+    assert!(!cmd_eng.to_markdown().contains("xyz"));
+}
+
+#[test]
+fn table_cross_cell_drag_keeps_multi_cell_selection_and_copies_all_cells() {
+    let mut eng = ProseEngine::from_markdown(
+        "Before\n\n| A | B |\n| --- | --- |\n| C | D |\n| E | F |\n\nAfter\n",
+    );
+    // Find exact text positions for cells A, C, D, E, F and outside paragraphs.
+    let doc = eng.doc().clone();
+    let mut positions = std::collections::HashMap::new();
+    let mut walk = |node: &Node, offset: usize| {
+        if node.is_text()
+            && let Some(t) = node.text()
+        {
+            positions.insert(t.to_owned(), offset);
+        }
+    };
+    fn visit(node: &Node, base: usize, f: &mut impl FnMut(&Node, usize)) {
+        let mut pos = base;
+        for i in 0..node.child_count() {
+            let child = node.child(i);
+            f(child, pos);
+            if !child.is_leaf() {
+                visit(child, pos + 1, f);
+            }
+            pos += child.node_size();
+        }
+    }
+    visit(&doc, 0, &mut walk);
+
+    let pos_before = positions["Before"];
+    let pos_a = positions["A"];
+    let pos_c = positions["C"];
+    let pos_d = positions["D"];
+    let pos_e = positions["E"];
+    let pos_f = positions["F"];
+
+    // `table_pos_at` returns None outside the table and Some(table_pos) inside.
+    assert_eq!(eng.table_pos_at(pos_before), None);
+    let table_pos = eng.table_pos_at(pos_a).expect("A must be inside table");
+    assert_eq!(eng.table_pos_at(pos_f), Some(table_pos));
+
+    // Dragging from middle of cell A ("A") into cell C ("C") keeps character-level
+    // TextSelection (NOT whole-cell block selection), preserving A through C.
+    assert!(eng.set_text_selection(pos_a, pos_c + 1));
+    assert!(
+        eng.selection().as_custom::<CellSelection>().is_none(),
+        "cross-cell drag must remain character-level TextSelection, not block CellSelection"
+    );
+    assert_eq!(eng.selection().from(), pos_a);
+    assert_eq!(eng.selection().to(), pos_c + 1);
+    assert_eq!(eng.selected_text(), "A\tB\nC");
+    assert_eq!(eng.selected_markdown(), "A\tB\nC");
+
+    // Subsequent drag move using `selection_anchor_pos()` extends down to E without dropping A!
+    let anchor = eng.selection_anchor_pos();
+    assert_eq!(anchor, pos_a);
+    assert!(eng.set_text_selection(anchor, pos_e + 1));
+    assert!(eng.selection().as_custom::<CellSelection>().is_none());
+    assert_eq!(eng.selected_text(), "A\tB\nC\tD\nE");
+
+    // Deleting a cross-cell text selection clears only the selected text and keeps the table intact.
+    assert!(eng.set_text_selection(pos_c, pos_d + 1));
+    assert_eq!(eng.selected_text(), "C\tD");
+    assert!(eng.delete_selection());
+    assert!(eng.to_markdown().contains("| A | B |"));
+    assert!(eng.to_markdown().contains("| E | F |"));
+
+    // Dragging back into a single cell selects just that cell's characters.
+    let _ = pos_d;
+    assert!(eng.set_text_selection(pos_a, pos_a + 1));
+    assert!(eng.selection().as_custom::<CellSelection>().is_none());
+    assert_eq!(eng.selected_text(), "A");
+}
+
+#[test]
+fn backspace_at_heading_start_deletes_preceding_horizontal_rule_without_stripping_heading() {
+    let mut eng = ProseEngine::from_markdown("Above\n\n---\n\n# 121\n");
+    // Find the start of heading "121"
+    let doc = eng.doc().clone();
+    let mut heading_start = None;
+    let mut pos = 0usize;
+    for i in 0..doc.child_count() {
+        let child = doc.child(i);
+        if child.ty().name() == "heading" {
+            heading_start = Some(pos + 1);
+            break;
+        }
+        pos += child.node_size();
+    }
+    let heading_start = heading_start.expect("heading must exist");
+    eng.set_text_selection(heading_start, heading_start);
+    assert!(eng.delete_backward());
+    let md = eng.to_markdown();
+    assert!(
+        !md.contains("---"),
+        "horizontal rule should be deleted: {md}"
+    );
+    assert!(
+        md.contains("# 121"),
+        "heading format must stay intact after deleting horizontal rule: {md}"
+    );
+    // Single undo restores the horizontal rule cleanly.
+    assert!(eng.undo());
+    assert!(eng.to_markdown().contains("---"));
+}
+
+#[test]
+fn horizontal_rule_requires_space_or_enter_and_never_fires_on_bare_dashes() {
+    // Bare `---` stays plain text until Space or Enter confirms it.
+    let mut eng = ProseEngine::from_markdown("");
+    for ch in ["-", "-", "-"] {
+        assert!(eng.insert_text(ch));
+    }
+    assert_eq!(eng.doc().child(0).ty().name(), "paragraph");
+    assert_eq!(eng.doc().child(0).text_content(), "---");
+
+    // Pressing Enter converts `---` into a horizontalRule + fresh paragraph below.
+    assert!(eng.handle_key("Enter"));
+    assert_eq!(eng.doc().child(0).ty().name(), "horizontalRule");
+    assert_eq!(eng.doc().child(1).ty().name(), "paragraph");
+    assert!(eng.insert_text("Next"));
+    assert_eq!(eng.doc().child(1).text_content(), "Next");
+
+    // Typing `--- ` (with trailing space) also converts to horizontalRule.
+    let mut eng_space = ProseEngine::from_markdown("");
+    for ch in ["-", "-", "-", " "] {
+        assert!(eng_space.insert_text(ch));
+    }
+    assert_eq!(eng_space.doc().child(0).ty().name(), "horizontalRule");
+
+    // `___` and `***` with Enter also convert cleanly.
+    let mut eng_stars = ProseEngine::from_markdown("");
+    for ch in ["*", "*", "*"] {
+        assert!(eng_stars.insert_text(ch));
+    }
+    assert_eq!(eng_stars.doc().child(0).ty().name(), "paragraph");
+    assert!(eng_stars.handle_key("Enter"));
+    assert_eq!(eng_stars.doc().child(0).ty().name(), "horizontalRule");
+}
+
+#[test]
+fn select_all_progressive_selects_block_first_then_whole_doc_including_diagrams() {
+    let md = "# 标题\n\n```mermaid\nflowchart TD\n  A --> B\n```\n\n正文段落\n";
+    let mut eng = ProseEngine::from_markdown(md);
+    // Place caret inside heading (pos 2).
+    eng.set_text_selection(2, 2);
+    let mermaid_pos = eng.doc().child(0).node_size();
+    assert!(!eng.is_block_selected(mermaid_pos));
+
+    // 1st Ctrl+A selects only the current heading block.
+    assert!(eng.select_all_progressive());
+    assert_eq!(eng.selected_markdown().trim(), "标题");
+    assert!(!eng.is_block_selected(mermaid_pos));
+
+    // 2nd Ctrl+A expands to the entire document, covering the Mermaid diagram.
+    assert!(eng.select_all_progressive());
+    assert!(eng.is_block_selected(mermaid_pos));
+    let all_md = eng.selected_markdown();
+    assert!(all_md.contains("```mermaid"));
+    assert!(all_md.contains("正文段落"));
+}
+
+#[test]
+fn line_edge_delete_active_block_delete_and_duplicate_undo_cleanly() {
+    let mut eng = ProseEngine::from_markdown("Hello world!\n\nSecond paragraph.\n");
+    // Place caret after "Hello " (doc pos 1 + 6 = 7).
+    eng.set_text_selection(7, 7);
+    assert!(eng.delete_to_line_edge(false));
+    assert_eq!(eng.doc().child(0).text_content(), "world!");
+    assert!(eng.undo());
+    assert_eq!(eng.doc().child(0).text_content(), "Hello world!");
+
+    // Delete to line end from pos 6 ("Hello| world!").
+    eng.set_text_selection(6, 6);
+    assert!(eng.delete_to_line_edge(true));
+    assert_eq!(eng.doc().child(0).text_content(), "Hello");
+    assert!(eng.undo());
+    assert_eq!(eng.doc().child(0).text_content(), "Hello world!");
+
+    // Delete entire active block in one undoable transaction.
+    eng.set_text_selection(3, 3);
+    assert!(eng.delete_active_block());
+    assert_eq!(eng.doc().child_count(), 1);
+    assert_eq!(eng.doc().child(0).text_content(), "Second paragraph.");
+    assert!(eng.undo());
+    assert_eq!(eng.doc().child_count(), 2);
+
+    // Duplicate active block below and undo cleanly.
+    eng.set_text_selection(3, 3);
+    assert!(eng.duplicate_active_block(false));
+    assert_eq!(eng.doc().child_count(), 3);
+    assert_eq!(eng.doc().child(0).text_content(), "Hello world!");
+    assert_eq!(eng.doc().child(1).text_content(), "Hello world!");
+    assert!(eng.undo());
+    assert_eq!(eng.doc().child_count(), 2);
+}

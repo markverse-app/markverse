@@ -41,7 +41,7 @@ pub const MAX_STYLE_GUIDE_BYTES: usize = 4096;
 pub const STYLE_GUIDE_REL_PATH: &str = ".markverse/style.md";
 
 /// One transparent tool execution record shown as a compact pill in AI Studio.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AgentToolTrace {
     pub tool: String,
     pub target: String,

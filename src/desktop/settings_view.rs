@@ -2700,6 +2700,35 @@ impl Workbench {
                                 .aria_label(t.set_ai_system_prompt)
                                 .into_any_element(),
                             )),
+                        )
+                        .child(section_heading(t.set_ai_sec_history, fp))
+                        .child(setting_row(
+                            t.set_ai_save_history,
+                            t.set_ai_save_history_desc,
+                            fp,
+                            UiSwitch::new(
+                                "pref-ai-save-history",
+                                ai.save_history,
+                                t.set_ai_save_history,
+                                fp,
+                            )
+                            .on_click(cx.listener(|s, _, _, c| s.toggle_ai_save_history(c))),
+                        ))
+                        .child(
+                            setting_row(
+                                t.set_ai_history_storage,
+                                t.set_ai_history_count_desc(self.ai_history.index.sessions.len()),
+                                fp,
+                                UiButton::new("pref-ai-clear-history", t.set_ai_clear_history, fp)
+                                    .scale(ButtonScale::Md)
+                                    .tone(ButtonTone::Danger)
+                                    .icon("trash")
+                                    .disabled(self.ai_history.index.sessions.is_empty())
+                                    .on_click(cx.listener(|s, _, w, c| {
+                                        s.show_panel(Panel::ClearAiHistory, w, c);
+                                    })),
+                            )
+                            .border_b_0(),
                         );
                 }
             }

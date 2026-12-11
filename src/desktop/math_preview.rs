@@ -1767,7 +1767,9 @@ pub(super) fn render_math_block_preview(
         .items_start()
         .gap(px(10.));
 
-    let selected = writer.prose.is_block_selected(node_pos);
+    let is_card_selected = writer.selected_image == Some(node_pos);
+    let is_card_select_all = is_card_selected && writer.block_select_all_armed;
+    let selected = writer.prose.is_block_selected(node_pos) || is_card_select_all;
     if lines.is_empty() {
         body = body.child(
             div()
@@ -1827,9 +1829,17 @@ pub(super) fn render_math_block_preview(
                         ));
                     }
                 } else if (is_empty_math || ev.click_count >= 2) && s.prose.focus_block(node_pos) {
+                    s.selected_image = None;
+                    s.block_select_all_armed = false;
                     s.caret_placed = true;
                     s.changed(w, c);
                     s.focus(w, c);
+                } else {
+                    s.selected_image = Some(node_pos);
+                    s.block_select_all_armed = false;
+                    s.prose_overlay_dirty = true;
+                    s.focus(w, c);
+                    c.notify();
                 }
             }),
         )
@@ -1844,9 +1854,16 @@ pub(super) fn render_math_block_preview(
                     ..rgb(p.rail).into()
                 })
                 .border_1()
-                .border_color(Hsla {
-                    a: 0.28,
-                    ..rgb(p.edge).into()
+                .border_color(if is_card_selected {
+                    Hsla {
+                        a: 0.85,
+                        ..rgb(p.accent).into()
+                    }
+                } else {
+                    Hsla {
+                        a: 0.28,
+                        ..rgb(p.edge).into()
+                    }
                 })
                 .group_hover(group_id.clone(), move |s| {
                     s.border_color(Hsla {

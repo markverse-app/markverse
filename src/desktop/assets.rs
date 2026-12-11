@@ -97,6 +97,8 @@ impl AssetSource for Assets {
             "outline",
             "grip",
             "highlight",
+            "history",
+            "pin",
             "trash",
             "row-above",
             "row-below",

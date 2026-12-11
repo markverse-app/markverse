@@ -80,7 +80,7 @@ impl Workbench {
                 self.sidebar_resize_hover = false;
                 self.sidebar_resize_anchor = None;
             }
-            if self.ai_chat.attachments.is_empty() {
+            if self.ai_chat.attachments.is_empty() && !self.is_ai_doc_switch_pending() {
                 self.attach_active_document_to_chat(c);
             }
             w.focus(&self.ai_chat_input.focus_handle(c), c);
@@ -88,6 +88,7 @@ impl Workbench {
             self.ai_drawer_resizing = false;
             self.ai_drawer_resize_hover = false;
             self.ai_drawer_resize_anchor = None;
+            self.ai_history.open = false;
             self.ai_context_picker_open = false;
             self.ai_model_picker_open = false;
             self.ai_send_picker_open = false;
@@ -116,14 +117,7 @@ impl Workbench {
     }
 
     pub(super) fn clear_ai_chat(&mut self, c: &mut Context<Self>) {
-        self.cancel_ai_chat(c);
-        self.ai_chat.clear();
-        self.ai_context_picker_open = false;
-        self.ai_model_picker_open = false;
-        self.ai_send_picker_open = false;
-        self.ai_review_pane = None;
-        self.attach_active_document_to_chat(c);
-        c.notify();
+        self.start_new_ai_chat_session(c);
     }
 
     pub(super) fn toggle_ai_review_pane(
@@ -221,6 +215,13 @@ impl Workbench {
             *id == tab_id && name == &tab_name && *l == lang && *prev_non_empty == has_content
         });
         if same_meta {
+            return;
+        }
+
+        if !same_tab && self.is_ai_doc_switch_pending() {
+            // Do not silently overwrite the bound document context while the user
+            // has not decided whether to switch/start a new session or stay here.
+            self.ai_review_pane = None;
             return;
         }
 
@@ -345,13 +346,18 @@ impl Workbench {
     }
 
     pub(super) fn cancel_ai_chat(&mut self, c: &mut Context<Self>) {
+        self.ai_chat_stream_gen = self.ai_chat_stream_gen.wrapping_add(1);
         if let Some(handle) = self.ai_chat_abort.take() {
             handle.abort();
         }
+        let had_active = self.ai_chat_active_turn.is_some();
         if let Some(turn_id) = self.ai_chat_active_turn.take() {
             self.ai_chat.finish_turn(turn_id, None);
         }
         self.ai_chat_busy = false;
+        if had_active {
+            self.persist_active_ai_session(true, c);
+        }
         c.notify();
     }
 
@@ -372,10 +378,21 @@ impl Workbench {
         if user_text.is_empty() {
             return;
         }
+        self.invalidate_pending_ai_history_load();
+        self.ai_history.open = false;
         self.ai_context_picker_open = false;
         self.ai_model_picker_open = false;
         self.ai_send_picker_open = false;
         self.ai_chat_input.update(c, |st, c| st.set_value("", w, c));
+
+        // If the user sends directly without clicking the switch banner, treat it as
+        // "Stay here": dismiss the prompt for this (session, doc) pair so the following
+        // `reconcile_ai_active_document` syncs the currently viewed document into context.
+        if let Some(prompt) = self.ai_doc_switch_prompt() {
+            self.ai_history
+                .dismissed_docs
+                .insert((prompt.session_id, prompt.current_doc_token));
+        }
 
         // Refresh live content for any attached open tabs and snapshot all open tabs
         // so read-only workspace tools can inspect open/unsaved documents even without a folder.
@@ -412,10 +429,14 @@ impl Workbench {
             workspace_root,
             open_tabs,
         };
+        self.ensure_active_ai_session_meta(&user_text);
         let (turn_id, mut extra_system, mut messages) = self
             .ai_chat
             .begin_turn_with_options(user_text, has_tools, None);
+        self.persist_active_ai_session(true, c);
         let abort = AbortHandle::new();
+        self.ai_chat_stream_gen = self.ai_chat_stream_gen.wrapping_add(1);
+        let stream_gen = self.ai_chat_stream_gen;
         self.ai_chat_busy = true;
         self.ai_chat_abort = Some(abort.clone());
         self.ai_chat_active_turn = Some(turn_id);
@@ -566,43 +587,53 @@ impl Workbench {
                         }
                     }
                 }
-                if reset_content
+                if poll_abort.is_aborted() {
+                    break;
+                }
+                let has_chunk = reset_content
                     || !traces_buf.is_empty()
                     || !delta_buf.is_empty()
-                    || !reason_buf.is_empty()
-                {
-                    let _ = this.update(cx, |s, c| {
-                        if reset_content {
-                            s.ai_chat.reset_turn_content(turn_id);
-                        }
-                        for tr in traces_buf {
-                            s.ai_chat.push_tool_trace(turn_id, tr);
-                        }
-                        if !reason_buf.is_empty() {
-                            s.ai_chat.push_delta(turn_id, &reason_buf, true);
-                        }
-                        if !delta_buf.is_empty() {
-                            s.ai_chat.push_delta(turn_id, &delta_buf, false);
-                        }
-                        s.ai_chat_scroll.scroll_to_bottom();
-                        c.notify();
-                    });
-                }
-                if let Some((usage, err)) = done_payload {
-                    let clean_err = err.filter(|m| !m.is_empty());
-                    let _ = this.update(cx, |s, c| {
-                        if s.ai_chat_active_turn == Some(turn_id) {
-                            s.ai_chat_busy = false;
-                            s.ai_chat_abort = None;
-                            s.ai_chat_active_turn = None;
-                        }
-                        if let Some(usage) = usage {
-                            s.ai_chat.record_turn_usage(turn_id, usage);
-                        }
-                        s.ai_chat.finish_turn(turn_id, clean_err);
-                        s.ai_chat_scroll.scroll_to_bottom();
-                        c.notify();
-                    });
+                    || !reason_buf.is_empty();
+                if has_chunk || done_payload.is_some() {
+                    let stale = this
+                        .update(cx, |s, c| {
+                            if s.ai_chat_stream_gen != stream_gen
+                                || s.ai_chat_active_turn != Some(turn_id)
+                            {
+                                return true;
+                            }
+                            if reset_content {
+                                s.ai_chat.reset_turn_content(turn_id);
+                            }
+                            for tr in traces_buf {
+                                s.ai_chat.push_tool_trace(turn_id, tr);
+                            }
+                            if !reason_buf.is_empty() {
+                                s.ai_chat.push_delta(turn_id, &reason_buf, true);
+                            }
+                            if !delta_buf.is_empty() {
+                                s.ai_chat.push_delta(turn_id, &delta_buf, false);
+                            }
+                            if let Some((usage, err)) = done_payload {
+                                let clean_err = err.filter(|m| !m.is_empty());
+                                s.ai_chat_busy = false;
+                                s.ai_chat_abort = None;
+                                s.ai_chat_active_turn = None;
+                                if let Some(usage) = usage {
+                                    s.ai_chat.record_turn_usage(turn_id, usage);
+                                }
+                                s.ai_chat.finish_turn(turn_id, clean_err);
+                                s.persist_active_ai_session(true, c);
+                            }
+                            s.ai_chat_scroll.scroll_to_bottom();
+                            c.notify();
+                            false
+                        })
+                        .unwrap_or(true);
+                    if stale {
+                        poll_abort.abort();
+                        break;
+                    }
                 }
             }
         })
@@ -646,6 +677,19 @@ impl Workbench {
             c.notify();
             return;
         }
+        let prev_block_texts: Vec<String> = if mode == ChatApplyMode::ReplaceDocument {
+            let wr = writer.read(c);
+            if wr.is_prose_mode() {
+                let doc = wr.prose.doc();
+                (0..doc.child_count())
+                    .map(|i| doc.child(i).text_content())
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
         let applied = writer.update(c, |wr, c| {
             let pre_prose = wr.is_prose_mode().then(|| {
                 let sel = wr.prose.selection();
@@ -706,7 +750,31 @@ impl Workbench {
                 if wr.is_prose_mode() {
                     let last_block = wr.prose.doc().child_count().saturating_sub(1);
                     let (start_b, end_b) = match (mode, pre_prose) {
-                        (ChatApplyMode::ReplaceDocument, _) => (0, last_block),
+                        (ChatApplyMode::ReplaceDocument, _) => {
+                            let doc = wr.prose.doc();
+                            let new_count = doc.child_count();
+                            let mut first_diff = 0usize;
+                            while first_diff < prev_block_texts.len()
+                                && first_diff < new_count
+                                && doc.child(first_diff).text_content()
+                                    == prev_block_texts[first_diff]
+                            {
+                                first_diff += 1;
+                            }
+                            let mut prev_tail = prev_block_texts.len();
+                            let mut new_tail = new_count;
+                            while prev_tail > first_diff
+                                && new_tail > first_diff
+                                && doc.child(new_tail - 1).text_content()
+                                    == prev_block_texts[prev_tail - 1]
+                            {
+                                prev_tail -= 1;
+                                new_tail -= 1;
+                            }
+                            let s = first_diff.min(last_block);
+                            let e = new_tail.saturating_sub(1).max(s).min(last_block);
+                            (s, e)
+                        }
                         (ChatApplyMode::AppendToDocument, Some((_, prev_count, was_empty))) => {
                             let start = if was_empty {
                                 0
@@ -726,8 +794,12 @@ impl Workbench {
                     };
                     wr.ai_settle_flash = Some((start_b, end_b, c.background_executor().now()));
                     if mode == ChatApplyMode::ReplaceDocument {
-                        wr.prose.set_text_selection(0, 0);
-                        wr.scroll.set_offset(point(px(0.), px(0.)));
+                        if start_b == 0 {
+                            wr.prose.set_text_selection(0, 0);
+                            wr.scroll.set_offset(point(px(0.), px(0.)));
+                        } else if let Some((pos, _)) = wr.prose.top_block_bounds(start_b) {
+                            wr.jump_to_heading(pos + 1, w, c);
+                        }
                     }
                     wr.after_prose_edit(w, c);
                 } else {
@@ -746,8 +818,30 @@ impl Workbench {
         });
         if applied {
             if let Some(tid) = turn_id {
-                self.ai_chat
-                    .set_proposal_status(tid, ProposalStatus::Applied);
+                if mode == ChatApplyMode::ReplaceDocument {
+                    let total_hunks = self
+                        .ai_chat
+                        .turns
+                        .iter()
+                        .find(|tr| tr.id == tid)
+                        .and_then(|tr| {
+                            let base = tr.base_document.as_deref()?;
+                            let parsed = parse_assistant_reply_with_base(
+                                &tr.content,
+                                Some(base),
+                                tr.streaming,
+                            );
+                            let prop = parsed.proposal?;
+                            Some(compute_line_diff(base, &prop.markdown).hunks.len())
+                        })
+                        .unwrap_or(0);
+                    self.ai_chat
+                        .mark_all_remaining_hunks_accepted(tid, total_hunks);
+                } else {
+                    self.ai_chat
+                        .set_proposal_status(tid, ProposalStatus::Applied);
+                }
+                self.persist_active_ai_session(true, c);
             }
             self.notice = Some(match mode {
                 ChatApplyMode::ReplaceDocument => t.notice_ai_replaced_doc.into(),
@@ -768,8 +862,35 @@ impl Workbench {
         let Some(writer) = self.active_writer() else {
             return;
         };
+        let restore_base = self
+            .ai_chat
+            .turns
+            .iter()
+            .find(|tr| tr.id == turn_id)
+            .and_then(|tr| tr.base_document.clone());
         let undone = writer.update(c, |wr, c| {
-            let changed = if wr.is_prose_mode() {
+            let changed = if let Some(ref base) = restore_base {
+                // Restoring the exact pre-proposal snapshot cleanly reverts ALL accepted hunks
+                // (even when 3+ hunks were applied one by one) in one undoable transaction.
+                let ok = if wr.is_prose_mode() {
+                    wr.prose.replace_markdown(base)
+                } else {
+                    let end = wr.editor.text().len();
+                    let _ = wr.editor.select(crate::document::Selection {
+                        anchor: 0,
+                        head: end,
+                    });
+                    wr.editor.insert(base).is_ok()
+                };
+                if ok {
+                    if wr.is_prose_mode() {
+                        wr.after_prose_edit(w, c);
+                    } else {
+                        wr.changed(w, c);
+                    }
+                }
+                ok
+            } else if wr.is_prose_mode() {
                 let ok = wr.prose.undo();
                 if ok {
                     wr.after_prose_edit(w, c);
@@ -787,15 +908,224 @@ impl Workbench {
         });
         if undone {
             self.ai_chat
-                .set_proposal_status(turn_id, ProposalStatus::Pending);
+                .reset_proposal_hunk_decisions(turn_id, ProposalStatus::Pending);
+            self.persist_active_ai_session(true, c);
             self.notice = Some(crate::i18n::t(self.prefs.language).notice_ai_undone.into());
             c.notify();
         }
     }
 
-    pub(super) fn reject_ai_chat_proposal(&mut self, turn_id: u64, c: &mut Context<Self>) {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn set_single_ai_hunk_applied(
+        &mut self,
+        turn_id: u64,
+        hunk_id: usize,
+        apply: bool,
+        total_hunks: usize,
+        base: &str,
+        proposed: &str,
+        anchor: Option<(usize, String)>,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        let t = crate::i18n::t(self.prefs.language);
+        let Some(writer) = self.active_writer() else {
+            self.notice = Some(t.notice_ai_need_doc.into());
+            c.notify();
+            return;
+        };
+        if writer.read(c).read_only {
+            self.notice = Some(t.notice_ai_preview_readonly.into());
+            c.notify();
+            return;
+        }
+
+        // Compute the cumulative accepted set after adding or removing `hunk_id`.
+        let mut next_accepted: std::collections::HashSet<usize> = self
+            .ai_chat
+            .turns
+            .iter()
+            .find(|tr| tr.id == turn_id)
+            .map(|tr| tr.accepted_hunks.clone())
+            .unwrap_or_default();
+        if apply {
+            if !next_accepted.insert(hunk_id) {
+                if let Some((line, ref hint)) = anchor {
+                    self.reveal_ai_diff_location(line, Some(hint.as_str()), w, c);
+                }
+                return;
+            }
+        } else if !next_accepted.remove(&hunk_id) {
+            return;
+        }
+        let excluded: std::collections::HashSet<usize> = (0..total_hunks)
+            .filter(|id| !next_accepted.contains(id))
+            .collect();
+        let next_md = apply_selected_hunks(base, proposed, &excluded);
+
+        let prev_block_texts: Vec<String> = {
+            let wr = writer.read(c);
+            if wr.is_prose_mode() {
+                let doc = wr.prose.doc();
+                (0..doc.child_count())
+                    .map(|i| doc.child(i).text_content())
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        };
+
+        let applied = writer.update(c, |wr, c| {
+            let ok = if wr.is_prose_mode() {
+                wr.prose.replace_markdown(&next_md)
+            } else {
+                let end = wr.editor.text().len();
+                let _ = wr.editor.select(crate::document::Selection {
+                    anchor: 0,
+                    head: end,
+                });
+                wr.editor.insert(&next_md).is_ok()
+            };
+            if ok {
+                if wr.is_prose_mode() {
+                    let doc = wr.prose.doc();
+                    let new_count = doc.child_count();
+                    let last_block = new_count.saturating_sub(1);
+                    let mut first_diff = 0usize;
+                    while first_diff < prev_block_texts.len()
+                        && first_diff < new_count
+                        && doc.child(first_diff).text_content() == prev_block_texts[first_diff]
+                    {
+                        first_diff += 1;
+                    }
+                    let mut prev_tail = prev_block_texts.len();
+                    let mut new_tail = new_count;
+                    while prev_tail > first_diff
+                        && new_tail > first_diff
+                        && doc.child(new_tail - 1).text_content() == prev_block_texts[prev_tail - 1]
+                    {
+                        prev_tail -= 1;
+                        new_tail -= 1;
+                    }
+                    let s_b = first_diff.min(last_block);
+                    let e_b = new_tail.saturating_sub(1).max(s_b).min(last_block);
+                    wr.ai_settle_flash = Some((s_b, e_b, c.background_executor().now()));
+                    wr.after_prose_edit(w, c);
+                    if let Some((pos, _)) = wr.prose.top_block_bounds(s_b) {
+                        let viewport = wr.scroll.bounds();
+                        let viewport_h = f32::from(viewport.size.height);
+                        let pad_top = (viewport_h * 0.25).clamp(48.0, 180.0);
+                        let block_bounds = {
+                            let layout = wr.prose_layout.borrow();
+                            layout
+                                .top_blocks
+                                .iter()
+                                .find(|(b_idx, _)| *b_idx == s_b)
+                                .map(|(_, b)| *b)
+                                .or_else(|| layout.caret_bounds(pos + 1))
+                        };
+                        let est_y = wr.prose_layout.borrow().estimated_y_for_block(s_b);
+                        if let Some(bounds) = block_bounds {
+                            let cur_off = wr.scroll.offset();
+                            let content_y = f32::from(bounds.top() - viewport.top() - cur_off.y);
+                            wr.jump_to_top = false;
+                            wr.reveal = false;
+                            wr.start_smooth_scroll((content_y - pad_top).max(0.0), c);
+                        } else if let Some(est_y) = est_y {
+                            wr.jump_to_top = false;
+                            wr.reveal = false;
+                            wr.start_smooth_scroll((est_y - pad_top).max(0.0), c);
+                        }
+                    }
+                } else {
+                    wr.caret_placed = true;
+                    wr.changed(w, c);
+                    if let Some((line, ref hint)) = anchor {
+                        wr.reveal_source_line(line, Some(hint.as_str()), w, c);
+                    }
+                }
+            }
+            ok
+        });
+
+        if applied {
+            if apply {
+                self.ai_chat.mark_proposal_hunk_accepted(turn_id, hunk_id);
+                let all_handled = self
+                    .ai_chat
+                    .turns
+                    .iter()
+                    .find(|tr| tr.id == turn_id)
+                    .is_some_and(|tr| {
+                        (0..total_hunks).all(|id| {
+                            tr.accepted_hunks.contains(&id) || tr.rejected_hunks.contains(&id)
+                        })
+                    });
+                if all_handled {
+                    self.ai_chat
+                        .set_proposal_status(turn_id, ProposalStatus::Applied);
+                }
+            } else {
+                self.ai_chat.unmark_proposal_hunk_accepted(turn_id, hunk_id);
+            }
+            self.persist_active_ai_session(true, c);
+            c.notify();
+        }
+    }
+
+    pub(super) fn reveal_ai_diff_location(
+        &mut self,
+        line_1based: usize,
+        hint: Option<&str>,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        if let Some(writer) = self.active_writer() {
+            writer.update(c, |wr, c| {
+                wr.reveal_source_line(line_1based, hint, w, c);
+            });
+        }
+    }
+
+    pub(super) fn reject_ai_chat_proposal(
+        &mut self,
+        turn_id: u64,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        // If the user already accepted some individual hunks before clicking Reject on the
+        // whole proposal, cleanly revert those partial edits back to `base_document`.
+        let restore_base = self
+            .ai_chat
+            .turns
+            .iter()
+            .find(|tr| tr.id == turn_id)
+            .filter(|tr| !tr.accepted_hunks.is_empty())
+            .and_then(|tr| tr.base_document.clone());
+        if let Some(base) = restore_base
+            && let Some(writer) = self.active_writer()
+            && !writer.read(c).read_only
+        {
+            writer.update(c, |wr, c| {
+                if wr.is_prose_mode() {
+                    if wr.prose.replace_markdown(&base) {
+                        wr.after_prose_edit(w, c);
+                    }
+                } else {
+                    let end = wr.editor.text().len();
+                    let _ = wr.editor.select(crate::document::Selection {
+                        anchor: 0,
+                        head: end,
+                    });
+                    if wr.editor.insert(&base).is_ok() {
+                        wr.changed(w, c);
+                    }
+                }
+            });
+        }
         self.ai_chat
-            .set_proposal_status(turn_id, ProposalStatus::Rejected);
+            .reset_proposal_hunk_decisions(turn_id, ProposalStatus::Rejected);
+        self.persist_active_ai_session(true, c);
         if self.ai_review_pane.is_some_and(|(id, _)| id == turn_id) {
             self.ai_review_pane = None;
         }
@@ -841,6 +1171,24 @@ impl Workbench {
         let preview_prose_engine = active_writer.as_ref().map(|w| &w.prose);
 
         // ── Luminous Studio Header ──────────────────────────────────────────
+        let header_title: SharedString = if self.ai_history.open {
+            t.ai_history_title.into()
+        } else if let Some(title) = self
+            .ai_history
+            .session_meta
+            .as_ref()
+            .map(|m| m.title.trim())
+            .filter(|s| !s.is_empty())
+        {
+            title.to_owned().into()
+        } else {
+            t.ai_drawer_title.into()
+        };
+        let history_btn = button("ai-drawer-history", "history", t.ai_history_tip, p, cx)
+            .compact()
+            .quiet()
+            .active(self.ai_history.open)
+            .on_click(cx.listener(|s, _, w, c| s.toggle_ai_history_view(w, c)));
         let header = div()
             .h(px(46.))
             .flex_shrink_0()
@@ -856,10 +1204,11 @@ impl Workbench {
             .gap(px(8.))
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .min_w_0()
                     .child(
                         // Glowing accent orb emblem
                         div()
@@ -873,14 +1222,24 @@ impl Workbench {
                             .items_center()
                             .justify_center()
                             .text_color(rgb(p.accent))
-                            .child(icon("sparkles").with_size(px(13.))),
+                            .child(
+                                icon(if self.ai_history.open {
+                                    "history"
+                                } else {
+                                    "sparkles"
+                                })
+                                .with_size(px(13.)),
+                            ),
                     )
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
                             .text_size(px(13.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p.ink))
-                            .child(t.ai_drawer_title),
+                            .child(header_title),
                     ),
             )
             .child(
@@ -889,6 +1248,7 @@ impl Workbench {
                     .items_center()
                     .gap(px(2.))
                     .flex_shrink_0()
+                    .child(history_btn)
                     .child(
                         button("ai-drawer-new", "plus", t.ai_drawer_new_chat, p, cx)
                             .compact()
@@ -1089,7 +1449,117 @@ impl Workbench {
                                     .child(t.ai_drawer_privacy_note),
                             ),
                     )
-                    .child(starter_cards),
+                    .child(starter_cards)
+                    .when(
+                        self.prefs.ai.save_history && !self.ai_history.index.sessions.is_empty(),
+                        |d| {
+                            let mut recent_col = div()
+                                .w_full()
+                                .pt(px(4.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(5.))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .px(px(2.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .text_size(px(11.))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(rgb(p.muted))
+                                                .child(t.ai_history_title),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("ai-welcome-view-all-history")
+                                                .cursor_pointer()
+                                                .text_size(px(11.))
+                                                .text_color(rgb(p.accent))
+                                                .hover(move |s| s.opacity(0.8))
+                                                .on_mouse_down(MouseButton::Left, |_, _, c| {
+                                                    c.stop_propagation()
+                                                })
+                                                .on_click(cx.listener(|s, _, w, c| {
+                                                    s.toggle_ai_history_view(w, c);
+                                                }))
+                                                .child(t.ai_history_filter_all),
+                                        ),
+                                );
+                            for (idx, meta) in
+                                self.ai_history.index.sessions.iter().take(3).enumerate()
+                            {
+                                let sid = meta.id.clone();
+                                let title = if meta.title.trim().is_empty() {
+                                    t.ai_history_untitled.to_owned()
+                                } else {
+                                    meta.title.clone()
+                                };
+                                recent_col = recent_col.child(
+                                    div()
+                                        .id(("ai-welcome-recent", idx))
+                                        .w_full()
+                                        .px(px(10.))
+                                        .py(px(7.))
+                                        .rounded(px(8.))
+                                        .bg(rgb(p.paper))
+                                        .border_1()
+                                        .border_color(Hsla {
+                                            a: 0.45,
+                                            ..rgb(p.edge).into()
+                                        })
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(rgb(p.hover)))
+                                        .on_mouse_down(MouseButton::Left, |_, _, c| {
+                                            c.stop_propagation()
+                                        })
+                                        .on_click(cx.listener(move |s, _, w, c| {
+                                            s.open_ai_history_session(sid.clone(), w, c);
+                                        }))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(8.))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(6.))
+                                                .child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .text_color(rgb(p.muted))
+                                                        .child(icon("history").with_size(px(12.))),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .text_size(px(12.))
+                                                        .text_color(rgb(p.ink))
+                                                        .child(title),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_size(px(10.5))
+                                                .text_color(rgb(p.muted))
+                                                .child(t.ai_history_turns_badge(
+                                                    meta.turn_count.max(1),
+                                                )),
+                                        ),
+                                );
+                            }
+                            d.child(recent_col)
+                        },
+                    ),
             );
         } else {
             for turn in &self.ai_chat.turns {
@@ -1729,10 +2199,25 @@ impl Workbench {
                                                 )
                                                 .scale(ButtonScale::Sm)
                                                 .tone(ButtonTone::Secondary)
-                                                .on_click(cx.listener(move |s, _, _, c| {
-                                                    s.reject_ai_chat_proposal(turn_id, c);
+                                                .on_click(cx.listener(move |s, _, w, c| {
+                                                    s.reject_ai_chat_proposal(turn_id, w, c);
                                                 })),
                                             )
+                                            .when(!turn.accepted_hunks.is_empty(), |d| {
+                                                d.child(
+                                                    UiButton::new(
+                                                        ("chat-prop-partial-undo", turn_id),
+                                                        t.ai_proposal_undo,
+                                                        p,
+                                                    )
+                                                    .scale(ButtonScale::Sm)
+                                                    .tone(ButtonTone::Secondary)
+                                                    .icon("undo")
+                                                    .on_click(cx.listener(move |s, _, w, c| {
+                                                        s.undo_ai_chat_apply(turn_id, w, c);
+                                                    })),
+                                                )
+                                            })
                                             .when(
                                                 proposal.op == DocProposalOp::ReplaceDoc,
                                                 |d| {
@@ -1818,6 +2303,7 @@ impl Workbench {
                                                         turn_id,
                                                         ProposalStatus::Pending,
                                                     );
+                                                    s.persist_active_ai_session(true, c);
                                                     c.notify();
                                                 })),
                                             )
@@ -1862,6 +2348,24 @@ impl Workbench {
                                                     c.notify();
                                                 })),
                                         ),
+                                );
+                            }
+
+                            if is_pending && proposal.complete && self.ai_proposal_doc_mismatch() {
+                                prop_card = prop_card.child(
+                                    div()
+                                        .w_full()
+                                        .px(px(10.))
+                                        .py(px(5.))
+                                        .bg(p.accent_soft(if p.dark { 0.12 } else { 0.06 }))
+                                        .border_t_1()
+                                        .border_color(Hsla {
+                                            a: 0.4,
+                                            ..rgb(p.edge).into()
+                                        })
+                                        .text_size(px(11.))
+                                        .text_color(rgb(p.muted))
+                                        .child(t.ai_history_doc_mismatch_warn),
                                 );
                             }
 
@@ -2859,23 +3363,41 @@ impl Workbench {
                     ),
             );
 
-        div()
+        let drawer_root = div()
             .w(px((drawer_inner_w - 1.).max(260.)))
             .h_full()
             .flex_shrink_0()
             .flex()
             .flex_col()
             .bg(rgb(p.rail))
-            .child(header)
-            .child(
+            .child(header);
+
+        if self.ai_history.open {
+            drawer_root.child(
                 div()
-                    .relative()
+                    .w_full()
                     .flex_1()
                     .min_h_0()
-                    .child(messages_col)
-                    .vertical_scrollbar(&self.ai_chat_scroll),
+                    .flex()
+                    .flex_col()
+                    .child(self.ai_history_panel_view(cx)),
             )
-            .child(composer)
+        } else {
+            let doc_switch_banner = self
+                .ai_doc_switch_prompt()
+                .map(|prompt| self.ai_doc_switch_banner_view(prompt, cx));
+            drawer_root
+                .children(doc_switch_banner)
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .child(messages_col)
+                        .vertical_scrollbar(&self.ai_chat_scroll),
+                )
+                .child(composer)
+        }
     }
 
     /// Render the spacious far-right AI Review Drawer (code-editor-style Diff & Markdown Preview)
@@ -2953,6 +3475,8 @@ impl Workbench {
         let apply_mode = ChatApplyMode::from_proposal(proposal.op, has_selection);
         let total_hunks = line_diff.as_ref().map_or(0, |d| d.hunks.len());
         let accepted_hunks = total_hunks.saturating_sub(turn.rejected_hunks.len());
+        let applied_hunks = turn.accepted_hunks.len();
+        let remaining_hunks = total_hunks.saturating_sub(applied_hunks + turn.rejected_hunks.len());
         let prop_md_apply = if proposal.op == DocProposalOp::ReplaceDoc
             && !turn.rejected_hunks.is_empty()
             && let Some(base) = turn.base_document.as_deref()
@@ -2961,13 +3485,15 @@ impl Workbench {
         } else {
             proposal.markdown.clone()
         };
-        let apply_label: String =
-            if total_hunks > 1 && !turn.rejected_hunks.is_empty() && accepted_hunks > 0 {
-                format!("{} ({accepted_hunks}/{total_hunks})", t.ai_proposal_apply)
-            } else {
-                t.ai_proposal_apply.to_owned()
-            };
-        let can_apply_hunks = total_hunks == 0 || accepted_hunks > 0;
+        let apply_label: String = if total_hunks > 1
+            && (applied_hunks > 0 || !turn.rejected_hunks.is_empty())
+            && remaining_hunks > 0
+        {
+            format!("{} ({remaining_hunks}/{total_hunks})", t.ai_proposal_apply)
+        } else {
+            t.ai_proposal_apply.to_owned()
+        };
+        let can_apply_hunks = total_hunks == 0 || (accepted_hunks > 0 && remaining_hunks > 0);
         let is_applied = turn.proposal_status == ProposalStatus::Applied;
         let is_pending = turn.proposal_status == ProposalStatus::Pending;
 
@@ -3108,12 +3634,23 @@ impl Workbench {
                     .gap(px(6.))
                     .flex_shrink_0()
                     .when(!is_read_only && is_pending && proposal.complete, |d| {
-                        d.child(
+                        d.when(applied_hunks > 0, |d| {
+                            d.child(
+                                UiButton::new("ai-review-partial-undo", t.ai_proposal_undo, p)
+                                    .scale(ButtonScale::Sm)
+                                    .tone(ButtonTone::Secondary)
+                                    .icon("undo")
+                                    .on_click(cx.listener(move |s, _, w, c| {
+                                        s.undo_ai_chat_apply(turn_id, w, c);
+                                    })),
+                            )
+                        })
+                        .child(
                             UiButton::new("ai-review-reject", t.ai_proposal_reject, p)
                                 .scale(ButtonScale::Sm)
                                 .tone(ButtonTone::Secondary)
-                                .on_click(cx.listener(move |s, _, _, c| {
-                                    s.reject_ai_chat_proposal(turn_id, c);
+                                .on_click(cx.listener(move |s, _, w, c| {
+                                    s.reject_ai_chat_proposal(turn_id, w, c);
                                 })),
                         )
                         .when(can_apply_hunks, |d| {
@@ -3199,6 +3736,46 @@ impl Workbench {
                         .child(t.ai_diff_no_changes),
                 );
             } else {
+                // Pre-collect the first source line + text snippet for each hunk so clicking
+                // a hunk header or toggling Accept/Reject glides the editor right to that spot.
+                let mut hunk_anchors: std::collections::HashMap<usize, (usize, String)> =
+                    std::collections::HashMap::new();
+                let mut active_hunk: Option<usize> = None;
+                for row in &diff.rows {
+                    match row {
+                        DiffRow::HunkHeader { hunk_id, .. } => {
+                            active_hunk = Some(*hunk_id);
+                        }
+                        DiffRow::Removed {
+                            hunk_id,
+                            old_line,
+                            text,
+                        } => {
+                            hunk_anchors
+                                .entry(*hunk_id)
+                                .or_insert_with(|| (*old_line, text.clone()));
+                        }
+                        DiffRow::Context { old_line, text, .. } => {
+                            if let Some(hid) = active_hunk {
+                                hunk_anchors
+                                    .entry(hid)
+                                    .or_insert_with(|| (*old_line, text.clone()));
+                            }
+                        }
+                        DiffRow::Added {
+                            hunk_id,
+                            new_line,
+                            text,
+                        } => {
+                            hunk_anchors
+                                .entry(*hunk_id)
+                                .or_insert_with(|| (*new_line, text.clone()));
+                        }
+                        DiffRow::Separator(_) => {
+                            active_hunk = None;
+                        }
+                    }
+                }
                 for row in &diff.rows {
                     match row {
                         DiffRow::HunkHeader {
@@ -3207,23 +3784,49 @@ impl Workbench {
                             removed,
                         } => {
                             let hid = *hunk_id;
+                            let is_accepted = turn.accepted_hunks.contains(&hid);
                             let is_skipped = turn.rejected_hunks.contains(&hid);
-                            let can_toggle = is_pending && proposal.complete && !is_read_only;
+                            let can_toggle =
+                                (is_pending || is_accepted) && proposal.complete && !is_read_only;
+                            let header_anchor = hunk_anchors.get(&hid).cloned();
+                            let reject_anchor = header_anchor.clone();
+                            let accept_anchor = header_anchor.clone();
+                            let revert_anchor = header_anchor.clone();
+                            let accept_base = turn.base_document.clone();
+                            let revert_base = turn.base_document.clone();
+                            let accept_proposed = proposal.markdown.clone();
+                            let revert_proposed = proposal.markdown.clone();
                             diff_rows = diff_rows.child(
                                 div()
+                                    .id(("ai-diff-hunk-header", hid))
                                     .w_full()
                                     .mt(px(6.))
                                     .px(px(10.))
                                     .py(px(4.))
+                                    .cursor_pointer()
                                     .bg(Hsla {
                                         a: if p.dark { 0.65 } else { 0.72 },
                                         ..rgb(p.rail).into()
                                     })
+                                    .hover(move |s| s.bg(rgb(p.hover)))
                                     .border_t_1()
                                     .border_color(Hsla {
                                         a: 0.36,
                                         ..rgb(p.edge).into()
                                     })
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |s, _, w, c| {
+                                            if let Some((line, ref hint)) = header_anchor {
+                                                s.reveal_ai_diff_location(
+                                                    line,
+                                                    Some(hint.as_str()),
+                                                    w,
+                                                    c,
+                                                );
+                                            }
+                                        }),
+                                    )
                                     .flex()
                                     .items_center()
                                     .justify_between()
@@ -3256,59 +3859,168 @@ impl Workbench {
                                             }),
                                     )
                                     .when(can_toggle, |d| {
-                                        d.child(
-                                            div()
-                                                .id(("ai-diff-hunk-toggle", hid))
-                                                .h(px(20.))
-                                                .px(px(7.))
-                                                .rounded_full()
-                                                .cursor_pointer()
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(3.))
-                                                .text_size(px(10.5))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .bg(if is_skipped {
-                                                    rgb(p.paper).into()
-                                                } else {
-                                                    p.accent_soft(if p.dark { 0.24 } else { 0.14 })
-                                                })
-                                                .border_1()
-                                                .border_color(if is_skipped {
-                                                    Hsla {
+                                        if is_accepted {
+                                            let mut row = div().flex().items_center().gap(px(5.));
+                                            row = row.child(
+                                                div()
+                                                    .id(("ai-diff-hunk-accepted", hid))
+                                                    .h(px(20.))
+                                                    .px(px(7.))
+                                                    .rounded_full()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(3.))
+                                                    .text_size(px(10.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .bg(Hsla {
+                                                        a: if p.dark { 0.22 } else { 0.14 },
+                                                        ..rgb(add_fg).into()
+                                                    })
+                                                    .text_color(rgb(add_fg))
+                                                    .child(icon("check").with_size(px(10.)))
+                                                    .child(t.ai_proposal_applied),
+                                            );
+                                            if let Some(base_str) = revert_base.clone() {
+                                                row = row.child(
+                                                    div()
+                                                        .id(("ai-diff-hunk-revert", hid))
+                                                        .h(px(20.))
+                                                        .px(px(7.))
+                                                        .rounded_full()
+                                                        .cursor_pointer()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(px(3.))
+                                                        .text_size(px(10.5))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .bg(rgb(p.paper))
+                                                        .border_1()
+                                                        .border_color(Hsla {
+                                                            a: 0.45,
+                                                            ..rgb(p.edge).into()
+                                                        })
+                                                        .text_color(rgb(p.muted))
+                                                        .hover(move |s| {
+                                                            s.bg(rgb(p.hover))
+                                                                .text_color(rgb(p.ink))
+                                                        })
+                                                        .on_mouse_down(
+                                                            MouseButton::Left,
+                                                            cx.listener(move |s, _, w, c| {
+                                                                c.stop_propagation();
+                                                                s.set_single_ai_hunk_applied(
+                                                                    turn_id,
+                                                                    hid,
+                                                                    false,
+                                                                    total_hunks,
+                                                                    &base_str,
+                                                                    &revert_proposed,
+                                                                    revert_anchor.clone(),
+                                                                    w,
+                                                                    c,
+                                                                );
+                                                            }),
+                                                        )
+                                                        .child(icon("undo").with_size(px(10.)))
+                                                        .child(t.ai_proposal_undo),
+                                                );
+                                            }
+                                            d.child(row)
+                                        } else {
+                                            let mut actions =
+                                                div().flex().items_center().gap(px(5.));
+                                            if !is_skipped
+                                                && let Some(base_str) = accept_base.clone()
+                                            {
+                                                actions = actions.child(
+                                                    div()
+                                                        .id(("ai-diff-hunk-accept", hid))
+                                                        .h(px(20.))
+                                                        .px(px(7.))
+                                                        .rounded_full()
+                                                        .cursor_pointer()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(px(3.))
+                                                        .text_size(px(10.5))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .bg(p.accent_soft(if p.dark {
+                                                            0.24
+                                                        } else {
+                                                            0.14
+                                                        }))
+                                                        .border_1()
+                                                        .border_color(p.accent_soft(0.35))
+                                                        .text_color(rgb(p.accent))
+                                                        .on_mouse_down(
+                                                            MouseButton::Left,
+                                                            cx.listener(move |s, _, w, c| {
+                                                                c.stop_propagation();
+                                                                s.set_single_ai_hunk_applied(
+                                                                    turn_id,
+                                                                    hid,
+                                                                    true,
+                                                                    total_hunks,
+                                                                    &base_str,
+                                                                    &accept_proposed,
+                                                                    accept_anchor.clone(),
+                                                                    w,
+                                                                    c,
+                                                                );
+                                                            }),
+                                                        )
+                                                        .child(icon("check").with_size(px(10.)))
+                                                        .child(t.inline_ai_accept),
+                                                );
+                                            }
+                                            actions = actions.child(
+                                                div()
+                                                    .id(("ai-diff-hunk-toggle", hid))
+                                                    .h(px(20.))
+                                                    .px(px(7.))
+                                                    .rounded_full()
+                                                    .cursor_pointer()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(3.))
+                                                    .text_size(px(10.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .bg(rgb(p.paper))
+                                                    .border_1()
+                                                    .border_color(Hsla {
                                                         a: 0.45,
                                                         ..rgb(p.edge).into()
-                                                    }
-                                                } else {
-                                                    p.accent_soft(0.35)
-                                                })
-                                                .text_color(rgb(if is_skipped {
-                                                    p.muted
-                                                } else {
-                                                    p.accent
-                                                }))
-                                                .on_mouse_down(
-                                                    MouseButton::Left,
-                                                    cx.listener(move |s, _, _, c| {
-                                                        s.ai_chat
-                                                            .toggle_proposal_hunk(turn_id, hid);
-                                                        c.notify();
-                                                    }),
-                                                )
-                                                .child(
-                                                    icon(if is_skipped {
-                                                        "close"
-                                                    } else {
-                                                        "check"
                                                     })
-                                                    .with_size(px(10.)),
-                                                )
-                                                .child(if is_skipped {
-                                                    t.ai_proposal_reject
-                                                } else {
-                                                    t.inline_ai_accept
-                                                }),
-                                        )
+                                                    .text_color(rgb(p.muted))
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        cx.listener(move |s, _, w, c| {
+                                                            c.stop_propagation();
+                                                            s.ai_chat
+                                                                .toggle_proposal_hunk(turn_id, hid);
+                                                            s.persist_active_ai_session(true, c);
+                                                            if let Some((line, ref hint)) =
+                                                                reject_anchor
+                                                            {
+                                                                s.reveal_ai_diff_location(
+                                                                    line,
+                                                                    Some(hint.as_str()),
+                                                                    w,
+                                                                    c,
+                                                                );
+                                                            }
+                                                            c.notify();
+                                                        }),
+                                                    )
+                                                    .child(icon("close").with_size(px(10.)))
+                                                    .child(if is_skipped {
+                                                        t.ai_proposal_rejected
+                                                    } else {
+                                                        t.ai_proposal_reject
+                                                    }),
+                                            );
+                                            d.child(actions)
+                                        }
                                     }),
                             );
                         }

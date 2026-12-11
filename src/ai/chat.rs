@@ -26,7 +26,8 @@ impl ChatAttachment {
 }
 
 /// Interaction mode of the side-drawer AI Companion.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ChatMode {
     /// Document-editing agent: emits structured `<mv_doc>` edit cards alongside concise notes.
     #[default]
@@ -85,7 +86,8 @@ pub struct ParsedAssistantReply {
 }
 
 /// Review decision state for a `<mv_doc>` proposal card.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ProposalStatus {
     #[default]
     Pending,
@@ -424,6 +426,7 @@ pub struct ChatTurn {
     pub proposal_view: ProposalViewMode,
     pub base_document: Option<String>,
     pub proposal_status: ProposalStatus,
+    pub accepted_hunks: HashSet<usize>,
     pub rejected_hunks: HashSet<usize>,
     pub tool_traces: Vec<AgentToolTrace>,
     pub attachment_labels: Vec<String>,
@@ -447,6 +450,41 @@ pub struct ChatConversation {
 impl ChatConversation {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn from_persisted(next_turn_id: u64, mode: ChatMode, turns: Vec<ChatTurn>) -> Self {
+        let max_id = turns.iter().map(|t| t.id).max().unwrap_or(0);
+        Self {
+            next_turn_id: next_turn_id.max(max_id),
+            mode,
+            turns,
+            attachments: Vec::new(),
+        }
+    }
+
+    pub fn next_turn_id(&self) -> u64 {
+        self.next_turn_id
+    }
+
+    pub fn has_turns(&self) -> bool {
+        !self.turns.is_empty()
+    }
+
+    pub fn user_turn_count(&self) -> usize {
+        self.turns
+            .iter()
+            .filter(|t| t.role == ChatRole::User)
+            .count()
+    }
+
+    pub fn total_usage(&self) -> Usage {
+        let mut total = Usage::default();
+        for turn in &self.turns {
+            if let Some(u) = turn.usage {
+                total.accumulate(u);
+            }
+        }
+        total
     }
 
     pub fn add_attachment(&mut self, att: ChatAttachment) {
@@ -526,6 +564,7 @@ impl ChatConversation {
             proposal_view: ProposalViewMode::Collapsed,
             base_document: None,
             proposal_status: ProposalStatus::Pending,
+            accepted_hunks: HashSet::new(),
             rejected_hunks: HashSet::new(),
             tool_traces: Vec::new(),
             attachment_labels: labels,
@@ -565,6 +604,7 @@ impl ChatConversation {
             proposal_view: ProposalViewMode::Collapsed,
             base_document,
             proposal_status: ProposalStatus::Pending,
+            accepted_hunks: HashSet::new(),
             rejected_hunks: HashSet::new(),
             tool_traces: Vec::new(),
             attachment_labels: Vec::new(),
@@ -603,8 +643,43 @@ impl ChatConversation {
         }
     }
 
+    pub fn mark_proposal_hunk_accepted(&mut self, turn_id: u64, hunk_id: usize) {
+        if let Some(turn) = self.turns.iter_mut().find(|t| t.id == turn_id) {
+            turn.rejected_hunks.remove(&hunk_id);
+            turn.accepted_hunks.insert(hunk_id);
+        }
+    }
+
+    pub fn unmark_proposal_hunk_accepted(&mut self, turn_id: u64, hunk_id: usize) {
+        if let Some(turn) = self.turns.iter_mut().find(|t| t.id == turn_id) {
+            turn.accepted_hunks.remove(&hunk_id);
+            if turn.proposal_status == ProposalStatus::Applied {
+                turn.proposal_status = ProposalStatus::Pending;
+            }
+        }
+    }
+
+    pub fn mark_all_remaining_hunks_accepted(&mut self, turn_id: u64, total_hunks: usize) {
+        if let Some(turn) = self.turns.iter_mut().find(|t| t.id == turn_id) {
+            for id in 0..total_hunks {
+                if !turn.rejected_hunks.contains(&id) {
+                    turn.accepted_hunks.insert(id);
+                }
+            }
+            turn.proposal_status = ProposalStatus::Applied;
+        }
+    }
+
+    pub fn reset_proposal_hunk_decisions(&mut self, turn_id: u64, status: ProposalStatus) {
+        if let Some(turn) = self.turns.iter_mut().find(|t| t.id == turn_id) {
+            turn.accepted_hunks.clear();
+            turn.proposal_status = status;
+        }
+    }
+
     pub fn toggle_proposal_hunk(&mut self, turn_id: u64, hunk_id: usize) {
         if let Some(turn) = self.turns.iter_mut().find(|t| t.id == turn_id)
+            && !turn.accepted_hunks.contains(&hunk_id)
             && !turn.rejected_hunks.remove(&hunk_id)
         {
             turn.rejected_hunks.insert(hunk_id);
@@ -960,7 +1035,8 @@ pub fn parse_assistant_reply_with_base(
     };
 
     let no_leaked = super::prompt::strip_leaked_protocol_tags(raw_md);
-    let unfenced = strip_accidental_markdown_fence(&no_leaked).trim();
+    let unescaped = super::protocol::unescape_llm_xml_entities(&no_leaked, base_doc);
+    let unfenced = strip_accidental_markdown_fence(&unescaped).trim();
     let markdown = if complete {
         strip_chat_commentary_sections(unfenced)
     } else {

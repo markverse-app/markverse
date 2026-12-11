@@ -1,7 +1,7 @@
 //! Isolated UI events with native text shaping; GPU capture unless --events-only.
 use gpui_kit::{
-    AppContext, Bounds, EntityInputHandler, HeadlessAppContext, WindowBounds, WindowOptions, px,
-    size, test::TestWindowExt,
+    AnyWindowHandle, App, AppContext, Bounds, Entity, EntityInputHandler, HeadlessAppContext,
+    Pixels, Render, Size, Window, px, size, test::TestWindowExt,
 };
 use markverse::{
     desktop::{self, Workbench, assets::Assets, theme::THEME_FAMILIES},
@@ -9,26 +9,30 @@ use markverse::{
 };
 use std::sync::Arc;
 
+fn open_headless_window<V: Render>(
+    cx: &mut HeadlessAppContext,
+    window_size: Size<Pixels>,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
+) -> (AnyWindowHandle, Entity<V>) {
+    let built = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let built_clone = built.clone();
+    let handle = cx
+        .open_window(window_size, move |window, cx| {
+            let view = build(window, cx);
+            *built_clone.borrow_mut() = Some(view.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
+        .unwrap();
+    let view = built.borrow_mut().take().unwrap();
+    (handle.into(), view)
+}
+
 fn marker_interactions(output: &str) {
     let mut cx = context();
     cx.update(desktop::init);
-    let (handle, view) = cx
-        .update(|c| {
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Default::default(),
-                        size: size(px(960.), px(640.)),
-                    })),
-                    show: false,
-                    focus: false,
-                    ..Default::default()
-                },
-                c,
-                |w, c| c.new(|c| Workbench::empty_preview(w, c)),
-            )
-        })
-        .unwrap();
+    let (handle, view) = open_headless_window(&mut cx, size(px(960.), px(640.)), |w, c| {
+        c.new(|c| Workbench::empty_preview(w, c))
+    });
     cx.update_window(handle, |_, w, c| {
         w.input("#", c);
         assert_eq!(
@@ -92,7 +96,7 @@ fn icon_assets(output: &str) {
     use gpui_kit::{
         AssetSource, Context, IntoElement, ParentElement, Render, Styled, Window, div, rgb,
     };
-    const ICONS: [&str; 54] = [
+    const ICONS: [&str; 56] = [
         "mark",
         "file",
         "folder",
@@ -129,6 +133,8 @@ fn icon_assets(output: &str) {
         "outline",
         "grip",
         "highlight",
+        "history",
+        "pin",
         "trash",
         "row-above",
         "row-below",
@@ -199,23 +205,8 @@ fn icon_assets(output: &str) {
     }
     let mut cx = context();
     cx.update(desktop::init);
-    let (handle, _) = cx
-        .update(|c| {
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Default::default(),
-                        size: size(px(720.), px(576.)),
-                    })),
-                    show: false,
-                    focus: false,
-                    ..Default::default()
-                },
-                c,
-                |_, c| c.new(|_| Gallery),
-            )
-        })
-        .unwrap();
+    let (handle, _) =
+        open_headless_window(&mut cx, size(px(720.), px(576.)), |_, c| c.new(|_| Gallery));
     cx.update_window(handle, |_, w, c| w.render_frame(c))
         .unwrap();
     let pixels = cx.capture_screenshot(handle).unwrap();
@@ -247,23 +238,9 @@ fn showcase_only() -> bool {
 fn showcase_captures(output: &str) {
     let mut cx = context();
     cx.update(desktop::init);
-    let (handle, view) = cx
-        .update(|cx| {
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Default::default(),
-                        size: size(px(1320.), px(840.)),
-                    })),
-                    show: false,
-                    focus: false,
-                    ..Default::default()
-                },
-                cx,
-                |w, c| c.new(|c| Workbench::new(true, w, c)),
-            )
-        })
-        .unwrap();
+    let (handle, view) = open_headless_window(&mut cx, size(px(1320.), px(840.)), |w, c| {
+        c.new(|c| Workbench::new(true, w, c))
+    });
 
     // 1. Signature Paper Light writing workbench (1320 × 840 @ 2x)
     cx.update_window(handle, |_, w, c| {
@@ -404,23 +381,9 @@ fn showcase_captures(output: &str) {
 fn workbench_surfaces(output: &str) {
     let mut cx = context();
     cx.update(desktop::init);
-    let (handle, view) = cx
-        .update(|c| {
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Default::default(),
-                        size: size(px(960.), px(640.)),
-                    })),
-                    show: false,
-                    focus: false,
-                    ..Default::default()
-                },
-                c,
-                |w, c| c.new(|c| Workbench::new(true, w, c)),
-            )
-        })
-        .unwrap();
+    let (handle, view) = open_headless_window(&mut cx, size(px(960.), px(640.)), |w, c| {
+        c.new(|c| Workbench::new(true, w, c))
+    });
     cx.update_window(handle, |_, w, c| {
         view.update(c, |s, c| s.menu_fixture(w, c));
         w.render_frame(c);
@@ -518,23 +481,9 @@ fn workbench_surfaces(output: &str) {
 fn ai_settings_surfaces(output: &str) {
     let mut cx = context();
     cx.update(desktop::init);
-    let (handle, view) = cx
-        .update(|c| {
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Default::default(),
-                        size: size(px(960.), px(640.)),
-                    })),
-                    show: false,
-                    focus: false,
-                    ..Default::default()
-                },
-                c,
-                |w, c| c.new(|c| Workbench::new(true, w, c)),
-            )
-        })
-        .unwrap();
+    let (handle, view) = open_headless_window(&mut cx, size(px(960.), px(640.)), |w, c| {
+        c.new(|c| Workbench::new(true, w, c))
+    });
     cx.update_window(handle, |_, w, c| {
         w.click("appearance", c);
         w.render_frame(c);
@@ -680,23 +629,9 @@ fn workbench_motion(output: &str) {
     let mut cx = context();
     cx.update(desktop::init);
     cx.update(|c| c.set_reduce_motion(false));
-    let (handle, view) = cx
-        .update(|c| {
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Default::default(),
-                        size: size(px(960.), px(640.)),
-                    })),
-                    show: false,
-                    focus: false,
-                    ..Default::default()
-                },
-                c,
-                |w, c| c.new(|c| Workbench::empty_preview(w, c)),
-            )
-        })
-        .unwrap();
+    let (handle, view) = open_headless_window(&mut cx, size(px(960.), px(640.)), |w, c| {
+        c.new(|c| Workbench::empty_preview(w, c))
+    });
     let start = cx
         .update_window(handle, |_, w, c| {
             w.render_frame(c);
@@ -906,23 +841,9 @@ sequenceDiagram
     for (name, width, height, palette_idx, dark) in captures {
         let mut cx = context();
         cx.update(desktop::init);
-        let (handle, view) = cx
-            .update(|cx| {
-                gpui_kit::open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(Bounds {
-                            origin: Default::default(),
-                            size: size(px(width), px(height)),
-                        })),
-                        show: false,
-                        focus: false,
-                        ..Default::default()
-                    },
-                    cx,
-                    |w, c| c.new(|c| Workbench::empty_preview(w, c)),
-                )
-            })
-            .unwrap();
+        let (handle, view) = open_headless_window(&mut cx, size(px(width), px(height)), |w, c| {
+            c.new(|c| Workbench::empty_preview(w, c))
+        });
         cx.update_window(handle, |_, w, c| {
             view.update(c, |v, c| {
                 v.set_appearance(
@@ -966,6 +887,11 @@ fn main() {
         mermaid_captures(&output);
         return;
     }
+    if std::env::args().any(|arg| arg == "--ai-history-only") {
+        icon_assets(&output);
+        ai_history_surfaces(&output);
+        return;
+    }
     for (name, width, height, palette, dark, preview) in [
         ("paper", 1320., 840., 0, false, true),
         ("warm", 1320., 840., 1, false, true),
@@ -976,31 +902,15 @@ fn main() {
     ] {
         let mut cx = context();
         cx.update(desktop::init);
-        let (handle, view) = cx
-            .update(|cx| {
-                gpui_kit::open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(Bounds {
-                            origin: Default::default(),
-                            size: size(px(width), px(height)),
-                        })),
-                        show: false,
-                        focus: false,
-                        ..Default::default()
-                    },
-                    cx,
-                    |w, c| {
-                        c.new(|c| {
-                            if preview {
-                                Workbench::new(true, w, c)
-                            } else {
-                                Workbench::empty_preview(w, c)
-                            }
-                        })
-                    },
-                )
+        let (handle, view) = open_headless_window(&mut cx, size(px(width), px(height)), |w, c| {
+            c.new(|c| {
+                if preview {
+                    Workbench::new(true, w, c)
+                } else {
+                    Workbench::empty_preview(w, c)
+                }
             })
-            .unwrap();
+        });
         cx.update_window(handle, |_, w, c| {
             view.update(c, |v, c| {
                 v.set_appearance(
@@ -1030,29 +940,99 @@ fn main() {
     icon_assets(&output);
     workbench_surfaces(&output);
     ai_settings_surfaces(&output);
+    ai_history_surfaces(&output);
     workbench_motion(&output);
+}
+
+fn ai_history_surfaces(output: &str) {
+    for (name, width, height, palette, dark, open_history, switch_doc) in [
+        ("ai-history-paper", 1320., 840., 0, false, true, false),
+        (
+            "ai-history-switch-paper",
+            1320.,
+            840.,
+            0,
+            false,
+            false,
+            true,
+        ),
+        ("ai-history-graphite", 1320., 840., 4, true, true, false),
+        ("ai-history-narrow", 960., 640., 0, false, false, true),
+    ] {
+        let mut cx = context();
+        cx.update(desktop::init);
+        let (handle, view) = open_headless_window(&mut cx, size(px(width), px(height)), |w, c| {
+            c.new(|c| Workbench::new(true, w, c))
+        });
+        cx.update_window(handle, |_, w, c| {
+            view.update(c, |v, c| {
+                v.set_appearance(
+                    if dark {
+                        AppearanceMode::Dark
+                    } else {
+                        AppearanceMode::Light
+                    },
+                    w,
+                    c,
+                );
+                v.set_palette(palette, w, c);
+                v.ai_history_fixture(open_history, switch_doc, w, c);
+            });
+            w.render_frame(c);
+            if open_history {
+                assert!(
+                    w.try_find("ai-history-scope-all").is_some(),
+                    "history scope pill missing in {name}"
+                );
+                assert!(
+                    w.try_find("ai-history-back").is_some(),
+                    "history back button missing in {name}"
+                );
+            }
+            if switch_doc {
+                assert!(
+                    w.try_find("ai-switch-resume").is_some(),
+                    "doc switch resume CTA missing in {name}"
+                );
+                assert!(
+                    w.try_find("ai-switch-new").is_some(),
+                    "doc switch new CTA missing in {name}"
+                );
+                assert!(
+                    w.try_find("ai-switch-stay").is_some(),
+                    "doc switch stay CTA missing in {name}"
+                );
+            }
+        })
+        .unwrap();
+        save_screenshot(&mut cx, handle, format!("{output}/{name}.png"));
+        if switch_doc && name == "ai-history-switch-paper" {
+            cx.update_window(handle, |_, w, c| {
+                w.click("ai-switch-stay", c);
+                w.render_frame(c);
+                assert!(
+                    w.try_find("ai-switch-stay").is_none(),
+                    "doc switch banner should dismiss after clicking stay"
+                );
+                w.click("ai-drawer-history", c);
+                w.render_frame(c);
+                assert!(
+                    w.try_find("ai-history-scope-all").is_some(),
+                    "history view should open via header button"
+                );
+            })
+            .unwrap();
+        }
+        println!("Validated {name} ({width} × {height})");
+    }
 }
 
 fn rich_interactions(output: &str) {
     let mut cx = context();
     cx.update(desktop::init);
-    let (handle, view) = cx
-        .update(|c| {
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Default::default(),
-                        size: size(px(960.), px(640.)),
-                    })),
-                    show: false,
-                    focus: false,
-                    ..Default::default()
-                },
-                c,
-                |w, c| c.new(|c| Workbench::empty_preview(w, c)),
-            )
-        })
-        .unwrap();
+    let (handle, view) = open_headless_window(&mut cx, size(px(960.), px(640.)), |w, c| {
+        c.new(|c| Workbench::empty_preview(w, c))
+    });
     let source = "# 把想法写清楚\n\n**重点**、_节奏_、~~删去~~ 和 `code`，都留在原文里。\n\n---\n\n- [ ] 留一点时间，认真写一句话\n- [x] 让工具安静地待在手边\n\n> 好的工具，让表达更自然。\n\n```rust\nlet thought = \"hello, 世界\";\n```\n";
     cx.update_window(handle, |_, w, c| {
         let entity = view.read(c).input_entity();
@@ -1246,23 +1226,9 @@ fn rich_interactions(output: &str) {
 fn interactions(output: &str) {
     let mut cx = context();
     cx.update(desktop::init);
-    let (handle, view) = cx
-        .update(|c| {
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Default::default(),
-                        size: size(px(960.), px(640.)),
-                    })),
-                    show: false,
-                    focus: false,
-                    ..Default::default()
-                },
-                c,
-                |w, c| c.new(|c| Workbench::new(true, w, c)),
-            )
-        })
-        .unwrap();
+    let (handle, view) = open_headless_window(&mut cx, size(px(960.), px(640.)), |w, c| {
+        c.new(|c| Workbench::new(true, w, c))
+    });
     cx.update_window(handle, |_, w, c| {
         w.render_frame(c);
         w.click("new-tab", c);

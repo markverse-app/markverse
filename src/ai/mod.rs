@@ -9,6 +9,7 @@
 
 pub mod chat;
 pub mod context;
+pub mod history;
 pub mod inline;
 pub mod prompt;
 pub mod protocol;
@@ -24,6 +25,11 @@ pub use chat::{
     parse_assistant_reply_with_base, strip_think_blocks,
 };
 pub use context::{ContextBudget, ContextItem, ContextKind, assemble_context_block};
+pub use history::{
+    ChatHistoryStore, ChatSessionMeta, HISTORY_SCHEMA, HistoryIndex, MAX_HISTORY_SESSIONS,
+    PersistedChatSession, PersistedChatTurn, auto_title_from_prompt, generate_session_id,
+    history_dir, normalize_doc_key, normalize_session_title, redact_secrets_for_storage,
+};
 pub use inline::{
     DiffSegment, GhostInkSession, InlineAiAction, InlineAiPhase, InlineAiSession,
     compute_inline_diff,
@@ -101,7 +107,8 @@ impl fmt::Display for AiError {
 impl std::error::Error for AiError {}
 
 /// Role of a single turn in a conversation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ChatRole {
     System,
     User,
@@ -132,7 +139,8 @@ impl ChatMessage {
 }
 
 /// Token usage reported by the provider at the end of a stream.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Usage {
     pub input_tokens: u64,
     pub output_tokens: u64,

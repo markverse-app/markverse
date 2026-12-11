@@ -992,6 +992,45 @@ define_strings!(
     fmt_text_color,
     fmt_bg_color,
     reset,
+    // AI Conversation History
+    ai_history_tip,
+    ai_history_title,
+    ai_history_search_ph,
+    ai_history_filter_all,
+    ai_history_filter_doc,
+    ai_history_group_pinned,
+    ai_history_group_today,
+    ai_history_group_yesterday,
+    ai_history_group_week,
+    ai_history_group_earlier,
+    ai_history_empty,
+    ai_history_empty_doc,
+    ai_history_no_match,
+    ai_history_untitled,
+    ai_history_pin,
+    ai_history_unpin,
+    ai_history_rename,
+    ai_history_rename_title,
+    ai_history_rename_ph,
+    ai_history_delete,
+    ai_history_clear_all,
+    ai_history_clear_confirm_title,
+    ai_history_clear_confirm_body,
+    ai_history_back,
+    ai_history_switch_new,
+    ai_history_switch_resume,
+    ai_history_switch_stay,
+    ai_history_doc_mismatch_warn,
+    ai_history_deleted,
+    ai_history_cleared,
+    ai_history_renamed,
+    set_ai_sec_history,
+    set_ai_save_history,
+    set_ai_save_history_desc,
+    set_ai_history_storage,
+    set_ai_clear_history,
+    ai_history_disabled_notice,
+    ai_history_open_settings,
 );
 
 static ZH_CN: LazyLock<Strings> = LazyLock::new(|| Strings::load(UiLanguage::ZhCn));
@@ -2265,6 +2304,139 @@ impl I18n {
             UiLanguage::En => format!("Auto-diagnosed: {note}"),
             UiLanguage::Ja => format!("自動診断：{note}"),
             UiLanguage::Ko => format!("자동 진단: {note}"),
+        }
+    }
+
+    pub fn ai_history_turns_badge(self, turns: usize) -> String {
+        match self.0 {
+            UiLanguage::ZhCn => format!("{turns} 轮"),
+            UiLanguage::ZhTw => format!("{turns} 輪"),
+            UiLanguage::En => {
+                if turns == 1 {
+                    "1 turn".into()
+                } else {
+                    format!("{turns} turns")
+                }
+            }
+            UiLanguage::Ja => format!("{turns} 往復"),
+            UiLanguage::Ko => format!("{turns}턴"),
+        }
+    }
+
+    pub fn ai_history_doc_switch_notice(self, bound_doc: &str, current_doc: &str) -> String {
+        match self.0 {
+            UiLanguage::ZhCn => format!("当前对话关联「{bound_doc}」，已切换至「{current_doc}」"),
+            UiLanguage::ZhTw => format!("目前對話關聯「{bound_doc}」，已切換至「{current_doc}」"),
+            UiLanguage::En => {
+                format!("This chat is bound to \"{bound_doc}\"; switched to \"{current_doc}\"")
+            }
+            UiLanguage::Ja => {
+                format!("この会話は「{bound_doc}」に紐づいています（「{current_doc}」へ切替）")
+            }
+            UiLanguage::Ko => format!(
+                "현재 대화는 \"{bound_doc}\"에 연결되어 있습니다 (\"{current_doc}\"(으)로 전환됨)"
+            ),
+        }
+    }
+
+    pub fn ai_history_switch_resume_doc(self, doc_name: &str) -> String {
+        match self.0 {
+            UiLanguage::ZhCn => format!("切到「{doc_name}」上次对话"),
+            UiLanguage::ZhTw => format!("切到「{doc_name}」上次對話"),
+            UiLanguage::En => format!("Resume \"{doc_name}\""),
+            UiLanguage::Ja => format!("「{doc_name}」の前回を再開"),
+            UiLanguage::Ko => format!("\"{doc_name}\" 이전 대화"),
+        }
+    }
+
+    pub fn ai_history_switch_new_doc(self, doc_name: &str) -> String {
+        match self.0 {
+            UiLanguage::ZhCn => format!("为「{doc_name}」新建对话"),
+            UiLanguage::ZhTw => format!("為「{doc_name}」新增對話"),
+            UiLanguage::En => format!("New chat for \"{doc_name}\""),
+            UiLanguage::Ja => format!("「{doc_name}」で新規会話"),
+            UiLanguage::Ko => format!("\"{doc_name}\" 새 대화"),
+        }
+    }
+
+    pub fn ai_history_load_failed(self, err: &str) -> String {
+        match self.0 {
+            UiLanguage::ZhCn => format!("读取 AI 会话历史失败：{err}"),
+            UiLanguage::ZhTw => format!("讀取 AI 歷史對話失敗：{err}"),
+            UiLanguage::En => format!("Failed to load AI history: {err}"),
+            UiLanguage::Ja => format!("AI 会話履歴の読み込みに失敗しました：{err}"),
+            UiLanguage::Ko => format!("AI 대화 기록을 불러오지 못했습니다: {err}"),
+        }
+    }
+
+    pub fn ai_history_save_failed(self, err: &str) -> String {
+        match self.0 {
+            UiLanguage::ZhCn => format!("保存 AI 会话历史失败：{err}"),
+            UiLanguage::ZhTw => format!("儲存 AI 歷史對話失敗：{err}"),
+            UiLanguage::En => format!("Failed to save AI history: {err}"),
+            UiLanguage::Ja => format!("AI 会話履歴の保存に失敗しました：{err}"),
+            UiLanguage::Ko => format!("AI 대화 기록을 저장하지 못했습니다: {err}"),
+        }
+    }
+
+    pub fn ai_history_delete_confirm_body(self, title: &str) -> String {
+        match self.0 {
+            UiLanguage::ZhCn => format!("确定要删除会话「{title}」吗？此操作不可撤销。"),
+            UiLanguage::ZhTw => format!("確定要刪除對話「{title}」嗎？此操作無法復原。"),
+            UiLanguage::En => format!("Delete conversation \"{title}\"? This cannot be undone."),
+            UiLanguage::Ja => format!("会話「{title}」を削除しますか？この操作は元に戻せません。"),
+            UiLanguage::Ko => {
+                format!("대화 \"{title}\"을(를) 삭제하시겠습니까? 이 작업은 되돌릴 수 없습니다.")
+            }
+        }
+    }
+
+    pub fn set_ai_history_count_desc(self, count: usize) -> String {
+        match self.0 {
+            UiLanguage::ZhCn => {
+                if count == 0 {
+                    "当前本机暂无已保存的会话记录".into()
+                } else {
+                    format!("当前本机已保存 {count} 条会话记录，清空不影响你的 Markdown 文档")
+                }
+            }
+            UiLanguage::ZhTw => {
+                if count == 0 {
+                    "目前本機尚無已儲存的對話紀錄".into()
+                } else {
+                    format!("目前本機已儲存 {count} 筆對話紀錄，清空不影響您的 Markdown 文件")
+                }
+            }
+            UiLanguage::En => {
+                if count == 0 {
+                    "No locally saved conversations yet".into()
+                } else if count == 1 {
+                    "1 conversation saved locally; clearing does not affect your Markdown files"
+                        .into()
+                } else {
+                    format!(
+                        "{count} conversations saved locally; clearing does not affect your Markdown files"
+                    )
+                }
+            }
+            UiLanguage::Ja => {
+                if count == 0 {
+                    "ローカルに保存された会話履歴はありません".into()
+                } else {
+                    format!(
+                        "現在 {count} 件の会話履歴を保存しています（削除しても文書には影響しません）"
+                    )
+                }
+            }
+            UiLanguage::Ko => {
+                if count == 0 {
+                    "로컬에 저장된 대화 기록이 없습니다".into()
+                } else {
+                    format!(
+                        "현재 로컬에 {count}개의 대화 기록이 저장되어 있습니다 (삭제해도 문서는 유지됩니다)"
+                    )
+                }
+            }
         }
     }
 }

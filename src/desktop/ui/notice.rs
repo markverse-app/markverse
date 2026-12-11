@@ -211,7 +211,7 @@ impl RenderOnce for UiToast {
 mod tests {
     use super::*;
     use crate::desktop::{self, assets::Assets, theme::resolve_palette};
-    use gpui_kit::{HeadlessAppContext, WindowBounds, WindowOptions, test::TestWindowExt};
+    use gpui_kit::{HeadlessAppContext, test::TestWindowExt};
     use std::{cell::RefCell, rc::Rc, sync::Arc};
 
     #[::core::prelude::v1::test]
@@ -261,26 +261,16 @@ mod tests {
             let palette = resolve_palette(0, dark);
             cx.update(|c| palette.apply(None, c));
             let bounds = Rc::new(RefCell::new(Vec::new()));
-            let (handle, _) = cx
-                .update(|c| {
-                    gpui_kit::open_window(
-                        WindowOptions {
-                            window_bounds: Some(WindowBounds::Windowed(Bounds {
-                                origin: Default::default(),
-                                size: size(px(520.), px(340.)),
-                            })),
-                            show: false,
-                            focus: false,
-                            ..Default::default()
-                        },
-                        c,
-                        |_, c| {
-                            let bounds = bounds.clone();
-                            c.new(|_| Gallery { palette, bounds })
-                        },
-                    )
+            let handle: AnyWindowHandle = cx
+                .open_window(size(px(520.), px(340.)), {
+                    let bounds = bounds.clone();
+                    move |window, c| {
+                        let view = c.new(|_| Gallery { palette, bounds });
+                        c.new(|c| gpui_kit::base::Root::new(view, window, c))
+                    }
                 })
-                .unwrap();
+                .unwrap()
+                .into();
             cx.update_window(handle, |_, w, c| {
                 w.render_frame(c);
             })
