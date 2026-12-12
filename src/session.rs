@@ -274,13 +274,30 @@ impl Journal {
         let result = (|| {
             let data = state.encode()?;
             if let Some(parent) = self.path.parent() {
-                std::fs::create_dir_all(parent)?;
+                std::fs::create_dir_all(parent).map_err(|e| {
+                    io::Error::new(
+                        e.kind(),
+                        format!(
+                            "create_dir_all '{}' failed: {e}",
+                            crate::storage::display_path(parent)
+                        ),
+                    )
+                })?;
             }
-            if let Some(snapshot) = &self.snapshot {
+            let write_res = if let Some(snapshot) = &self.snapshot {
                 storage::save(snapshot, data)
             } else {
                 storage::create(&self.path, data).map(|snap| snap.with_read_limit(MAX_BYTES as u64))
-            }
+            };
+            write_res.map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    format!(
+                        "write '{}' failed: {e}",
+                        crate::storage::display_path(&self.path)
+                    ),
+                )
+            })
         })();
         match result {
             Ok(snapshot) => {

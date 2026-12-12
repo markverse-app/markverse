@@ -104,15 +104,27 @@ pub(super) fn render_block_node(
             } else {
                 None
             };
-            div()
-                .w_full()
-                .mb(px(match level {
-                    1 => 6.,
-                    2 => 4.,
-                    3 => 2.,
-                    _ => 0.,
-                }))
-                .child(TextBlockElement {
+            let sel = writer.prose.selection();
+            let editing_heading = writer.caret_placed
+                && !writer.read_only
+                && sel.from() >= node_pos
+                && sel.to() <= node_pos + node.node_size();
+            let heading_body = if !editing_heading && runs_spec.iter().any(|sp| sp.math) {
+                render_inline_math_paragraph(
+                    writer,
+                    &text,
+                    &runs_spec,
+                    node_pos,
+                    font_size,
+                    line_height,
+                    weight,
+                    heading_color,
+                    false,
+                    p,
+                    cx,
+                )
+            } else {
+                TextBlockElement {
                     writer: cx.entity(),
                     layout: writer.prose_layout.clone(),
                     content_start,
@@ -129,7 +141,18 @@ pub(super) fn render_block_node(
                     dimmed,
                     align: TextAlign::Left,
                     text_color: heading_color,
-                })
+                }
+                .into_any_element()
+            };
+            div()
+                .w_full()
+                .mb(px(match level {
+                    1 => 6.,
+                    2 => 4.,
+                    3 => 2.,
+                    _ => 0.,
+                }))
+                .child(heading_body)
                 .into_any_element()
         }
         "paragraph" => {

@@ -576,11 +576,19 @@ impl Workbench {
                         let t = crate::i18n::t(s.prefs.language);
                         let err_str = error.to_string();
                         s.session_error = Some(t.recovery_not_backed_up(&err_str));
+                        let was_exiting = s.exit_after_checkpoint || s.quit_after_close;
+                        let has_dirty = s.tabs.iter().any(|tab| tab.dirty(c));
                         s.exit_after_checkpoint = false;
                         s.quit_after_close = false;
                         s.cancel_pending_update_install();
-                        s.panel = Some(Panel::Error(t.recovery_write_failed_dialog(&err_str)));
-                        s.panel_focus_pending = true;
+                        if was_exiting || has_dirty || refresh_if_valid {
+                            s.panel = Some(Panel::Error(t.recovery_write_failed_dialog(&err_str)));
+                            s.panel_focus_pending = true;
+                        } else {
+                            // Degrade gracefully when no unsaved edits are at risk (e.g. AV
+                            // blocking first-time directory creation on empty startup).
+                            s.notice = Some(t.recovery_not_backed_up(&err_str));
+                        }
                     }
                 }
                 c.notify();

@@ -115,6 +115,11 @@ pub(super) enum MathNode {
         style: MathFontStyle,
         body: Box<MathNode>,
     },
+    Tag {
+        label: Box<MathNode>,
+        starred: bool,
+    },
+    UnknownCmd(String),
     Space(f32),
 }
 
@@ -614,6 +619,23 @@ impl<'a> Parser<'a> {
                 let d = self.read_delimiter();
                 MathNode::Punct(d)
             }
+            // Equation tags & metadata
+            "tag" => {
+                let starred = self.peek() == Some('*');
+                if starred {
+                    self.pos += 1;
+                }
+                let label = self.parse_brace_group();
+                MathNode::Tag {
+                    label: Box::new(label),
+                    starred,
+                }
+            }
+            "label" => {
+                let _ = self.read_raw_brace_text();
+                MathNode::Row(Vec::new())
+            }
+            "nonumber" | "notag" => MathNode::Row(Vec::new()),
             // Environments
             "begin" => self.parse_environment(),
             // Accents
@@ -875,7 +897,7 @@ impl<'a> Parser<'a> {
                 } else if let Some(sym) = lookup_symbol(&cmd) {
                     MathNode::Ident(sym.into())
                 } else {
-                    MathNode::Func(format!("\\{cmd}"))
+                    MathNode::UnknownCmd(format!("\\{cmd}"))
                 }
             }
         }
@@ -1127,6 +1149,24 @@ fn lookup_symbol(cmd: &str) -> Option<&'static str> {
         "prime" => "′",
         "therefore" => "∴",
         "because" => "∵",
+        "lvert" | "rvert" | "vert" => "|",
+        "lVert" | "rVert" | "Vert" => "‖",
+        "langle" => "⟨",
+        "rangle" => "⟩",
+        "lfloor" => "⌊",
+        "rfloor" => "⌋",
+        "lceil" => "⌈",
+        "rceil" => "⌉",
+        "top" => "⊤",
+        "bot" => "⊥",
+        "hbar" => "ℏ",
+        "ell" => "ℓ",
+        "Re" => "ℜ",
+        "Im" => "ℑ",
+        "dagger" => "†",
+        "ddagger" => "‡",
+        "star" => "⋆",
+        "diamond" => "⋄",
         _ => return None,
     })
 }
@@ -1468,12 +1508,12 @@ fn render_node(node: &MathNode, ctx: &MathRenderCtx) -> AnyElement {
                             .justify_between()
                             .child(
                                 div()
-                                    .mt(px(-ctx.size * 0.22))
+                                    .mt(px(-ctx.size * 0.16))
                                     .child(render_node(sup_n, &sc_ctx)),
                             )
                             .child(
                                 div()
-                                    .mb(px(-ctx.size * 0.22))
+                                    .mb(px(-ctx.size * 0.16))
                                     .child(render_node(sub_n, &sc_ctx)),
                             ),
                     );
@@ -1483,7 +1523,7 @@ fn render_node(node: &MathNode, ctx: &MathRenderCtx) -> AnyElement {
                         div()
                             .flex_shrink_0()
                             .ml(px(0.5))
-                            .mt(px(-ctx.size * 0.42))
+                            .mt(px(-ctx.size * 0.30))
                             .child(render_node(sup_n, &sc_ctx)),
                     );
                 }
@@ -1492,7 +1532,7 @@ fn render_node(node: &MathNode, ctx: &MathRenderCtx) -> AnyElement {
                         div()
                             .flex_shrink_0()
                             .ml(px(0.5))
-                            .mt(px(ctx.size * 0.34))
+                            .mt(px(ctx.size * 0.24))
                             .child(render_node(sub_n, &sc_ctx)),
                     );
                 }
@@ -1562,29 +1602,35 @@ fn render_node(node: &MathNode, ctx: &MathRenderCtx) -> AnyElement {
                 .child(render_node(body, ctx))
                 .into_any_element(),
             _ => {
-                let mark = match kind {
-                    AccentKind::Hat => "ˆ",
-                    AccentKind::Bar => "¯",
-                    AccentKind::Vec => "→",
-                    AccentKind::Tilde => "˜",
-                    AccentKind::Dot => "˙",
-                    AccentKind::Ddot => "¨",
-                    AccentKind::Overline | AccentKind::Underline => "",
+                let (mark, mark_scale, top_offset) = match kind {
+                    AccentKind::Hat => ("ˆ", 0.68, 0.22),
+                    AccentKind::Bar => ("¯", 0.68, 0.20),
+                    AccentKind::Vec => ("→", 0.56, 0.26),
+                    AccentKind::Tilde => ("˜", 0.68, 0.22),
+                    AccentKind::Dot => ("˙", 0.68, 0.20),
+                    AccentKind::Ddot => ("¨", 0.68, 0.20),
+                    AccentKind::Overline | AccentKind::Underline => ("", 0.65, 0.20),
                 };
+                // Position the accent absolutely over the base glyph with zero vertical
+                // padding so the base letter stays on the exact mathematical baseline.
                 div()
                     .flex_shrink_0()
-                    .flex()
-                    .flex_col()
-                    .items_center()
+                    .relative()
+                    .child(render_node(body, ctx))
                     .child(
                         div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .top(px(-ctx.size * top_offset))
+                            .flex()
+                            .justify_center()
                             .font_family(ctx.font.clone())
-                            .text_size(px((ctx.size * 0.65).max(9.)))
+                            .text_size(px((ctx.size * mark_scale).max(8.5)))
                             .line_height(px((ctx.size * 0.45).max(7.)))
                             .text_color(ctx.ink)
                             .child(mark),
                     )
-                    .child(render_node(body, ctx))
                     .into_any_element()
             }
         },
@@ -1653,6 +1699,94 @@ fn render_node(node: &MathNode, ctx: &MathRenderCtx) -> AnyElement {
             }
             wrap.into_any_element()
         }
+        MathNode::Tag { label, starred } => render_tag_el(label, *starred, ctx),
+        MathNode::UnknownCmd(cmd) => div()
+            .flex_shrink_0()
+            .font_family(ctx.mono.clone())
+            .text_size(px((ctx.size * 0.85).max(10.)))
+            .line_height(px(ctx.size * 1.15))
+            .text_color(ctx.ink)
+            .child(cmd.clone())
+            .into_any_element(),
+    }
+}
+
+fn render_tag_el(label: &MathNode, starred: bool, ctx: &MathRenderCtx) -> AnyElement {
+    let mut tag_ctx = ctx.scaled(0.86, false);
+    tag_ctx.force_style = Some(MathFontStyle::Roman);
+    let mut row = div().flex_shrink_0().flex().flex_row().items_center();
+    if !starred {
+        row = row.child(
+            div()
+                .flex_shrink_0()
+                .font_family(tag_ctx.font.clone())
+                .text_size(px(tag_ctx.size))
+                .line_height(px(tag_ctx.size * 1.15))
+                .text_color(tag_ctx.ink)
+                .child("("),
+        );
+    }
+    row = row.child(render_node(label, &tag_ctx));
+    if !starred {
+        row = row.child(
+            div()
+                .flex_shrink_0()
+                .font_family(tag_ctx.font.clone())
+                .text_size(px(tag_ctx.size))
+                .line_height(px(tag_ctx.size * 1.15))
+                .text_color(tag_ctx.ink)
+                .child(")"),
+        );
+    }
+    row.into_any_element()
+}
+
+fn has_unknown_cmd(node: &MathNode) -> bool {
+    match node {
+        MathNode::UnknownCmd(_) => true,
+        MathNode::Row(items) | MathNode::Substack(items) => items.iter().any(has_unknown_cmd),
+        MathNode::Frac { num, den } => has_unknown_cmd(num) || has_unknown_cmd(den),
+        MathNode::Sqrt { index, body } => {
+            index.as_deref().is_some_and(has_unknown_cmd) || has_unknown_cmd(body)
+        }
+        MathNode::BigOp { sub, sup, .. } => {
+            sub.as_deref().is_some_and(has_unknown_cmd)
+                || sup.as_deref().is_some_and(has_unknown_cmd)
+        }
+        MathNode::Script { base, sup, sub } => {
+            has_unknown_cmd(base)
+                || sup.as_deref().is_some_and(has_unknown_cmd)
+                || sub.as_deref().is_some_and(has_unknown_cmd)
+        }
+        MathNode::Delimited { body, .. }
+        | MathNode::Accent { body, .. }
+        | MathNode::Styled { body, .. } => has_unknown_cmd(body),
+        MathNode::Tag { label, .. } => has_unknown_cmd(label),
+        MathNode::Matrix { rows, .. } => rows.iter().any(|r| r.iter().any(has_unknown_cmd)),
+        _ => false,
+    }
+}
+
+/// Extract a trailing/top-level `\tag{...}` or `\tag*{...}` from a display line
+/// so it can be right-aligned on the equation row without shifting the centered body.
+fn extract_line_tag(line: &MathNode) -> (MathNode, Option<(MathNode, bool)>) {
+    match line {
+        MathNode::Tag { label, starred } => {
+            (MathNode::Row(Vec::new()), Some((*label.clone(), *starred)))
+        }
+        MathNode::Row(items) => {
+            let mut tag = None;
+            let mut kept = Vec::with_capacity(items.len());
+            for item in items {
+                if let MathNode::Tag { label, starred } = item {
+                    tag = Some((*label.clone(), *starred));
+                } else {
+                    kept.push(item.clone());
+                }
+            }
+            (MathNode::Row(kept), tag)
+        }
+        other => (other.clone(), None),
     }
 }
 
@@ -1748,7 +1882,7 @@ pub(super) fn render_math_block_preview(
     cx: &mut Context<Writer>,
 ) -> AnyElement {
     let lines = cached_latex_lines(raw);
-    let math_size = (writer.prose_size.clamp(14., 24.) * 1.15).min(24.);
+    let math_size = (writer.prose_size.clamp(14., 24.) * 1.15).min(28.);
     let group_id = SharedString::from(format!("raw-math-{node_pos}"));
     let ctx = MathRenderCtx {
         font: super::theme::default_math_font(cx),
@@ -1770,6 +1904,7 @@ pub(super) fn render_math_block_preview(
     let is_card_selected = writer.selected_image == Some(node_pos);
     let is_card_select_all = is_card_selected && writer.block_select_all_armed;
     let selected = writer.prose.is_block_selected(node_pos) || is_card_select_all;
+    let has_unknown = lines.iter().any(has_unknown_cmd);
     if lines.is_empty() {
         body = body.child(
             div()
@@ -1780,25 +1915,60 @@ pub(super) fn render_math_block_preview(
                 .text_color(rgb(p.muted))
                 .child(crate::i18n::current().math_empty_placeholder),
         );
+    } else if has_unknown {
+        body = body.child(
+            div()
+                .min_w_full()
+                .px(px(12.))
+                .py(px(8.))
+                .rounded(px(6.))
+                .bg(Hsla {
+                    a: if p.dark { 0.16 } else { 0.08 },
+                    ..rgb(p.danger()).into()
+                })
+                .border_1()
+                .border_color(Hsla {
+                    a: 0.35,
+                    ..rgb(p.danger()).into()
+                })
+                .font_family(ctx.mono.clone())
+                .text_size(px((writer.prose_size * 0.88).clamp(12., 18.)))
+                .line_height(px((writer.prose_size * 1.45).clamp(18., 28.)))
+                .text_color(rgb(p.prose_ink()))
+                .child(strip_math_fences(raw).to_owned()),
+        );
     } else {
         for line in lines.iter() {
-            body = body.child(
-                div()
-                    .min_w_full()
-                    .px(px(6.))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .mx_auto()
-                            .when(selected, |d| {
-                                d.px(px(4.)).py(px(1.)).rounded(px(3.)).bg(p.selection_bg())
-                            })
-                            .child(render_node(line, &ctx)),
-                    ),
-            );
+            let (expr, tag) = extract_line_tag(line);
+            let mut row = div()
+                .min_w_full()
+                .px(px(6.))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .mx_auto()
+                        .when(selected, |d| {
+                            d.px(px(4.)).py(px(1.)).rounded(px(3.)).bg(p.selection_bg())
+                        })
+                        .child(render_node(&expr, &ctx)),
+                );
+            if let Some((tag_label, starred)) = tag {
+                let tag_ctx = MathRenderCtx {
+                    ink: rgb(p.muted).into(),
+                    ..ctx.clone()
+                };
+                row = row.child(
+                    div()
+                        .flex_shrink_0()
+                        .pr(px(4.))
+                        .child(render_tag_el(&tag_label, starred, &tag_ctx)),
+                );
+            }
+            body = body.child(row);
         }
     }
 
@@ -2000,7 +2170,7 @@ pub(super) fn render_math_live_preview(
     cx: &App,
 ) -> AnyElement {
     let lines = cached_latex_lines(raw);
-    let math_size = (writer.prose_size.clamp(14., 22.) * 1.08).min(22.);
+    let math_size = (writer.prose_size.clamp(14., 24.) * 1.08).min(26.);
     let ctx = MathRenderCtx {
         font: super::theme::default_math_font(cx),
         mono: cx.theme().mono_font_family.clone(),
@@ -2035,22 +2205,51 @@ pub(super) fn render_math_live_preview(
                 .text_color(rgb(p.muted))
                 .child(crate::i18n::current().math_empty_placeholder),
         );
+    } else if lines.iter().any(has_unknown_cmd) {
+        body = body.child(
+            div()
+                .min_w_full()
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(5.))
+                .bg(Hsla {
+                    a: if p.dark { 0.16 } else { 0.08 },
+                    ..rgb(p.danger()).into()
+                })
+                .font_family(ctx.mono.clone())
+                .text_size(px(12.5))
+                .text_color(rgb(p.prose_ink()))
+                .child(strip_math_fences(raw).to_owned()),
+        );
     } else {
         for line in lines.iter() {
-            body = body.child(
-                div()
-                    .min_w_full()
-                    .px(px(6.))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .mx_auto()
-                            .child(render_node(line, &ctx)),
-                    ),
-            );
+            let (expr, tag) = extract_line_tag(line);
+            let mut row = div()
+                .min_w_full()
+                .px(px(6.))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .mx_auto()
+                        .child(render_node(&expr, &ctx)),
+                );
+            if let Some((tag_label, starred)) = tag {
+                let tag_ctx = MathRenderCtx {
+                    ink: rgb(p.muted).into(),
+                    ..ctx.clone()
+                };
+                row = row.child(
+                    div()
+                        .flex_shrink_0()
+                        .pr(px(4.))
+                        .child(render_tag_el(&tag_label, starred, &tag_ctx)),
+                );
+            }
+            body = body.child(row);
         }
     }
 
@@ -2073,11 +2272,26 @@ pub(super) fn render_inline_math(
     cx: &App,
 ) -> AnyElement {
     let ast = cached_latex_inline(raw);
+    let mono = cx.theme().mono_font_family.clone();
+    if has_unknown_cmd(&ast) {
+        return div()
+            .id(("inline-math-scroll", id))
+            .max_w_full()
+            .mx(px(3.))
+            .px(px(4.))
+            .rounded(px(4.))
+            .bg(Hsla { a: 0.10, ..ink })
+            .font_family(mono)
+            .text_size(px(font_size * 0.88))
+            .text_color(ink)
+            .child(raw.to_owned())
+            .into_any_element();
+    }
     let ctx = MathRenderCtx {
         font: super::theme::default_math_font(cx),
-        mono: cx.theme().mono_font_family.clone(),
+        mono,
         ink,
-        size: font_size * 1.04,
+        size: font_size * 0.98,
         display: false,
         force_style: None,
     };
@@ -2085,7 +2299,7 @@ pub(super) fn render_inline_math(
         .id(("inline-math-scroll", id))
         .max_w_full()
         .overflow_x_scroll()
-        .mx(px(2.))
+        .mx(px(3.))
         .flex()
         .flex_row()
         .items_center()
@@ -2653,6 +2867,35 @@ fn layout_math_svg_node(node: &MathNode, size: f32, ink_hex: &str) -> MathSvgBox
                 layout_math_svg_node(body, size, ink_hex)
             }
         }
+        MathNode::Tag { label, starred } => {
+            let inner = layout_math_svg_node(label, size * 0.86, ink_hex);
+            let gap = size * 0.8;
+            if *starred {
+                MathSvgBox {
+                    w: gap + inner.w,
+                    h: inner.h,
+                    axis: inner.axis,
+                    svg: format!("<g transform=\"translate({gap:.2},0)\">{}</g>", inner.svg),
+                }
+            } else {
+                let lp = layout_math_svg_text("(", size * 0.86, false, false, ink_hex);
+                let rp = layout_math_svg_text(")", size * 0.86, false, false, ink_hex);
+                MathSvgBox {
+                    w: gap + lp.w + inner.w + rp.w,
+                    h: inner.h.max(lp.h),
+                    axis: inner.axis,
+                    svg: format!(
+                        "<g transform=\"translate({gap:.2},0)\">{}</g><g transform=\"translate({:.2},0)\">{}</g><g transform=\"translate({:.2},0)\">{}</g>",
+                        lp.svg,
+                        gap + lp.w,
+                        inner.svg,
+                        gap + lp.w + inner.w,
+                        rp.svg,
+                    ),
+                }
+            }
+        }
+        MathNode::UnknownCmd(cmd) => layout_math_svg_text(cmd, size * 0.85, false, false, ink_hex),
     }
 }
 
@@ -2783,5 +3026,28 @@ mod tests {
         .expect("display math should rasterize to PNG");
         assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
         assert!(png.len() > 256);
+    }
+
+    #[test]
+    fn parses_tag_starred_tag_and_detects_unknown_commands() {
+        let eq = r"$$\varphi(\vec t) = \exp(i\vec t^{\,T}\vec\mu)\,\Psi(\vec t^{\,T}\Sigma\vec t) \tag{6.3}$$";
+        let lines = parse_latex_lines(eq);
+        assert_eq!(lines.len(), 1);
+        assert!(!super::has_unknown_cmd(&lines[0]));
+        let (body, tag) = super::extract_line_tag(&lines[0]);
+        assert!(!super::has_unknown_cmd(&body));
+        let (tag_label, starred) = tag.expect("expected \\tag{6.3}");
+        assert!(!starred);
+        assert!(format!("{tag_label:?}").contains("6.3"));
+
+        let starred_lines = parse_latex_lines(r"$$E = mc^2 \tag*{A.1}$$");
+        let (_, stag) = super::extract_line_tag(&starred_lines[0]);
+        assert!(stag.expect("expected \\tag*{A.1}").1);
+
+        let norm = parse_latex_inline(r"$\lambda \lVert \theta \rVert_2^2$");
+        assert!(!super::has_unknown_cmd(&norm));
+
+        let typo = parse_latex_inline(r"$\fraq{1}{2}$");
+        assert!(super::has_unknown_cmd(&typo));
     }
 }
