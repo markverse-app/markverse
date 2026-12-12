@@ -97,6 +97,14 @@ pub(in crate::desktop) fn render_prose_canvas(
         )
     });
     let reduced_motion = cx.reduce_motion();
+    let expand_fade = if writer.is_prose_mode() {
+        writer
+            .folded_headings
+            .borrow_mut()
+            .expand_fade_state(cx.background_executor().now(), reduced_motion)
+    } else {
+        None
+    };
 
     // Use `gap(0)` + per-unit padding so adjacent draggable-unit bounds touch edge-to-edge
     // with zero dead zones when moving the mouse vertically across blocks and list items.
@@ -1092,6 +1100,18 @@ pub(in crate::desktop) fn render_prose_canvas(
             cx,
         );
 
+        let block_el = if let Some((ref fade_range, alpha)) = expand_fade
+            && fade_range.contains(&child_index)
+        {
+            div()
+                .w_full()
+                .opacity(alpha)
+                .child(block_el)
+                .into_any_element()
+        } else {
+            block_el
+        };
+
         // Use the paper's trailing margin so the existing drag, add and AI controls
         // stay reachable even on narrow windows. Keep the first line aligned.
         let block_el = if name == "heading"
@@ -1099,6 +1119,7 @@ pub(in crate::desktop) fn render_prose_canvas(
             && super::folding::foldable(&doc, child_index)
         {
             let closed = writer.folded_headings.borrow().contains(&child);
+            let row_hovered = hovered_block == Some(unit_idx);
             let t = crate::i18n::current();
             let label = if closed {
                 t.expand_section
@@ -1115,6 +1136,14 @@ pub(in crate::desktop) fn render_prose_canvas(
                         .absolute()
                         .right(px(-34.))
                         .top((handle_h - px(40.)) * 0.5)
+                        .opacity(if closed {
+                            1.0
+                        } else if row_hovered {
+                            0.85
+                        } else {
+                            0.0
+                        })
+                        .hover(|s| s.opacity(1.0))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(
                             Button::new(("heading-fold", child_index))
@@ -1123,10 +1152,11 @@ pub(in crate::desktop) fn render_prose_canvas(
                                 .p(px(0.))
                                 .accessibility_label(label)
                                 .text_color(rgb(if closed { p.accent } else { p.muted }))
-                                .child(
-                                    icon(if closed { "chevron-right" } else { "chevron" })
-                                        .with_size(px(22.)),
-                                )
+                                .child(crate::desktop::views::SpringChevron::new(
+                                    ("heading-fold-chev", child_index),
+                                    !closed,
+                                    px(15.),
+                                ))
                                 .on_click(cx.listener(move |s, _, w, c| {
                                     c.stop_propagation();
                                     s.toggle_heading(child_index, w, c);

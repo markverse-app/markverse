@@ -117,6 +117,7 @@ impl Render for Writer {
             && (ai_revealing
                 || self.inline_ai.as_ref().is_some_and(|s| s.is_busy())
                 || ai_settling
+                || self.folded_headings.borrow().has_active_expand_fade(now)
                 || self
                     .ghost_ink
                     .as_ref()

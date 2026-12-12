@@ -3,11 +3,16 @@ use crate::desktop::writer::{Changed, Writer};
 use crate::prose_engine::ProseEngine;
 use crate::rich_editor::model::Node;
 use gpui_kit::{Context, Window};
-use std::{collections::HashMap, ops::Range};
+use std::{collections::HashMap, ops::Range, time::Instant};
+
+const EXPAND_FADE_SECS: f32 = 0.16;
 
 // Hold the node while folded so its address cannot be recycled for another heading.
 #[derive(Default)]
-pub(in crate::desktop) struct HeadingFolds(HashMap<usize, Node>);
+pub(in crate::desktop) struct HeadingFolds {
+    folded: HashMap<usize, Node>,
+    expand_fade: Option<(Range<usize>, Instant)>,
+}
 
 fn level(node: &Node) -> u64 {
     if node.ty().name() == "heading" {
@@ -35,24 +40,52 @@ fn body(doc: &Node, index: usize) -> Range<usize> {
 
 impl HeadingFolds {
     pub(super) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.folded.is_empty()
     }
 
     pub(super) fn contains(&self, node: &Node) -> bool {
-        self.0.contains_key(&node.as_ptr())
+        self.folded.contains_key(&node.as_ptr())
     }
 
     fn toggle(&mut self, node: &Node) {
-        if self.0.remove(&node.as_ptr()).is_none() {
-            self.0.insert(node.as_ptr(), node.clone());
+        if self.folded.remove(&node.as_ptr()).is_none() {
+            self.folded.insert(node.as_ptr(), node.clone());
         }
+    }
+
+    pub(in crate::desktop) fn has_active_expand_fade(&self, now: Instant) -> bool {
+        self.expand_fade.as_ref().is_some_and(|(_, started)| {
+            now.saturating_duration_since(*started).as_secs_f32() < EXPAND_FADE_SECS
+        })
+    }
+
+    /// Returns `(block_range, alpha)` while a recently expanded section is fading in.
+    pub(super) fn expand_fade_state(
+        &mut self,
+        now: Instant,
+        reduced_motion: bool,
+    ) -> Option<(Range<usize>, f32)> {
+        if reduced_motion {
+            self.expand_fade = None;
+            return None;
+        }
+        let (range, started) = self.expand_fade.as_ref()?;
+        let elapsed = now.saturating_duration_since(*started).as_secs_f32();
+        if elapsed >= EXPAND_FADE_SECS {
+            self.expand_fade = None;
+            return None;
+        }
+        let t = (elapsed / EXPAND_FADE_SECS).clamp(0.0, 1.0);
+        let eased = 1.0 - (1.0 - t).powi(3);
+        let alpha = 0.15 + 0.85 * eased;
+        Some((range.clone(), alpha))
     }
 
     // Navigation, search and selections must never leave an invisible editing target.
     // Reconcile even nested folds so expanding a parent restores the children's state.
     pub(super) fn hidden(&mut self, doc: &Node, selection: Range<usize>) -> Vec<bool> {
         let mut hidden = vec![false; doc.child_count()];
-        let mut previous = std::mem::take(&mut self.0);
+        let mut previous = std::mem::take(&mut self.folded);
         for i in 0..doc.child_count() {
             if previous.is_empty() {
                 break;
@@ -64,7 +97,7 @@ impl HeadingFolds {
                     && (range.start >= selection.end || selection.start >= range.end)
                 {
                     hidden[range].fill(true);
-                    self.0.insert(key, node);
+                    self.folded.insert(key, node);
                 }
             }
         }
@@ -85,12 +118,12 @@ impl HeadingFolds {
         }
         let i = pos.index(0);
         if forward && sel.head() == pos.end(1) {
-            return self.0.remove(&doc.child(i).as_ptr()).is_some();
+            return self.folded.remove(&doc.child(i).as_ptr()).is_some();
         }
         if !forward && i > 0 && sel.head() == pos.start(1) {
             for j in 0..i {
                 if self.contains(doc.child(j)) && body(doc, j).end == i {
-                    self.0.remove(&doc.child(j).as_ptr());
+                    self.folded.remove(&doc.child(j).as_ptr());
                     return true;
                 }
             }
@@ -103,8 +136,9 @@ impl HeadingFolds {
             return false;
         }
         let heading = prose.doc().child(index).clone();
-        if !self.contains(&heading) {
-            let range = body(prose.doc(), index);
+        let range = body(prose.doc(), index);
+        let was_folded = self.contains(&heading);
+        if !was_folded {
             let Some((_, end)) = prose.top_block_bounds(index) else {
                 return false;
             };
@@ -118,6 +152,9 @@ impl HeadingFolds {
             if sel.empty() && (end..limit).contains(&sel.head()) {
                 prose.set_text_selection(end - 1, end - 1);
             }
+            self.expand_fade = None;
+        } else {
+            self.expand_fade = Some((range, Instant::now()));
         }
         self.toggle(&heading);
         true

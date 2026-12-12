@@ -2,10 +2,6 @@
 
 ## Documents
 
-Clear a text selection before folding a section that contains part of it. A caret inside the section moves to the heading when you fold it. At a folded boundary the first character, word or line deletion reveals the hidden section without deleting anything.
-
-In visual editing, click the chevron on the right of a heading to fold or expand its section. The section ends at the next heading of the same or a higher level. Nested sections keep their own fold state in each tab. Searching or navigating into hidden text reveals it. Folding leaves the Markdown and undo history unchanged. Source and reading views show the full document.
-
 Cmd/Ctrl+O opens files; the plus creates a document. Tabs retain separate caret, scroll and undo. A dot marks unsaved changes. Hover titles for paths, scroll overflowing tabs or use the chevron to list all documents. Ctrl+Tab / Ctrl+Shift+Tab cycle tabs. Right-click a tab to save, copy its path, reload or close it.
 
 The current tab has a quiet accent rule. The document switcher shows filenames and paths in aligned rows. View, format and document menus open beside their controls; click outside or press Escape to return to writing. Short control and popover transitions follow the system's reduced-motion setting.
@@ -19,6 +15,10 @@ The application accepts command-line paths, OS file requests and dropped files/f
 Type ordinary Markdown. Headings, bold/italic/strike/highlight/code/links, lists/tasks, quotes/Callouts, syntax-highlighted code cards, inline-editable tables and local images render live while untouched blocks retain their exact bytes and line endings. Unsupported structures (front matter, footnotes, raw HTML, math) stay intact verbatim.
 
 At the start of a paragraph, `#` through `######` remain visible while you type. A following space converts them into a heading; a bare `>` likewise stays literal until a space, unless it continues an adjacent quote. Backspace at the beginning of a heading or a top-level list item returns it to an ordinary paragraph; Undo restores the structure. Hashes inside prose or code remain literal.
+
+In visual editing, click the chevron on the right of a heading to fold or expand its section. The section ends at the next heading of the same or a higher level. Nested sections keep their own fold state in each tab. Searching or navigating into hidden text reveals it. Folding leaves the Markdown and undo history unchanged. Source and reading views show the full document.
+
+Clear a text selection before folding a section that contains part of it. A caret inside the section moves to the heading when you fold it. At a folded boundary the first character, word or line deletion reveals the hidden section without deleting anything.
 
 With the caret inside a table, the format menu adds row and column operations: insert above/below or left/right, delete the current row or column, and align a column left/center/right. Each is one undoable source change.
 

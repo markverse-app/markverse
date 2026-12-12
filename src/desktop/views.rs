@@ -101,14 +101,14 @@ impl Render for DocInfoTooltip {
 
 /// Disclosure chevron rotated smoothly by GPUI Kit's spring physics (`spring_control`).
 #[derive(IntoElement)]
-struct SpringChevron {
+pub(super) struct SpringChevron {
     id: ElementId,
     open: bool,
     size: Pixels,
 }
 
 impl SpringChevron {
-    fn new(id: impl Into<ElementId>, open: bool, size: Pixels) -> Self {
+    pub(super) fn new(id: impl Into<ElementId>, open: bool, size: Pixels) -> Self {
         Self {
             id: id.into(),
             open,
