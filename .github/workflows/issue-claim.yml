@@ -1,0 +1,129 @@
+name: Issue claim
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  issues: write
+
+concurrency:
+  group: issue-claim-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  handle-claim:
+    if: |
+      !github.event.issue.pull_request &&
+      github.event.issue.state == 'open' &&
+      github.event.comment.user.type != 'Bot' &&
+      (startsWith(github.event.comment.body, '/claim') || startsWith(github.event.comment.body, '/unclaim'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const issue_number = context.payload.issue.number;
+            const commenter = context.payload.comment.user.login;
+            const association = context.payload.comment.author_association;
+            const cmd = context.payload.comment.body.trim().split(/\s+/)[0].toLowerCase();
+
+            if (cmd !== '/claim' && cmd !== '/unclaim') return;
+
+            const { data: issue } = await github.rest.issues.get({
+              owner,
+              repo,
+              issue_number,
+            });
+
+            if (issue.state !== 'open') return;
+
+            const assignees = issue.assignees.map((user) => user.login);
+            const isMaintainer = ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(association);
+
+            if (cmd === '/claim') {
+              if (assignees.includes(commenter)) {
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number,
+                  body: `@${commenter} You have already claimed this issue.`,
+                });
+                return;
+              }
+
+              if (assignees.length > 0) {
+                const owners = assignees.map((user) => `@${user}`).join(', ');
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number,
+                  body: `@${commenter} This issue is already claimed by ${owners}.`,
+                });
+                return;
+              }
+
+              if (!isMaintainer) {
+                const { data: openItems } = await github.rest.issues.listForRepo({
+                  owner,
+                  repo,
+                  assignee: commenter,
+                  state: 'open',
+                  per_page: 20,
+                });
+                const claimedIssues = openItems.filter((item) => !item.pull_request);
+                if (claimedIssues.length >= 2) {
+                  await github.rest.issues.createComment({
+                    owner,
+                    repo,
+                    issue_number,
+                    body: `@${commenter} You already have ${claimedIssues.length} open issues claimed. Please finish or \`/unclaim\` one before claiming another.`,
+                  });
+                  return;
+                }
+              }
+
+              await github.rest.issues.addAssignees({
+                owner,
+                repo,
+                issue_number,
+                assignees: [commenter],
+              });
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number,
+                body: `Assigned to @${commenter}. Comment \`/unclaim\` to release this issue.`,
+              });
+              return;
+            }
+
+            if (assignees.includes(commenter)) {
+              await github.rest.issues.removeAssignees({
+                owner,
+                repo,
+                issue_number,
+                assignees: [commenter],
+              });
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number,
+                body: `@${commenter} unclaimed this issue. It is now available to claim.`,
+              });
+            } else if (isMaintainer && assignees.length > 0) {
+              await github.rest.issues.removeAssignees({
+                owner,
+                repo,
+                issue_number,
+                assignees,
+              });
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number,
+                body: `Maintainer @${commenter} released this issue. It is now available to claim.`,
+              });
+            }
