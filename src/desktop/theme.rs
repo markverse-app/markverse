@@ -215,6 +215,8 @@ pub fn default_serif_font(cx: &App) -> SharedString {
 
 /// Serif mathematical font with broad OpenType Math / Unicode symbol coverage
 /// (cached once per process so rendering many math atoms stays allocation-free).
+/// Prefers the bundled `STIX Two Math` font across all platforms for consistent
+/// publication-grade TeX math glyphs.
 pub fn default_math_font(cx: &App) -> SharedString {
     static MATH_FONT: OnceLock<SharedString> = OnceLock::new();
     MATH_FONT
@@ -235,8 +237,8 @@ pub fn default_math_font(cx: &App) -> SharedString {
             } else if cfg!(target_os = "windows") {
                 first_installed_font(
                     &[
-                        "Cambria Math",
                         "STIX Two Math",
+                        "Cambria Math",
                         "Latin Modern Math",
                         "Times New Roman",
                         "Georgia",

@@ -20,6 +20,7 @@ The pinned direct dependencies declare the following licenses:
 | regex | 1.13.2 | MIT OR Apache-2.0 |
 | url | 2.5.9 | MIT OR Apache-2.0 |
 | windows (`crates/win-jumplist`, Windows only) | 0.62.2 | MIT OR Apache-2.0 |
+| STIX Two Math (`assets/fonts/STIXTwoMath-Regular.otf`) | 2.13b171 | OFL-1.1 |
 
 Kit's GPUI/Base/Component code uses Apache-2.0. Its default asset provider supplies Lucide 1.43.0 icons for toolkit controls, licensed under ISC with Feather-derived icons under MIT. The complete upstream asset notice is retained in [LICENSES/LUCIDE-1.43.0.txt](LICENSES/LUCIDE-1.43.0.txt) and copied into native bundles.
 

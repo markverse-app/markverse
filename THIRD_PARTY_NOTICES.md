@@ -57,3 +57,7 @@ SOFTWARE.
 MarkVerse's visual WYSIWYG structured document-tree kernel (`src/rich_editor/` and `src/mdast_tree.rs`) is adapted from the pure-Rust headless ProseMirror / Tiptap / TableKit engine in [Longbridge NSH (`nsh-base::rich_editor`)](https://github.com/longbridge), licensed under the Apache License, Version 2.0, which in turn implements the ProseMirror document/transform/state/tables architecture (Marijn Haverbeke, MIT License) and Tiptap StarterKit / TableKit extension conventions (ueberdosis GmbH, MIT License).
 
 Licensed under the Apache License, Version 2.0 (the "License"); you may not use these files except in compliance with the License. You may obtain a copy of the License at <http://www.apache.org/licenses/LICENSE-2.0>. Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the specific language governing permissions and limitations under the License.
+
+## STIX Two Math Font (`assets/fonts/STIXTwoMath-Regular.otf`)
+
+MarkVerse bundles `STIXTwoMath-Regular.otf` (v2.13b171) from the [STIX Fonts project](https://github.com/stipub/stixfonts) by the STI Pub Companies for consistent cross-platform mathematical formula rendering. Licensed under the SIL Open Font License, Version 1.1; the full license text is preserved in [LICENSES/STIX-TWO-OFL-1.1.txt](LICENSES/STIX-TWO-OFL-1.1.txt).
