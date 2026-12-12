@@ -3216,13 +3216,34 @@ impl Workbench {
                             .child(t.set_sec_changelog),
                     )
                     .child(
-                        UiButton::new("upd-open-releases-web", t.upd_open_release_page, fp)
-                            .scale(ButtonScale::Sm)
-                            .tone(ButtonTone::Ghost)
-                            .icon("link")
-                            .on_click(cx.listener(move |_, _, _, c| {
-                                c.open_url(web_url);
-                            })),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(
+                                UiButton::new(
+                                    "upd-open-website-changelog",
+                                    t.upd_view_on_website,
+                                    fp,
+                                )
+                                .scale(ButtonScale::Sm)
+                                .tone(ButtonTone::Ghost)
+                                .icon("link")
+                                .on_click(cx.listener(
+                                    |_, _, _, c| {
+                                        c.open_url("https://markverse.cc/changelog");
+                                    },
+                                )),
+                            )
+                            .child(
+                                UiButton::new("upd-open-releases-web", t.upd_open_release_page, fp)
+                                    .scale(ButtonScale::Sm)
+                                    .tone(ButtonTone::Ghost)
+                                    .icon("link")
+                                    .on_click(cx.listener(move |_, _, _, c| {
+                                        c.open_url(web_url);
+                                    })),
+                            ),
                     );
 
                 let mut changelog_group = setting_group("set-grp-update-changelog", None);

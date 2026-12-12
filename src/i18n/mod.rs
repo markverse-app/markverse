@@ -605,6 +605,7 @@ define_strings!(
     upd_ready_install,
     upd_open_folder,
     upd_open_release_page,
+    upd_view_on_website,
     upd_source_label,
     upd_source_desc,
     upd_source_github,
