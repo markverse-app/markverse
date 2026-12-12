@@ -2793,6 +2793,47 @@ impl Workbench {
                                 .text_color(rgb(p.muted))
                                 .child(t.line_number(line)),
                         )
+                    })
+                    .child(sep())
+                    .child({
+                        let shortcuts_open = matches!(self.panel, Some(Panel::ShortcutsHelp));
+                        let tip = format!("{} ({})", t.sc_sheet_title(), platform::shortcut("/"));
+                        div()
+                            .id("footer-shortcuts-btn")
+                            .role(Role::Button)
+                            .aria_label(t.sc_sheet_title())
+                            .size(px(22.))
+                            .rounded(px(5.))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(if shortcuts_open {
+                                rgb(p.accent)
+                            } else {
+                                rgb(p.muted)
+                            })
+                            .when(shortcuts_open, |d| {
+                                d.bg(p.accent_soft(if p.dark { 0.18 } else { 0.11 }))
+                            })
+                            .hover(move |s| {
+                                s.bg(Hsla {
+                                    a: if p.dark { 0.10 } else { 0.05 },
+                                    ..rgb(p.ink).into()
+                                })
+                                .text_color(rgb(p.ink))
+                            })
+                            .tooltip(move |w, c| {
+                                gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, c)
+                            })
+                            .child(icon("keyboard").with_size(px(14.)))
+                            .on_click(cx.listener(|s, _, w, c| {
+                                if matches!(s.panel, Some(Panel::ShortcutsHelp)) {
+                                    s.dismiss(w, c);
+                                } else {
+                                    s.show_panel(Panel::ShortcutsHelp, w, c);
+                                }
+                            }))
                     }),
             )
             .into_any_element()

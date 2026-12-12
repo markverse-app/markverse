@@ -56,6 +56,7 @@ impl AssetSource for Assets {
             "sun",
             "moon",
             "settings",
+            "keyboard",
             "github",
             "bold",
             "italic",
