@@ -6,16 +6,25 @@
 //! - macOS: Chrome/Edge/Brave if installed, otherwise built-in `WebKit` (`WKWebView.createPDF`)
 //! - Linux: Chromium / Google Chrome / Microsoft Edge / Brave
 use super::{highlight, mermaid_preview, theme::Palette};
-use crate::export::{
-    ExportRenderHooks, ExportTheme, PdfColorMode, PdfExportConfig, path_to_file_url,
-    to_html_with_options,
+use crate::{
+    export::{
+        ExportRenderHooks, ExportTheme, PdfColorMode, PdfExportConfig, path_to_file_url,
+        to_html_with_options,
+    },
+    i18n,
+    preferences::UiLanguage,
 };
 use std::{
-    fs, io,
+    fs,
+    io::{self, Read as _},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, ExitStatus, Stdio},
     sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant},
 };
+
+const PDF_BROWSER_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_STDERR_BYTES: u64 = 64 * 1024;
 
 static PDF_JOB_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -65,7 +74,8 @@ pub(super) fn build_export_html(
 
 /// Convert rendered print HTML into a vector PDF at `dest`.
 /// Runs on a background worker thread; never touches UI state.
-pub(super) fn export_pdf_to_path(html: &str, dest: &Path) -> io::Result<()> {
+pub(super) fn export_pdf_to_path(html: &str, dest: &Path, lang: UiLanguage) -> io::Result<()> {
+    let t = i18n::t(lang);
     let seq = PDF_JOB_SEQ.fetch_add(1, Ordering::Relaxed);
     let work_dir = std::env::temp_dir().join(format!("markverse-pdf-{}-{seq}", std::process::id()));
     fs::create_dir_all(&work_dir)?;
@@ -77,24 +87,24 @@ pub(super) fn export_pdf_to_path(html: &str, dest: &Path) -> io::Result<()> {
     fs::write(&html_path, html.as_bytes())?;
 
     if let Some(browser) = find_chromium_binary() {
-        run_chromium_print_to_pdf(&browser, &html_path, &pdf_path, &profile_dir)?;
+        run_chromium_print_to_pdf(&browser, &html_path, &pdf_path, &profile_dir, lang)?;
     } else {
         #[cfg(target_os = "macos")]
         {
-            run_macos_webkit_pdf(&html_path, &pdf_path)?;
+            run_macos_webkit_pdf(&html_path, &pdf_path, lang)?;
         }
         #[cfg(not(target_os = "macos"))]
         {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
-                "未检测到可用的 PDF 打印引擎（需要 Microsoft Edge、Chrome 或 Chromium）",
+                t.err_pdf_no_browser,
             ));
         }
     }
 
     let bytes = fs::read(&pdf_path)?;
     if bytes.len() < 8 || !bytes.starts_with(b"%PDF-") {
-        return Err(io::Error::other("生成的 PDF 文件无效"));
+        return Err(io::Error::other(t.err_pdf_failed));
     }
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)?;
@@ -114,10 +124,7 @@ pub(super) fn export_pdf_to_path(html: &str, dest: &Path) -> io::Result<()> {
         let _ = fs::remove_file(&tmp_dest);
         copy_res.map_err(|copy_err| {
             if copy_err.kind() == io::ErrorKind::PermissionDenied {
-                io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "无法覆盖目标 PDF（文件可能正被其他程序占用，请关闭后重试）",
-                )
+                io::Error::new(io::ErrorKind::PermissionDenied, t.err_pdf_file_in_use)
             } else {
                 err
             }
@@ -190,12 +197,61 @@ fn find_in_path(binary: &str) -> Option<PathBuf> {
     None
 }
 
+struct TimedOutput {
+    status: ExitStatus,
+    stderr: String,
+}
+
+fn run_command_with_timeout(
+    cmd: &mut Command,
+    timeout: Duration,
+    timeout_msg: &str,
+) -> io::Result<TimedOutput> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn()?;
+    let stderr_handle = child.stderr.take().map(|stderr| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stderr.take(MAX_STDERR_BYTES).read_to_end(&mut buf);
+            String::from_utf8_lossy(&buf).trim().to_owned()
+        })
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait()? {
+            Some(status) => break status,
+            None => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    // Detach `stderr_handle` rather than joining so grandchild processes
+                    // holding an inherited stderr pipe (e.g. Chromium helpers on Windows)
+                    // cannot block returning the timeout error.
+                    drop(stderr_handle);
+                    return Err(io::Error::new(io::ErrorKind::TimedOut, timeout_msg));
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                std::thread::sleep(remaining.min(Duration::from_millis(50)));
+            }
+        }
+    };
+    let stderr = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    Ok(TimedOutput { status, stderr })
+}
+
 fn run_chromium_print_to_pdf(
     browser: &Path,
     html_path: &Path,
     pdf_path: &Path,
     profile_dir: &Path,
+    lang: UiLanguage,
 ) -> io::Result<()> {
+    let t = i18n::t(lang);
     let html_url = path_to_file_url(html_path);
     let pdf_arg = format!("--print-to-pdf={}", crate::storage::display_path(pdf_path));
     let profile_arg = format!(
@@ -235,11 +291,13 @@ fn run_chromium_print_to_pdf(
                 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
                 cmd.creation_flags(CREATE_NO_WINDOW);
             }
-            let output = cmd.output()?;
+            let output =
+                run_command_with_timeout(&mut cmd, PDF_BROWSER_TIMEOUT, t.err_pdf_timeout)?;
             if pdf_path.is_file() && fs::metadata(pdf_path).is_ok_and(|m| m.len() >= 8) {
                 return Ok(());
             }
-            last_stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            let _ = output.status;
+            last_stderr = output.stderr;
             if !no_sandbox
                 && !last_stderr.contains("No usable sandbox")
                 && !last_stderr.contains("SUID sandbox")
@@ -250,14 +308,37 @@ fn run_chromium_print_to_pdf(
         }
     }
     Err(io::Error::other(if last_stderr.is_empty() {
-        "浏览器无头打印未生成 PDF 文件".to_owned()
+        t.err_pdf_failed.to_owned()
     } else {
         last_stderr
     }))
 }
 
 #[cfg(target_os = "macos")]
-fn run_macos_webkit_pdf(html_path: &Path, pdf_path: &Path) -> io::Result<()> {
+fn has_macos_swift_toolchain() -> bool {
+    Command::new("xcode-select")
+        .arg("-p")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .is_ok_and(|out| {
+            out.status.success() && {
+                let dir = String::from_utf8_lossy(&out.stdout);
+                let trimmed = dir.trim();
+                !trimmed.is_empty() && Path::new(trimmed).is_dir()
+            }
+        })
+}
+
+#[cfg(target_os = "macos")]
+fn run_macos_webkit_pdf(html_path: &Path, pdf_path: &Path, lang: UiLanguage) -> io::Result<()> {
+    let t = i18n::t(lang);
+    if !has_macos_swift_toolchain() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            t.err_pdf_no_browser,
+        ));
+    }
     let swift_src = r#"
 import Foundation
 import AppKit
@@ -315,19 +396,16 @@ exit(1)
         .unwrap_or_else(|| Path::new("/tmp"))
         .join("export_pdf.swift");
     fs::write(&script_path, swift_src)?;
-    let output = Command::new("swift")
-        .arg(&script_path)
-        .arg(html_path)
-        .arg(pdf_path)
-        .output()?;
+    let mut cmd = Command::new("swift");
+    cmd.arg(&script_path).arg(html_path).arg(pdf_path);
+    let output = run_command_with_timeout(&mut cmd, PDF_BROWSER_TIMEOUT, t.err_pdf_timeout)?;
     if output.status.success() && pdf_path.is_file() {
         return Ok(());
     }
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-    Err(io::Error::other(if stderr.is_empty() {
-        "macOS WebKit PDF 导出失败".to_owned()
+    Err(io::Error::other(if output.stderr.is_empty() {
+        t.err_pdf_failed.to_owned()
     } else {
-        stderr
+        output.stderr
     }))
 }
 
@@ -371,7 +449,7 @@ mod tests {
         let out =
             std::env::temp_dir().join(format!("markverse-pdf-smoke-{}.pdf", std::process::id()));
         let _ = fs::remove_file(&out);
-        export_pdf_to_path(&html, &out).expect("PDF export should succeed");
+        export_pdf_to_path(&html, &out, UiLanguage::En).expect("PDF export should succeed");
         let bytes = fs::read(&out).expect("read generated PDF");
         let _ = fs::remove_file(&out);
         assert!(bytes.starts_with(b"%PDF-"), "missing PDF magic header");
@@ -379,6 +457,34 @@ mod tests {
             bytes.len() > 2_048,
             "PDF unexpectedly small: {} bytes",
             bytes.len()
+        );
+    }
+
+    #[test]
+    fn command_timeout_kills_hung_subprocess() {
+        #[cfg(unix)]
+        let mut cmd = {
+            let mut c = Command::new("sleep");
+            c.arg("10");
+            c
+        };
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = Command::new("ping");
+            c.args(["-n", "10", "127.0.0.1"]);
+            c
+        };
+
+        let start = Instant::now();
+        let err = run_command_with_timeout(&mut cmd, Duration::from_millis(200), "timed out")
+            .err()
+            .expect("hung subprocess must time out");
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(err.to_string(), "timed out");
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "timeout kill took too long: {:?}",
+            start.elapsed()
         );
     }
 }
