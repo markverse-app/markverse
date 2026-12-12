@@ -2966,7 +2966,7 @@ impl Workbench {
                     ),
             );
 
-        if !self.recent.is_empty() {
+        if self.prefs.show_recent_docs && !self.recent.is_empty() {
             let mut recent_list =
                 div()
                     .w_full()
@@ -3300,10 +3300,13 @@ impl Render for Workbench {
             .max(0.0)
         };
         let canvas_w = f32::from(viewport.width) - sidebar_w - ai_drawer_w - ai_review_w;
-        let wide_canvas = canvas_w >= 1120.0;
+        let toc_min_w = f32::from(crate::preferences::TOC_WIDTH_MIN);
+        let toc_max_w = f32::from(crate::preferences::TOC_WIDTH_MAX);
+        let toc_inner_w = self.toc_width.clamp(toc_min_w, toc_max_w);
+        let wide_canvas = canvas_w >= toc_inner_w + 620.0;
         let wide_toc_open = has_headings && !self.focus_mode && wide_canvas && self.toc_pinned;
-        let toc_dock_target = if wide_toc_open { 216.0_f32 } else { 0.0_f32 };
-        let toc_dock_w = if cx.reduce_motion() {
+        let toc_dock_target = if wide_toc_open { toc_inner_w } else { 0.0_f32 };
+        let toc_dock_w = if cx.reduce_motion() || self.toc_resizing {
             toc_dock_target
         } else {
             gpui_kit::base::spring(
@@ -3371,10 +3374,29 @@ impl Render for Workbench {
             .text_color(rgb(p.ink))
             .text_size(px(f32::from(self.prefs.ui_scale)))
             .font_family(cx.theme().font_family.clone())
-            .when(self.sidebar_resizing || self.ai_drawer_resizing, |d| {
-                d.cursor_col_resize()
-            })
+            .when(
+                self.sidebar_resizing || self.ai_drawer_resizing || self.toc_resizing,
+                |d| d.cursor_col_resize(),
+            )
             .on_mouse_move(cx.listener(|s, event: &MouseMoveEvent, w, c| {
+                if s.toc_resizing {
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        s.finish_toc_resize(c);
+                        return;
+                    }
+                    if let Some((start_x, start_w)) = s.toc_resize_anchor {
+                        let min_w = f32::from(crate::preferences::TOC_WIDTH_MIN);
+                        let max_w = f32::from(crate::preferences::TOC_WIDTH_MAX);
+                        let next = (start_w + (f32::from(event.position.x) - start_x))
+                            .clamp(min_w, max_w)
+                            .round();
+                        if (next - s.toc_width).abs() >= 0.5 {
+                            s.toc_width = next;
+                            c.notify();
+                        }
+                    }
+                    return;
+                }
                 if s.sidebar_resizing {
                     if event.pressed_button != Some(MouseButton::Left) {
                         s.finish_sidebar_resize(c);
@@ -3477,6 +3499,7 @@ impl Render for Workbench {
                 MouseButton::Left,
                 cx.listener(|s, _, _, c| {
                     s.finish_sidebar_resize(c);
+                    s.finish_toc_resize(c);
                     s.finish_ai_drawer_resize(c);
                 }),
             )
@@ -3484,6 +3507,7 @@ impl Render for Workbench {
                 MouseButton::Left,
                 cx.listener(|s, _, _, c| {
                     s.finish_sidebar_resize(c);
+                    s.finish_toc_resize(c);
                     s.finish_ai_drawer_resize(c);
                 }),
             )
@@ -3618,11 +3642,26 @@ impl Render for Workbench {
                                         d.child(
                                             div()
                                                 .id("toc-inline")
+                                                .relative()
                                                 .w(px(toc_dock_w))
                                                 .h_full()
                                                 .overflow_hidden()
                                                 .flex_shrink_0()
                                                 .bg(rgb(p.paper))
+                                                .border_r_1()
+                                                .border_color(if self.toc_resizing {
+                                                    rgb(p.accent).into()
+                                                } else if self.toc_resize_hover {
+                                                    Hsla {
+                                                        a: if p.dark { 0.45 } else { 0.42 },
+                                                        ..rgb(p.muted).into()
+                                                    }
+                                                } else {
+                                                    Hsla {
+                                                        a: 0.0,
+                                                        ..rgb(p.edge).into()
+                                                    }
+                                                })
                                                 .on_mouse_down(
                                                     MouseButton::Left,
                                                     cx.listener(|s, _, _, c| {
@@ -3638,7 +3677,7 @@ impl Render for Workbench {
                                                 )
                                                 .child(
                                                     div()
-                                                        .w(px(216.))
+                                                        .w(px(toc_inner_w))
                                                         .h_full()
                                                         .flex()
                                                         .flex_col()
@@ -3680,6 +3719,49 @@ impl Render for Workbench {
                                                             false,
                                                             cx,
                                                         )),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id("toc-resize-handle")
+                                                        .absolute()
+                                                        .top_0()
+                                                        .bottom_0()
+                                                        .right_0()
+                                                        .w(px(6.))
+                                                        .cursor_col_resize()
+                                                        .on_hover(cx.listener(
+                                                            |s, hovered: &bool, _, c| {
+                                                                if s.toc_resize_hover != *hovered {
+                                                                    s.toc_resize_hover = *hovered;
+                                                                    c.notify();
+                                                                }
+                                                            },
+                                                        ))
+                                                        .on_mouse_down(
+                                                            MouseButton::Left,
+                                                            cx.listener(
+                                                                |s, ev: &MouseDownEvent, _, c| {
+                                                                    c.stop_propagation();
+                                                                    if ev.click_count >= 2 {
+                                                                        let def = crate::preferences::TOC_WIDTH_DEFAULT;
+                                                                        s.toc_resizing = false;
+                                                                        s.toc_resize_anchor = None;
+                                                                        s.toc_width = f32::from(def);
+                                                                        if s.prefs.toc_width != def {
+                                                                            s.prefs.toc_width = def;
+                                                                            s.persist_preferences(c);
+                                                                        }
+                                                                    } else {
+                                                                        s.toc_resizing = true;
+                                                                        s.toc_resize_anchor = Some((
+                                                                            f32::from(ev.position.x),
+                                                                            s.toc_width,
+                                                                        ));
+                                                                    }
+                                                                    c.notify();
+                                                                },
+                                                            ),
+                                                        ),
                                                 ),
                                         )
                                     })

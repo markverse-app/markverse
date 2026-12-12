@@ -59,6 +59,9 @@ impl Workbench {
             .filter(|&ts| ts > 0)
     }
     pub(super) fn remember(&mut self, path: &Path, c: &App) {
+        if !self.prefs.show_recent_docs {
+            return;
+        }
         let clean = super::normalize_recent_path(&path.to_string_lossy());
         if clean.is_empty() {
             return;
