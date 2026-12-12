@@ -27,6 +27,92 @@ fn open_headless_window<V: Render>(
     (handle.into(), view)
 }
 
+fn heading_folding(output: &str) {
+    let mut cx = context();
+    cx.update(desktop::init);
+    let (handle, view) = open_headless_window(&mut cx, size(px(960.), px(640.)), |w, c| {
+        c.new(|c| Workbench::empty_preview(w, c))
+    });
+    let source = "# Project notes\n\n---\n\n## Design\n\nKeep the source unchanged.\n\n# Next steps\n\nReview the changes.";
+    let parent = ("heading-fold", 0usize);
+    let child = ("heading-fold", 2usize);
+    cx.update_window(handle, |_, w, c| {
+        view.read(c).input_entity().update(c, |writer, c| {
+            writer.editor.document.replace(0..0, source).unwrap();
+            writer.editor.reproject();
+            writer.replace_prose_from_source();
+            writer.prose.set_text_selection(1, 1);
+            writer.focus(w, c);
+            c.notify();
+        });
+        w.render_frame(c);
+        assert!(w.try_find(child).is_some());
+    })
+    .unwrap();
+    save_screenshot(&mut cx, handle, format!("{output}/heading-expanded.png"));
+    cx.update_window(handle, |_, w, c| {
+        w.click(parent, c);
+        w.render_frame(c);
+        assert!(w.try_find(child).is_none());
+        assert!(w.try_find(("heading-fold", 4usize)).is_some());
+    })
+    .unwrap();
+    save_screenshot(&mut cx, handle, format!("{output}/heading-folded.png"));
+    cx.update_window(handle, |_, w, c| {
+        let writer = view.read(c).input_entity();
+        w.click(parent, c);
+        let (end, next) = {
+            let prose = &writer.read(c).prose;
+            (
+                prose.textblock_end(1),
+                prose.top_block_bounds(4).unwrap().0 + 1,
+            )
+        };
+        writer.update(c, |s, _| s.prose.set_text_selection(next, end));
+        w.render_frame(c);
+        w.click(parent, c);
+        w.render_frame(c);
+        let sel = writer.read(c).prose.selection();
+        assert_eq!((sel.anchor(), sel.head()), (next, end));
+        assert!(w.try_find(child).is_some());
+        let keys: &[&str] = if cfg!(target_os = "macos") {
+            &[
+                "delete",
+                "alt-delete",
+                "cmd-delete",
+                "backspace",
+                "alt-backspace",
+                "cmd-backspace",
+            ]
+        } else {
+            &[
+                "delete",
+                "ctrl-delete",
+                "ctrl-shift-delete",
+                "backspace",
+                "ctrl-backspace",
+            ]
+        };
+        for &key in keys {
+            let pos = if key.ends_with("backspace") {
+                next
+            } else {
+                end
+            };
+            writer.update(c, |s, _| s.prose.set_text_selection(pos, pos));
+            w.render_frame(c);
+            w.click(parent, c);
+            w.render_frame(c);
+            assert!(w.try_find(child).is_none());
+            w.press(key, c);
+            w.render_frame(c);
+            assert_eq!(view.read(c).inspection(c).2, source, "{key}");
+            assert!(w.try_find(child).is_some(), "{key} must reveal the section");
+        }
+    })
+    .unwrap();
+}
+
 fn marker_interactions(output: &str) {
     let mut cx = context();
     cx.update(desktop::init);
@@ -879,6 +965,10 @@ fn main() {
         .find(|arg| !arg.starts_with("--"))
         .unwrap_or_else(|| "build/gpui-evidence".into());
     std::fs::create_dir_all(&output).unwrap();
+    if std::env::args().any(|arg| arg == "--folding-only") {
+        heading_folding(&output);
+        return;
+    }
     if showcase_only() {
         showcase_captures(&output);
         return;
@@ -936,6 +1026,7 @@ fn main() {
     }
     interactions(&output);
     rich_interactions(&output);
+    heading_folding(&output);
     marker_interactions(&output);
     icon_assets(&output);
     workbench_surfaces(&output);

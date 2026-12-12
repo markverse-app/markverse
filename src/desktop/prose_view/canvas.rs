@@ -35,6 +35,16 @@ pub(in crate::desktop) fn render_prose_canvas(
     let sel_empty = sel.empty();
     let sel_head = sel.head();
     let total_blocks = doc.child_count();
+    let hidden = if writer.is_prose_mode() && !writer.folded_headings.borrow().is_empty() {
+        let index = |pos| doc.resolve(pos).map_or(0, |r| r.index(0));
+        writer
+            .folded_headings
+            .borrow_mut()
+            .hidden(&doc, index(sel.from())..index(sel.to()) + 1)
+    } else {
+        Vec::new()
+    };
+    let is_hidden = |i: usize| hidden.get(i).copied().unwrap_or(false);
     let total_units = writer.prose.drag_unit_count();
     let prose_size = writer.prose_size;
     let lh_ratio = writer.line_height_ratio;
@@ -617,7 +627,9 @@ pub(in crate::desktop) fn render_prose_canvas(
                 .enumerate()
                 .take(total_blocks)
             {
-                if *h <= 0.0 {
+                if is_hidden(i) {
+                    *h = 0.0;
+                } else if *h <= 0.0 {
                     *h = estimate_block_h(doc.child(i));
                 }
             }
@@ -679,7 +691,7 @@ pub(in crate::desktop) fn render_prose_canvas(
         let child = doc.child(child_index).clone();
         let node_pos = pos;
         let node_size = child.node_size();
-        if child_index < vis_start || child_index >= vis_end {
+        if is_hidden(child_index) || child_index < vis_start || child_index >= vis_end {
             unit_idx += drag_units_for_block(&child);
             pos += node_size;
             continue;
@@ -1080,6 +1092,51 @@ pub(in crate::desktop) fn render_prose_canvas(
             cx,
         );
 
+        // Use the paper's trailing margin so the existing drag, add and AI controls
+        // stay reachable even on narrow windows. Keep the first line aligned.
+        let block_el = if name == "heading"
+            && writer.is_prose_mode()
+            && super::folding::foldable(&doc, child_index)
+        {
+            let closed = writer.folded_headings.borrow().contains(&child);
+            let t = crate::i18n::current();
+            let label = if closed {
+                t.expand_section
+            } else {
+                t.collapse_section
+            };
+            div()
+                .relative()
+                .w_full()
+                .pr(px(6.))
+                .child(block_el)
+                .child(
+                    div()
+                        .absolute()
+                        .right(px(-34.))
+                        .top((handle_h - px(40.)) * 0.5)
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            Button::new(("heading-fold", child_index))
+                                .ghost()
+                                .size(px(40.))
+                                .p(px(0.))
+                                .accessibility_label(label)
+                                .text_color(rgb(if closed { p.accent } else { p.muted }))
+                                .child(
+                                    icon(if closed { "chevron-right" } else { "chevron" })
+                                        .with_size(px(22.)),
+                                )
+                                .on_click(cx.listener(move |s, _, w, c| {
+                                    c.stop_propagation();
+                                    s.toggle_heading(child_index, w, c);
+                                })),
+                        ),
+                )
+                .into_any_element()
+        } else {
+            block_el
+        };
         let row = wrap_unit(
             unit_idx,
             child_index,

@@ -2,6 +2,10 @@
 
 ## Documents
 
+Clear a text selection before folding a section that contains part of it. A caret inside the section moves to the heading when you fold it. At a folded boundary the first character, word or line deletion reveals the hidden section without deleting anything.
+
+In visual editing, click the chevron on the right of a heading to fold or expand its section. The section ends at the next heading of the same or a higher level. Nested sections keep their own fold state in each tab. Searching or navigating into hidden text reveals it. Folding leaves the Markdown and undo history unchanged. Source and reading views show the full document.
+
 Cmd/Ctrl+O opens files; the plus creates a document. Tabs retain separate caret, scroll and undo. A dot marks unsaved changes. Hover titles for paths, scroll overflowing tabs or use the chevron to list all documents. Ctrl+Tab / Ctrl+Shift+Tab cycle tabs. Right-click a tab to save, copy its path, reload or close it.
 
 The current tab has a quiet accent rule. The document switcher shows filenames and paths in aligned rows. View, format and document menus open beside their controls; click outside or press Escape to return to writing. Short control and popover transitions follow the system's reduced-motion setting.

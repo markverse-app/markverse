@@ -123,7 +123,9 @@ impl Writer {
             return;
         }
         if self.is_prose_mode() {
-            if self.prose.delete_to_line_edge(forward) {
+            if self.unfold_before_delete(forward) {
+                cx.notify();
+            } else if self.prose.delete_to_line_edge(forward) {
                 self.after_prose_edit(window, cx);
             }
             return;
