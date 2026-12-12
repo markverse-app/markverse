@@ -642,6 +642,8 @@ define_strings!(
     set_sec_editor_reading_sidebar,
     set_startup_behavior,
     set_startup_behavior_desc,
+    set_show_recent_docs,
+    set_show_recent_docs_desc,
     set_startup_restore,
     set_startup_blank,
     set_close_behavior,

@@ -1056,6 +1056,11 @@ pub const SIDEBAR_WIDTH_MIN: u16 = 200;
 pub const SIDEBAR_WIDTH_DEFAULT: u16 = 264;
 pub const SIDEBAR_WIDTH_MAX: u16 = 460;
 
+/// Bounded resizable document outline (TOC) width in DIP (min / default / max).
+pub const TOC_WIDTH_MIN: u16 = 160;
+pub const TOC_WIDTH_DEFAULT: u16 = 216;
+pub const TOC_WIDTH_MAX: u16 = 320;
+
 /// Minimum persisted window dimensions in DIP (matches `WindowOptions::window_min_size`).
 pub const WINDOW_MIN_WIDTH: u16 = 960;
 pub const WINDOW_MIN_HEIGHT: u16 = 640;
@@ -1168,6 +1173,10 @@ pub struct Preferences {
     pub table_auto_width: bool,
     /// Resizable file sidebar width in DIP (`SIDEBAR_WIDTH_MIN..=SIDEBAR_WIDTH_MAX`).
     pub sidebar_width: u16,
+    /// Resizable docked outline (TOC) width in DIP (`TOC_WIDTH_MIN..=TOC_WIDTH_MAX`).
+    pub toc_width: u16,
+    /// Whether MarkVerse records and displays recently opened documents.
+    pub show_recent_docs: bool,
 
     // ── Reading & Preview ───────────────────────────────────────────────────
     pub open_in_preview: bool,
@@ -1240,6 +1249,8 @@ impl Default for Preferences {
             column: 720,
             table_auto_width: true,
             sidebar_width: SIDEBAR_WIDTH_DEFAULT,
+            toc_width: TOC_WIDTH_DEFAULT,
+            show_recent_docs: true,
             open_in_preview: false,
             reading_ribbon: true,
             toc_auto_open: true,
@@ -1423,6 +1434,13 @@ impl Preferences {
                     if !(SIDEBAR_WIDTH_MIN..=SIDEBAR_WIDTH_MAX).contains(&result.sidebar_width) {
                         return Err(io::Error::other("侧边栏宽度超出范围"));
                     }
+                }
+                "toc_width" => {
+                    let parsed: u16 = value.parse().map_err(io::Error::other)?;
+                    result.toc_width = parsed.clamp(TOC_WIDTH_MIN, TOC_WIDTH_MAX);
+                }
+                "show_recent_docs" => {
+                    result.show_recent_docs = value.parse().map_err(io::Error::other)?;
                 }
                 "open_in_preview" => {
                     result.open_in_preview = value.parse().map_err(io::Error::other)?
@@ -1707,6 +1725,8 @@ code_size={}\n\
 column={}\n\
 table_auto_width={}\n\
 sidebar_width={}\n\
+toc_width={}\n\
+show_recent_docs={}\n\
 open_in_preview={}\n\
 reading_ribbon={}\n\
 toc_auto_open={}\n\
@@ -1771,6 +1791,8 @@ update_auto_check={}\n",
             self.table_auto_width,
             self.sidebar_width
                 .clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX),
+            self.toc_width.clamp(TOC_WIDTH_MIN, TOC_WIDTH_MAX),
+            self.show_recent_docs,
             self.open_in_preview,
             self.reading_ribbon,
             self.toc_auto_open,
@@ -2193,6 +2215,8 @@ mod tests {
             column: 960,
             table_auto_width: false,
             sidebar_width: 320,
+            toc_width: 260,
+            show_recent_docs: false,
             open_in_preview: false,
             reading_ribbon: false,
             toc_auto_open: false,

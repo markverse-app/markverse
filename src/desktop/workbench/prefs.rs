@@ -22,6 +22,11 @@ impl Workbench {
             preferences::SIDEBAR_WIDTH_MIN,
             preferences::SIDEBAR_WIDTH_MAX,
         ));
+        self.toc_width = f32::from(
+            prefs
+                .toc_width
+                .clamp(preferences::TOC_WIDTH_MIN, preferences::TOC_WIDTH_MAX),
+        );
         self.serif = prefs.serif || prefs.prose_font == ProseFont::Serif;
         self.follow_system = prefs.appearance == AppearanceMode::System;
         self.dark = match prefs.appearance {
@@ -513,6 +518,28 @@ impl Workbench {
         }
         c.notify();
         self.persist_preferences(c);
+    }
+    pub(in crate::desktop) fn toggle_show_recent_docs(&mut self, c: &mut Context<Self>) {
+        self.prefs.show_recent_docs = !self.prefs.show_recent_docs;
+        c.notify();
+        self.persist_preferences(c);
+    }
+    pub(in crate::desktop) fn finish_toc_resize(&mut self, c: &mut Context<Self>) {
+        if !self.toc_resizing {
+            return;
+        }
+        self.toc_resizing = false;
+        self.toc_resize_anchor = None;
+        let rounded = self.toc_width.round().clamp(
+            f32::from(preferences::TOC_WIDTH_MIN),
+            f32::from(preferences::TOC_WIDTH_MAX),
+        ) as u16;
+        self.toc_width = f32::from(rounded);
+        if self.prefs.toc_width != rounded {
+            self.prefs.toc_width = rounded;
+            self.persist_preferences(c);
+        }
+        c.notify();
     }
     pub(in crate::desktop) fn finish_sidebar_resize(&mut self, c: &mut Context<Self>) {
         if !self.sidebar_resizing {

@@ -805,6 +805,18 @@ impl Workbench {
                                 cx,
                             ),
                         ))
+                        .child(setting_row(
+                            t.set_show_recent_docs,
+                            t.set_show_recent_docs_desc,
+                            fp,
+                            UiSwitch::new(
+                                "sw-show-recent-docs",
+                                self.prefs.show_recent_docs,
+                                t.set_show_recent_docs,
+                                fp,
+                            )
+                            .on_click(cx.listener(|s, _, _, c| s.toggle_show_recent_docs(c))),
+                        ))
                         .child({
                             let has_global_hotkey = markverse_win_jumplist::tray::is_supported();
                             let row = setting_row(

@@ -219,6 +219,10 @@ pub struct Workbench {
     pub(in crate::desktop) sidebar_resizing: bool,
     pub(in crate::desktop) sidebar_resize_hover: bool,
     pub(in crate::desktop) sidebar_resize_anchor: Option<(f32, f32)>,
+    pub(in crate::desktop) toc_width: f32,
+    pub(in crate::desktop) toc_resizing: bool,
+    pub(in crate::desktop) toc_resize_hover: bool,
+    pub(in crate::desktop) toc_resize_anchor: Option<(f32, f32)>,
     pub(in crate::desktop) outline: bool,
     pub(in crate::desktop) toc_pinned: bool,
     pub(in crate::desktop) toc_hover: bool,
@@ -424,6 +428,10 @@ impl Workbench {
             f32::from(preferences::SIDEBAR_WIDTH_MIN),
             f32::from(preferences::SIDEBAR_WIDTH_MAX),
         ) as u16;
+        prefs.toc_width = self.toc_width.round().clamp(
+            f32::from(preferences::TOC_WIDTH_MIN),
+            f32::from(preferences::TOC_WIDTH_MAX),
+        ) as u16;
         prefs.serif = self.serif;
         prefs.system = prefs.appearance == AppearanceMode::System;
         prefs.paragraph_focus = self.paragraph_focus;
@@ -517,6 +525,10 @@ impl Workbench {
         prefs.sidebar_width = self.sidebar_width.round().clamp(
             f32::from(preferences::SIDEBAR_WIDTH_MIN),
             f32::from(preferences::SIDEBAR_WIDTH_MAX),
+        ) as u16;
+        prefs.toc_width = self.toc_width.round().clamp(
+            f32::from(preferences::TOC_WIDTH_MIN),
+            f32::from(preferences::TOC_WIDTH_MAX),
         ) as u16;
         prefs.serif = self.serif;
         prefs.system = prefs.appearance == AppearanceMode::System;
@@ -878,6 +890,10 @@ impl Workbench {
             sidebar_resizing: false,
             sidebar_resize_hover: false,
             sidebar_resize_anchor: None,
+            toc_width: f32::from(preferences::TOC_WIDTH_DEFAULT),
+            toc_resizing: false,
+            toc_resize_hover: false,
+            toc_resize_anchor: None,
             outline: false,
             toc_pinned: true,
             toc_hover: false,
