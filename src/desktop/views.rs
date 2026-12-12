@@ -2139,7 +2139,7 @@ impl Workbench {
             .take(8)
             .cloned()
             .collect();
-        if !recent_unopened.is_empty() {
+        if self.prefs.show_recent_docs && !recent_unopened.is_empty() {
             entries = entries.child(section_divider(p)).child(
                 div().h(px(26.)).px(px(4.)).flex().items_center().child(
                     Button::new("sec-recent-toggle")
