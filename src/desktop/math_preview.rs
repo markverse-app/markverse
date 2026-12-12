@@ -1128,6 +1128,12 @@ fn lookup_operator(cmd: &str) -> Option<&'static str> {
         "perp" => "⊥",
         "parallel" => "∥",
         "mid" => "∣",
+        "prec" => "≺",
+        "succ" => "≻",
+        "preceq" => "⪯",
+        "succeq" => "⪰",
+        "models" => "⊨",
+        "vdash" => "⊢",
         _ => return None,
     })
 }
@@ -1187,6 +1193,50 @@ fn blackboard_bold(c: char) -> char {
     }
 }
 
+fn math_italic_char(c: char) -> char {
+    match c {
+        'A'..='Z' => char::from_u32(0x1D434 + (c as u32 - 'A' as u32)).unwrap_or(c),
+        'h' => 'ℎ',
+        'a'..='z' => char::from_u32(0x1D44E + (c as u32 - 'a' as u32)).unwrap_or(c),
+        'α'..='ω' => char::from_u32(0x1D6FC + (c as u32 - 'α' as u32)).unwrap_or(c),
+        'ϵ' => '𝜖',
+        'ϑ' => '𝜗',
+        'ϰ' => '𝜘',
+        'ϕ' => '𝜙',
+        'ϱ' => '𝜚',
+        'ϖ' => '𝜛',
+        _ => c,
+    }
+}
+
+fn math_bold_char(c: char) -> char {
+    match c {
+        'A'..='Z' => char::from_u32(0x1D400 + (c as u32 - 'A' as u32)).unwrap_or(c),
+        'a'..='z' => char::from_u32(0x1D41A + (c as u32 - 'a' as u32)).unwrap_or(c),
+        '0'..='9' => char::from_u32(0x1D7CE + (c as u32 - '0' as u32)).unwrap_or(c),
+        _ => c,
+    }
+}
+
+fn math_calligraphic_char(c: char) -> char {
+    match c {
+        'B' => 'ℬ',
+        'E' => 'ℰ',
+        'F' => 'ℱ',
+        'H' => 'ℋ',
+        'I' => 'ℐ',
+        'L' => 'ℒ',
+        'M' => 'ℳ',
+        'R' => 'ℛ',
+        'A'..='Z' => char::from_u32(0x1D49C + (c as u32 - 'A' as u32)).unwrap_or(c),
+        _ => c,
+    }
+}
+
+fn map_math_chars(s: &str, f: fn(char) -> char) -> String {
+    s.chars().map(f).collect()
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // GPUI 2D Renderer
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1241,28 +1291,33 @@ fn render_node(node: &MathNode, ctx: &MathRenderCtx) -> AnyElement {
                 .text_size(px(ctx.size))
                 .line_height(px(ctx.size * 1.18))
                 .text_color(ctx.ink);
-            match ctx.force_style {
-                Some(MathFontStyle::Roman | MathFontStyle::Blackboard) => {}
-                Some(MathFontStyle::Bold) => el = el.font_weight(FontWeight::BOLD),
-                Some(MathFontStyle::Mono) => el = el.font_family(ctx.mono.clone()),
-                Some(MathFontStyle::Calligraphic) => {
-                    el = el.italic().font_weight(FontWeight::MEDIUM);
+            let display_text = match ctx.force_style {
+                Some(MathFontStyle::Roman | MathFontStyle::Blackboard) => s.clone(),
+                Some(MathFontStyle::Bold) => map_math_chars(s, math_bold_char),
+                Some(MathFontStyle::Mono) => {
+                    el = el.font_family(ctx.mono.clone());
+                    s.clone()
                 }
-                Some(MathFontStyle::Italic) | None => el = el.italic(),
-            }
-            el.child(s.clone()).into_any_element()
+                Some(MathFontStyle::Calligraphic) => map_math_chars(s, math_calligraphic_char),
+                Some(MathFontStyle::Italic) | None => map_math_chars(s, math_italic_char),
+            };
+            el.child(display_text).into_any_element()
         }
-        MathNode::Number(s) => div()
-            .flex_shrink_0()
-            .font_family(ctx.font.clone())
-            .text_size(px(ctx.size))
-            .line_height(px(ctx.size * 1.18))
-            .text_color(ctx.ink)
-            .when(ctx.force_style == Some(MathFontStyle::Bold), |d| {
-                d.font_weight(FontWeight::BOLD)
-            })
-            .child(s.clone())
-            .into_any_element(),
+        MathNode::Number(s) => {
+            let display_text = if ctx.force_style == Some(MathFontStyle::Bold) {
+                map_math_chars(s, math_bold_char)
+            } else {
+                s.clone()
+            };
+            div()
+                .flex_shrink_0()
+                .font_family(ctx.font.clone())
+                .text_size(px(ctx.size))
+                .line_height(px(ctx.size * 1.18))
+                .text_color(ctx.ink)
+                .child(display_text)
+                .into_any_element()
+        }
         MathNode::Func(s) => {
             let mut el = div()
                 .flex_shrink_0()
@@ -1286,17 +1341,21 @@ fn render_node(node: &MathNode, ctx: &MathRenderCtx) -> AnyElement {
                 Some(MathFontStyle::Italic) => true,
                 _ => *italic,
             };
+            let display_text = if use_italic {
+                map_math_chars(sym, math_italic_char)
+            } else {
+                (*sym).to_owned()
+            };
             div()
                 .flex_shrink_0()
                 .font_family(ctx.font.clone())
                 .text_size(px(ctx.size))
                 .line_height(px(ctx.size * 1.18))
                 .text_color(ctx.ink)
-                .when(use_italic, |d| d.italic())
                 .when(ctx.force_style == Some(MathFontStyle::Bold), |d| {
                     d.font_weight(FontWeight::BOLD)
                 })
-                .child(*sym)
+                .child(display_text)
                 .into_any_element()
         }
         MathNode::Op { sym, unary } => {
@@ -1380,23 +1439,40 @@ fn render_node(node: &MathNode, ctx: &MathRenderCtx) -> AnyElement {
                         .child(render_node(idx, &idx_ctx)),
                 );
             }
+            let ink = ctx.ink;
+            let stroke_w = (ctx.size * 0.065).clamp(1.1, 1.8);
+            let rad_w = (ctx.size * 0.62).max(9.0);
             wrap.child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .font_family(ctx.font.clone())
-                    .text_size(px(ctx.size * 1.15))
-                    .line_height(px(ctx.size * 1.1))
-                    .text_color(ctx.ink)
-                    .child("√"),
+                div().flex_shrink_0().w(px(rad_w)).child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, (), window, _| {
+                            let w = f32::from(bounds.size.width);
+                            let h = f32::from(bounds.size.height);
+                            if w < 2.0 || h < 4.0 {
+                                return;
+                            }
+                            let x0 = f32::from(bounds.origin.x);
+                            let y0 = f32::from(bounds.origin.y);
+                            let mut pb = PathBuilder::stroke(px(stroke_w));
+                            pb.move_to(point(px(x0 + w * 0.06), px(y0 + h * 0.58)));
+                            pb.line_to(point(px(x0 + w * 0.26), px(y0 + h * 0.52)));
+                            pb.line_to(point(px(x0 + w * 0.50), px(y0 + h - stroke_w)));
+                            pb.line_to(point(px(x0 + w), px(y0 + stroke_w * 0.5)));
+                            if let Ok(path) = pb.build() {
+                                window.paint_path(path, ink);
+                            }
+                        },
+                    )
+                    .size_full(),
+                ),
             )
             .child(
                 div()
                     .border_t_1()
                     .border_color(ctx.ink)
-                    .pt(px(1.))
-                    .px(px(2.5))
+                    .pt(px(2.))
+                    .px(px(3.))
                     .flex()
                     .items_center()
                     .child(body_el),
@@ -1421,7 +1497,7 @@ fn render_node(node: &MathNode, ctx: &MathRenderCtx) -> AnyElement {
                 .flex_shrink_0()
                 .font_family(ctx.font.clone())
                 .text_size(px(op_size))
-                .line_height(px(op_size * 0.98))
+                .line_height(px(op_size * 1.05))
                 .text_color(ctx.ink)
                 .child(*sym);
 
@@ -1437,7 +1513,7 @@ fn render_node(node: &MathNode, ctx: &MathRenderCtx) -> AnyElement {
                 if let Some(sup_node) = sup {
                     col = col.child(
                         div()
-                            .mb(px(1.))
+                            .mb(px(1.5))
                             .flex()
                             .justify_center()
                             .child(render_node(sup_node, &lim_ctx)),
@@ -1447,7 +1523,7 @@ fn render_node(node: &MathNode, ctx: &MathRenderCtx) -> AnyElement {
                 if let Some(sub_node) = sub {
                     col = col.child(
                         div()
-                            .mt(px(1.))
+                            .mt(px(3.))
                             .flex()
                             .justify_center()
                             .child(render_node(sub_node, &lim_ctx)),

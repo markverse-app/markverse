@@ -152,8 +152,16 @@ pub fn sample_document() -> String {
     }
 }
 
+static STIX_TWO_MATH_OTF: &[u8] = include_bytes!("../../assets/fonts/STIXTwoMath-Regular.otf");
+
 pub fn init(cx: &mut App) {
     gpui_kit::init(cx);
+    if let Err(err) = cx
+        .text_system()
+        .add_fonts(vec![std::borrow::Cow::Borrowed(STIX_TWO_MATH_OTF)])
+    {
+        log::warn!("failed to register bundled STIX Two Math font: {err}");
+    }
     THEME_FAMILIES[0].light.apply(None, cx);
     writer::bind(cx);
     #[cfg(target_os = "macos")]
