@@ -385,6 +385,7 @@ impl Workbench {
         w: &mut Window,
         c: &mut Context<Self>,
     ) -> bool {
+        self.flush_window_bounds_before_close(w);
         if !is_quit
             && self.prefs.close_behavior == preferences::CloseBehavior::Minimize
             && !self.ephemeral

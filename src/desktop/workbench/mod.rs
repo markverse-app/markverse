@@ -331,6 +331,8 @@ pub struct Workbench {
     _subscriptions: Vec<Subscription>,
     preferences_generation: u64,
     pub(in crate::desktop) preferences_writing: bool,
+    window_bounds_save_seq: u64,
+    window_bounds_dirty: bool,
     pub(in crate::desktop) window_handle: gpui::AnyWindowHandle,
     pub(in crate::desktop) journal: Option<Arc<std::sync::Mutex<crate::session::OrderedJournal>>>,
     pub(in crate::desktop) session_loading: bool,
@@ -443,6 +445,9 @@ impl Workbench {
                 s.preferences_writing = false;
                 match result {
                     Ok(()) => {
+                        if s.preferences_generation == generation {
+                            s.window_bounds_dirty = false;
+                        }
                         if s.preferences_generation != generation {
                             s.persist_preferences(c);
                         }
@@ -457,6 +462,74 @@ impl Workbench {
             });
         })
         .detach();
+    }
+    fn on_window_bounds_changed(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        if self.ephemeral || self.restoring {
+            return;
+        }
+        let has_store = shared_preferences_store()
+            .lock()
+            .ok()
+            .is_some_and(|g| g.is_some());
+        if !has_store {
+            return;
+        }
+        let Some(wb) = super::capture_window_bounds(w) else {
+            return;
+        };
+        if self.prefs.window_bounds == Some(wb) {
+            return;
+        }
+        self.prefs.window_bounds = Some(wb);
+        self.window_bounds_dirty = true;
+        self.window_bounds_save_seq = self.window_bounds_save_seq.wrapping_add(1);
+        let seq = self.window_bounds_save_seq;
+        c.spawn(async move |this, c| {
+            c.background_executor()
+                .timer(std::time::Duration::from_millis(500))
+                .await;
+            let _ = this.update(c, |s, c| {
+                if s.window_bounds_save_seq == seq && s.window_bounds_dirty {
+                    s.persist_preferences(c);
+                }
+            });
+        })
+        .detach();
+    }
+    pub(super) fn flush_window_bounds_before_close(&mut self, w: &Window) {
+        if self.ephemeral {
+            return;
+        }
+        if let Some(wb) = super::capture_window_bounds(w)
+            && self.prefs.window_bounds != Some(wb)
+        {
+            self.prefs.window_bounds = Some(wb);
+            self.window_bounds_dirty = true;
+        }
+        if !self.window_bounds_dirty {
+            return;
+        }
+        let mut prefs = self.prefs.clone();
+        let families = all_theme_families();
+        prefs.theme = families.get(self.palette).unwrap_or(&families[0]).id.into();
+        prefs.prose = self.prose as u8;
+        prefs.column = self.column as u16;
+        prefs.sidebar_width = self.sidebar_width.round().clamp(
+            f32::from(preferences::SIDEBAR_WIDTH_MIN),
+            f32::from(preferences::SIDEBAR_WIDTH_MAX),
+        ) as u16;
+        prefs.serif = self.serif;
+        prefs.system = prefs.appearance == AppearanceMode::System;
+        prefs.paragraph_focus = self.paragraph_focus;
+        prefs.focus_mode = self.focus_mode;
+        prefs.typewriter = self.typewriter;
+        self.prefs = prefs.clone();
+        if let Ok(mut guard) = shared_preferences_store().lock()
+            && let Some(store) = guard.as_mut()
+            && store.write_in_place(prefs).is_ok()
+        {
+            self.window_bounds_dirty = false;
+        }
     }
     pub fn new(preview: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self::new_window(preview, true, window, cx)
@@ -917,6 +990,8 @@ impl Workbench {
             _subscriptions: subscriptions,
             preferences_generation: 0,
             preferences_writing: false,
+            window_bounds_save_seq: 0,
+            window_bounds_dirty: false,
             window_handle: window.window_handle(),
             journal: None,
             session_loading: !preview,
@@ -988,6 +1063,10 @@ impl Workbench {
             }
         });
         s._subscriptions.push(blur_sub);
+        let bounds_sub = cx.observe_window_bounds(window, |s, w, c| {
+            s.on_window_bounds_changed(w, c);
+        });
+        s._subscriptions.push(bounds_sub);
         s.focus_writer(window, cx);
         s.restoring = false;
         s.sync_media_inputs_from_prefs(window, cx);

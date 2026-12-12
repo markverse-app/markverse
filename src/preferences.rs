@@ -1056,6 +1056,85 @@ pub const SIDEBAR_WIDTH_MIN: u16 = 200;
 pub const SIDEBAR_WIDTH_DEFAULT: u16 = 264;
 pub const SIDEBAR_WIDTH_MAX: u16 = 460;
 
+/// Minimum persisted window dimensions in DIP (matches `WindowOptions::window_min_size`).
+pub const WINDOW_MIN_WIDTH: u16 = 960;
+pub const WINDOW_MIN_HEIGHT: u16 = 640;
+const WINDOW_MAX_DIM: u16 = 16_384;
+const WINDOW_COORD_LIMIT: i32 = 32_768;
+
+/// Persisted window geometry in logical DIP.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowBoundsPref {
+    pub x: i32,
+    pub y: i32,
+    pub width: u16,
+    pub height: u16,
+    pub maximized: bool,
+}
+
+impl WindowBoundsPref {
+    /// Construct a validated window geometry, returning `None` for out-of-range
+    /// or collapsed OS coordinates (such as Windows minimized `-32000,-32000`).
+    pub fn new(x: i32, y: i32, width: u16, height: u16, maximized: bool) -> Option<Self> {
+        if !(-WINDOW_COORD_LIMIT..=WINDOW_COORD_LIMIT).contains(&x)
+            || !(-WINDOW_COORD_LIMIT..=WINDOW_COORD_LIMIT).contains(&y)
+            || width < 400
+            || height < 300
+            || width > WINDOW_MAX_DIM
+            || height > WINDOW_MAX_DIM
+        {
+            return None;
+        }
+        Some(Self {
+            x,
+            y,
+            width: width.max(WINDOW_MIN_WIDTH),
+            height: height.max(WINDOW_MIN_HEIGHT),
+            maximized,
+        })
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        let mut parts = raw.trim().split(',');
+        let x: i32 = parts.next()?.trim().parse().ok()?;
+        let y: i32 = parts.next()?.trim().parse().ok()?;
+        let width: u16 = parts.next()?.trim().parse().ok()?;
+        let height: u16 = parts.next()?.trim().parse().ok()?;
+        let max_token = parts.next()?.trim();
+        if parts.next().is_some() {
+            return None;
+        }
+        let maximized = match max_token {
+            "1" | "true" => true,
+            "0" | "false" => false,
+            _ => return None,
+        };
+        Self::new(x, y, width, height, maximized)
+    }
+
+    pub fn encode(self) -> String {
+        format!(
+            "{},{},{},{},{}",
+            self.x,
+            self.y,
+            self.width,
+            self.height,
+            u8::from(self.maximized)
+        )
+    }
+}
+
+/// Read only the persisted `window_bounds` from the default preferences path
+/// before the initial window is created so startup opens directly at the saved
+/// geometry with zero jump. Never called in `--preview` / ephemeral mode.
+pub fn load_saved_window_bounds() -> Option<WindowBoundsPref> {
+    let path = path()?;
+    let snapshot = storage::open_bounded(&path, 65_536).ok()?;
+    Preferences::parse(&snapshot.source)
+        .ok()
+        .and_then(|p| p.window_bounds)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Preferences {
     // ── Appearance ──────────────────────────────────────────────────────────
@@ -1137,6 +1216,9 @@ pub struct Preferences {
 
     // ── Custom Keyboard Shortcuts (action_id -> GPUI keystroke string) ──────
     pub shortcuts: BTreeMap<String, String>,
+
+    // ── Persisted Window Geometry (silent desktop state, no settings UI) ────
+    pub window_bounds: Option<WindowBoundsPref>,
 }
 
 impl Default for Preferences {
@@ -1184,6 +1266,7 @@ impl Default for Preferences {
             update_source: crate::updater::UpdateSource::GitHub,
             update_include_prerelease: true,
             shortcuts: BTreeMap::new(),
+            window_bounds: None,
         }
     }
 }
@@ -1547,6 +1630,9 @@ impl Preferences {
                         result.shortcuts.insert(id.to_owned(), value.to_owned());
                     }
                 }
+                "window_bounds" => {
+                    result.window_bounds = WindowBoundsPref::parse(value);
+                }
                 _ => {
                     log::warn!("ignoring unknown preference key: {key}");
                 }
@@ -1737,6 +1823,11 @@ update_auto_check={}\n",
             self.multi_tab,
             self.update_auto_check,
         );
+        if let Some(wb) = self.window_bounds {
+            out.push_str("window_bounds=");
+            out.push_str(&wb.encode());
+            out.push('\n');
+        }
         for (id, binding) in &self.shortcuts {
             if default_shortcut_binding(id).is_some() && valid_shortcut_binding(binding) {
                 out.push_str("shortcut.");
@@ -2180,6 +2271,7 @@ mod tests {
                 ("new_doc".into(), "ctrl-alt-n".into()),
                 ("paragraph_focus".into(), "f10".into()),
             ]),
+            window_bounds: WindowBoundsPref::new(120, 80, 1280, 820, false),
         };
         let encoded = full.encode();
         assert_eq!(Preferences::parse(&encoded).unwrap(), full);
@@ -2393,5 +2485,27 @@ mod tests {
         assert_eq!(LineEndingPref::Auto.new_file_eol(), "\n");
         assert_eq!(LineEndingPref::Lf.new_file_eol(), "\n");
         assert_eq!(LineEndingPref::Crlf.new_file_eol(), "\r\n");
+    }
+
+    #[test]
+    fn window_bounds_round_trip_and_rejects_bogus_coordinates() {
+        let wb = WindowBoundsPref::new(-1280, 48, 1200, 780, false).unwrap();
+        let mut prefs = Preferences {
+            window_bounds: Some(wb),
+            ..Default::default()
+        };
+        let parsed = Preferences::parse(&prefs.encode()).unwrap();
+        assert_eq!(parsed.window_bounds, Some(wb));
+
+        let max_wb = WindowBoundsPref::new(100, 80, 1440, 900, true).unwrap();
+        prefs.window_bounds = Some(max_wb);
+        let parsed_max = Preferences::parse(&prefs.encode()).unwrap();
+        assert_eq!(parsed_max.window_bounds, Some(max_wb));
+
+        // Reject Windows minimized / out-of-range / malformed values.
+        assert!(WindowBoundsPref::parse("-32000,-32000,160,28,0").is_none());
+        assert!(WindowBoundsPref::parse("0,0,200,200,0").is_none());
+        assert!(WindowBoundsPref::parse("100,100,1200,800,maybe").is_none());
+        assert!(WindowBoundsPref::parse("100,100,1200,800,0,extra").is_none());
     }
 }

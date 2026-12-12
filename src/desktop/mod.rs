@@ -552,7 +552,7 @@ fn open_paths_in_app(open_new_window: bool, paths: Vec<std::path::PathBuf>, cx: 
         return;
     }
     let restore_session = cx.windows().is_empty();
-    let opts = self::options(cx);
+    let opts = self::options_for(false, cx);
     let open_task = gpui_kit::open_window(opts, cx, move |window, cx| {
         cx.new(|cx| Workbench::new_window(false, restore_session, window, cx))
     });
@@ -605,13 +605,93 @@ pub(super) fn quit_application(cx: &mut App) {
     cx.quit();
 }
 
+/// Capture the window's current logical DIP geometry for persistence.
+/// Returns `None` when the OS reports collapsed or minimized coordinates
+/// (such as Windows `-32000,-32000`).
+pub(super) fn capture_window_bounds(
+    window: &Window,
+) -> Option<crate::preferences::WindowBoundsPref> {
+    let wb = window.window_bounds();
+    let (bounds, maximized) = match wb {
+        WindowBounds::Windowed(b) => (b, false),
+        WindowBounds::Maximized(b) | WindowBounds::Fullscreen(b) => (b, true),
+    };
+    let x = f32::from(bounds.origin.x).round() as i32;
+    let y = f32::from(bounds.origin.y).round() as i32;
+    let w = f32::from(bounds.size.width).round();
+    let h = f32::from(bounds.size.height).round();
+    if w < 400.0 || h < 300.0 || x <= -16_000 || y <= -16_000 {
+        return None;
+    }
+    crate::preferences::WindowBoundsPref::new(x, y, w as u16, h as u16, maximized)
+}
+
+fn titlebar_visible_on_display(win_x: f32, win_y: f32, win_w: f32, disp: Bounds<Pixels>) -> bool {
+    let dx0 = f32::from(disp.origin.x);
+    let dy0 = f32::from(disp.origin.y);
+    let dx1 = dx0 + f32::from(disp.size.width);
+    let dy1 = dy0 + f32::from(disp.size.height);
+    let overlap_x = (win_x + win_w).min(dx1) - win_x.max(dx0);
+    let overlap_y = (win_y + 48.0).min(dy1) - win_y.max(dy0);
+    overlap_x >= 120.0 && overlap_y >= 24.0
+}
+
+fn resolve_window_bounds(
+    saved: Option<crate::preferences::WindowBoundsPref>,
+    cascade: bool,
+    cx: &App,
+) -> WindowBounds {
+    let Some(wb) = saved else {
+        return WindowBounds::Maximized(Bounds::centered(None, size(px(1320.), px(840.)), cx));
+    };
+    let mut x = wb.x as f32;
+    let mut y = wb.y as f32;
+    let w = f32::from(wb.width.max(crate::preferences::WINDOW_MIN_WIDTH));
+    let h = f32::from(wb.height.max(crate::preferences::WINDOW_MIN_HEIGHT));
+    if cascade && !wb.maximized {
+        x += 28.0;
+        y += 28.0;
+    }
+    let displays = cx.displays();
+    let on_screen = displays
+        .iter()
+        .any(|d| titlebar_visible_on_display(x, y, w, d.visible_bounds()));
+    let bounds = if on_screen {
+        Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
+    } else {
+        let (clamped_w, clamped_h) = cx
+            .primary_display()
+            .map(|d| {
+                let vb = d.visible_bounds();
+                let max_w = f32::from(vb.size.width).max(960.0);
+                let max_h = f32::from(vb.size.height).max(640.0);
+                (w.min(max_w), h.min(max_h))
+            })
+            .unwrap_or((w.min(1320.0), h.min(840.0)));
+        Bounds::centered(None, size(px(clamped_w), px(clamped_h)), cx)
+    };
+    if wb.maximized {
+        WindowBounds::Maximized(bounds)
+    } else {
+        WindowBounds::Windowed(bounds)
+    }
+}
+
 pub fn options(cx: &App) -> WindowOptions {
+    options_for(false, cx)
+}
+
+pub fn options_for(preview: bool, cx: &App) -> WindowOptions {
+    let saved = if preview {
+        None
+    } else {
+        active_workbench_window(cx)
+            .and_then(|(_, view)| view.read(cx).prefs.window_bounds)
+            .or_else(crate::preferences::load_saved_window_bounds)
+    };
+    let cascade = !cx.windows().is_empty();
     WindowOptions {
-        window_bounds: Some(WindowBounds::Maximized(Bounds::centered(
-            None,
-            size(px(1320.), px(840.)),
-            cx,
-        ))),
+        window_bounds: Some(resolve_window_bounds(saved, cascade, cx)),
         window_min_size: Some(size(px(960.), px(640.))),
         app_id: Some("dev.markverse.app".into()),
         titlebar: Some(TitlebarOptions {
@@ -645,7 +725,7 @@ pub fn run() {
     });
     application.on_reopen(move |cx| {
         if cx.windows().is_empty() {
-            let mut opts = options(cx);
+            let mut opts = options_for(preview, cx);
             if preview {
                 opts.app_id = Some("dev.markverse.writing-preview".into());
             }
@@ -696,7 +776,7 @@ pub fn run() {
         );
         cx.on_action(move |_: &NewWindow, cx| {
             let restore_session = cx.windows().is_empty();
-            let mut opts = options(cx);
+            let mut opts = options_for(preview, cx);
             if preview {
                 opts.app_id = Some("dev.markverse.writing-preview".into());
             }
@@ -719,7 +799,7 @@ pub fn run() {
             QuitMode::LastWindowClosed
         });
         apply_menus(crate::preferences::UiLanguage::ZhCn, cx);
-        let mut options = options(cx);
+        let mut options = options_for(preview, cx);
         if preview {
             options.app_id = Some("dev.markverse.writing-preview".into());
         }
