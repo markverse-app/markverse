@@ -209,6 +209,10 @@ impl Render for Writer {
                         return;
                     }
                     if s.is_prose_mode() {
+                        if s.unfold_before_delete(false) {
+                            c.notify();
+                            return;
+                        }
                         // First Backspace below an image selects it; second press deletes it.
                         if let Some(img_pos) = s.prose.adjacent_image_block(false) {
                             s.slash = None;
@@ -237,6 +241,10 @@ impl Render for Writer {
                         return;
                     }
                     if s.is_prose_mode() {
+                        if s.unfold_before_delete(true) {
+                            c.notify();
+                            return;
+                        }
                         // First Delete above an image selects it; second press deletes it.
                         if let Some(img_pos) = s.prose.adjacent_image_block(true) {
                             s.slash = None;
@@ -305,7 +313,9 @@ impl Render for Writer {
             .on_action(cx.listener(|s, _: &DeleteWordBackward, w, c| {
                 if !s.read_only {
                     if s.is_prose_mode() {
-                        if s.prose.delete_word(false) {
+                        if s.unfold_before_delete(false) {
+                            c.notify();
+                        } else if s.prose.delete_word(false) {
                             s.after_prose_edit(w, c);
                         }
                         return;
@@ -318,7 +328,9 @@ impl Render for Writer {
             .on_action(cx.listener(|s, _: &DeleteWordForward, w, c| {
                 if !s.read_only {
                     if s.is_prose_mode() {
-                        if s.prose.delete_word(true) {
+                        if s.unfold_before_delete(true) {
+                            c.notify();
+                        } else if s.prose.delete_word(true) {
                             s.after_prose_edit(w, c);
                         }
                         return;

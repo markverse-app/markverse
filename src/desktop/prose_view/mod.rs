@@ -11,6 +11,7 @@ mod ai_effects;
 mod blocks;
 mod bubble_menu;
 mod canvas;
+mod folding;
 mod hooks;
 mod images;
 mod inline;
@@ -25,6 +26,7 @@ mod tests;
 
 pub(super) use bubble_menu::{floating_palette, render_block_drag_ghost, render_prose_bubble_menu};
 pub(super) use canvas::render_prose_canvas;
+pub(super) use folding::HeadingFolds;
 pub(super) use images::{render_image_card, render_inline_badge_image};
 pub(super) use layout::{BlockDrag, ProseLayout};
 pub(super) use preview::render_markdown_preview_blocks;

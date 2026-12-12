@@ -171,6 +171,8 @@ type CachedHeadings = (u64, bool, Vec<(usize, u8, String)>);
 pub struct Writer {
     pub editor: Editor,
     pub prose: crate::prose_engine::ProseEngine,
+    // Per-tab view state only. Persistent nodes keep their identity across unrelated edits.
+    pub(in crate::desktop) folded_headings: RefCell<crate::desktop::prose_view::HeadingFolds>,
     synced_prose_revision: u64,
     synced_doc_revision: u64,
     pub palette: Palette,
@@ -308,6 +310,7 @@ impl Writer {
         let mut writer = Self {
             editor: Editor::new(initial),
             prose,
+            folded_headings: RefCell::default(),
             synced_prose_revision,
             synced_doc_revision: 0,
             palette,

@@ -185,6 +185,8 @@ define_strings!(
     open_folder_ellipsis,
     collapse_toc,
     expand_toc,
+    collapse_section,
+    expand_section,
     empty_tagline,
     empty_start_writing,
     empty_open_file,
