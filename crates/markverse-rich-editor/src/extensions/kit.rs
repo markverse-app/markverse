@@ -336,7 +336,7 @@ pub fn code_block_rules(schema: &Schema) -> Vec<InputRule> {
             let get_attrs: GetAttrs =
                 Arc::new(|found| Some(attrs_of("language", fence_language(found.group(1)))));
             textblock_type_input_rule(
-                regex(&format!(r"^{fence}([a-z]+)?[\s\n]$")),
+                regex(&format!(r"^{fence}([A-Za-z0-9_+#.-]+)?[\s\n]$")),
                 ty.clone(),
                 Some(get_attrs),
             )

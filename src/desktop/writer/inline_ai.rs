@@ -369,6 +369,42 @@ impl Writer {
         self.submit_inline_ai_with_label(action.directive(), Some(label), window, cx);
     }
 
+    /// One-click AI fix for a Mermaid code block that failed strict parsing.
+    /// Reuses the standard Inline AI streaming + diff review flow with a low
+    /// temperature cap so the user can inspect and accept/reject or undo in one step.
+    pub(in crate::desktop) fn fix_mermaid_with_ai(
+        &mut self,
+        node_pos: usize,
+        error: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.read_only || !self.ai_enabled || !self.is_prose_mode() {
+            return;
+        }
+        let Some(block_index) = self.prose.top_block_index_at(node_pos) else {
+            return;
+        };
+        self.open_inline_ai_mode(Some(block_index), false, window, cx);
+        if let Some(session) = self.inline_ai.as_mut() {
+            session.temperature_cap = Some(0.2);
+        }
+        let label = match self.language {
+            crate::preferences::UiLanguage::ZhCn => "AI 修复 Mermaid",
+            crate::preferences::UiLanguage::ZhTw => "AI 修復 Mermaid",
+            crate::preferences::UiLanguage::Ja => "AI で Mermaid を修正",
+            crate::preferences::UiLanguage::Ko => "AI로 Mermaid 수정",
+            crate::preferences::UiLanguage::En => "AI Fix Mermaid",
+        };
+        let instruction = format!(
+            "Fix the Mermaid syntax error in this ```mermaid code block. \
+             Preserve all original labels, node names, language, and diagram intent. \
+             Output ONLY the corrected fenced ```mermaid code block with no extra commentary.\n\
+             Parser error: {error}"
+        );
+        self.submit_inline_ai_with_label(instruction, Some(label.to_owned()), window, cx);
+    }
+
     pub(in crate::desktop) fn submit_inline_ai(
         &mut self,
         instruction: String,

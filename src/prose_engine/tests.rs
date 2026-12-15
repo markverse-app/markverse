@@ -938,4 +938,22 @@ fn auto_pairs_closes_expands_steps_out_deletes_and_respects_markdown_rules() {
     assert!(sp.set_text_selection(2, 2));
     assert!(sp.insert_text(" "));
     assert_eq!(sp.to_markdown(), "`1 21` 12121\n");
+
+    // 10. Typing ```` ```mermaid ```` + Enter converts directly into a mermaid codeBlock
+    let mut fence = ProseEngine::from_markdown("");
+    fence.set_auto_pairs(true);
+    for ch in ["`", "`", "`", "m", "e", "r", "m", "a", "i", "d"] {
+        assert!(fence.insert_text(ch));
+    }
+    assert!(fence.handle_key("Enter"));
+    assert_eq!(fence.doc().child(0).ty().name(), "codeBlock");
+    assert_eq!(
+        fence
+            .doc()
+            .child(0)
+            .attrs()
+            .get("language")
+            .and_then(|v| v.as_str()),
+        Some("mermaid")
+    );
 }

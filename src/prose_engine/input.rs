@@ -20,7 +20,7 @@ impl ProseEngine {
             && !event.meta
             && !event.mod_key
         {
-            if self.try_enter_horizontal_rule() {
+            if self.try_enter_horizontal_rule() || self.try_enter_code_block() {
                 return true;
             }
             let _ = self.try_commit_auto_pair_on_step_out();
@@ -284,6 +284,64 @@ impl ProseEngine {
         tr.insert_text(&indented, Some(rep_from), Some(rep_to));
         let next_sel = TextSelection::create(tr.doc(), rep_from, Some(new_to));
         tr.set_selection(next_sel);
+        let ok = self.apply(tr);
+        self.close_history();
+        ok
+    }
+
+    /// Convert a paragraph containing a fenced code opener (` ```lang ` or `~~~lang`)
+    /// into a `codeBlock` when the user presses `Enter` at the end of the line.
+    fn try_enter_code_block(&mut self) -> bool {
+        let sel = self.state.selection();
+        if !sel.empty() {
+            return false;
+        }
+        let head = sel.head();
+        let Ok(rpos) = self.state.doc().resolve(head) else {
+            return false;
+        };
+        if rpos.depth < 1 || rpos.parent().ty().name() != "paragraph" || head < rpos.end(rpos.depth)
+        {
+            return false;
+        }
+        let text = rpos.parent().text_content();
+        let trimmed = text.trim();
+        let rest = if let Some(r) = trimmed.strip_prefix("```") {
+            r
+        } else if let Some(r) = trimmed.strip_prefix("~~~") {
+            r
+        } else {
+            return false;
+        };
+        if !rest.is_empty()
+            && !rest
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'+' | b'#' | b'.' | b'-'))
+        {
+            return false;
+        }
+        let Some(code_ty) = self.state.schema().node_type("codeBlock") else {
+            return false;
+        };
+        let start = rpos.start(rpos.depth);
+        let end = rpos.end(rpos.depth);
+        let mut attrs = crate::rich_editor::model::Attrs::new();
+        if !rest.is_empty() {
+            attrs.insert("language".into(), Value::String(rest.to_owned()));
+        }
+        let mut tr = self.state.tr();
+        tr.set_origin(TransactionOrigin::Input);
+        if start < end {
+            let _ = tr.delete(start, end);
+        }
+        if tr
+            .set_block_type(start, start, &code_ty, Some(attrs))
+            .is_err()
+        {
+            return false;
+        }
+        let sel = TextSelection::create(tr.doc(), start, Some(start));
+        tr.set_selection(sel);
         let ok = self.apply(tr);
         self.close_history();
         ok

@@ -774,6 +774,12 @@ pub(super) fn render_block_node(
             {
                 return preview;
             }
+            let mermaid_err =
+                if raw_kind.is_none() && !editing_raw && lang.eq_ignore_ascii_case("mermaid") {
+                    crate::desktop::mermaid_preview::mermaid_syntax_error(&text)
+                } else {
+                    None
+                };
             let line_count = text.split('\n').count().max(1);
             let runs_spec = collect_code_spans(writer, block_id, &lang, &text);
             let content_start = node_pos + 1;
@@ -1008,6 +1014,96 @@ pub(super) fn render_block_node(
                             .into_any_element()
                         }),
                 )
+                .when_some(mermaid_err, |d, err| {
+                    let prefix = match writer.language {
+                        crate::preferences::UiLanguage::ZhCn => "Mermaid 语法错误：",
+                        crate::preferences::UiLanguage::ZhTw => "Mermaid 語法錯誤：",
+                        crate::preferences::UiLanguage::Ja => "Mermaid 構文エラー：",
+                        crate::preferences::UiLanguage::Ko => "Mermaid 구문 오류: ",
+                        crate::preferences::UiLanguage::En => "Mermaid syntax error: ",
+                    };
+                    let danger = p.danger();
+                    let ai_fix_label = match writer.language {
+                        crate::preferences::UiLanguage::ZhCn => "AI 修复",
+                        crate::preferences::UiLanguage::ZhTw => "AI 修復",
+                        crate::preferences::UiLanguage::Ja => "AI 修正",
+                        crate::preferences::UiLanguage::Ko => "AI 수정",
+                        crate::preferences::UiLanguage::En => "AI Fix",
+                    };
+                    let err_for_ai = err.clone();
+                    d.child(
+                        div()
+                            .w_full()
+                            .px(px(12.))
+                            .py(px(7.))
+                            .border_t_1()
+                            .border_color(Hsla {
+                                a: if p.dark { 0.32 } else { 0.24 },
+                                ..rgb(danger).into()
+                            })
+                            .bg(Hsla {
+                                a: if p.dark { 0.14 } else { 0.07 },
+                                ..rgb(danger).into()
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_start()
+                                    .gap(px(6.))
+                                    .text_size(px(12.))
+                                    .text_color(rgb(danger))
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .mt(px(1.))
+                                            .child(icon("diagram").with_size(px(13.))),
+                                    )
+                                    .child(
+                                        div().flex_1().min_w_0().child(format!("{prefix}{err}")),
+                                    ),
+                            )
+                            .when(writer.ai_enabled && !writer.read_only, |row| {
+                                row.child(
+                                    Button::new(("mermaid-ai-fix", block_id))
+                                        .cursor_pointer()
+                                        .ghost()
+                                        .flex_shrink_0()
+                                        .h(px(24.))
+                                        .px(px(8.))
+                                        .rounded(px(6.))
+                                        .bg(p.accent_soft(if p.dark { 0.22 } else { 0.12 }))
+                                        .hover(move |s| {
+                                            s.bg(p.accent_soft(if p.dark { 0.30 } else { 0.20 }))
+                                        })
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(p.accent))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(4.))
+                                                .child(icon("wand").with_size(px(12.)))
+                                                .child(ai_fix_label),
+                                        )
+                                        .on_click(cx.listener(move |s, _, w, c| {
+                                            s.fix_mermaid_with_ai(
+                                                node_pos,
+                                                err_for_ai.clone(),
+                                                w,
+                                                c,
+                                            );
+                                        })),
+                                )
+                            }),
+                    )
+                })
                 .into_any_element()
         }
         "table" => {

@@ -246,6 +246,30 @@ fn render_mermaid_svg_inner(
     Some((svg, dims.width, dims.height))
 }
 
+/// Return a concise syntax error message if `source` is non-empty and fails
+/// strict Mermaid parsing, so the code block can display a friendly inline hint
+/// instead of silently falling back with no feedback.
+pub(crate) fn mermaid_syntax_error(source: &str) -> Option<String> {
+    let trimmed = source.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let cleaned = preprocess_mermaid_source(trimmed);
+    let err = match parse_mermaid_strict(&cleaned).or_else(|_| parse_mermaid_strict(trimmed)) {
+        Ok(_) => return None,
+        Err(e) => e.to_string(),
+    };
+    let one_line: String = err.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out = String::new();
+    for ch in one_line.chars().take(180) {
+        out.push(ch);
+    }
+    if one_line.chars().count() > 180 {
+        out.push('…');
+    }
+    Some(out)
+}
+
 /// Compile a Mermaid source block into a themed SVG string and natural dimensions.
 pub(super) fn render_mermaid_svg(source: &str, p: Palette) -> Option<(String, f32, f32)> {
     render_mermaid_svg_inner(source, p, false)
