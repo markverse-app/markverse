@@ -1049,6 +1049,7 @@ pub(super) fn render_block_node(
                             .items_center()
                             .justify_between()
                             .gap(px(8.))
+                            .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
                             .child(
                                 div()
                                     .flex_1()
@@ -1078,9 +1079,6 @@ pub(super) fn render_block_node(
                                         .px(px(8.))
                                         .rounded(px(6.))
                                         .bg(p.accent_soft(if p.dark { 0.22 } else { 0.12 }))
-                                        .hover(move |s| {
-                                            s.bg(p.accent_soft(if p.dark { 0.30 } else { 0.20 }))
-                                        })
                                         .text_size(px(11.5))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(p.accent))

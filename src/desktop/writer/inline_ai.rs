@@ -382,7 +382,7 @@ impl Writer {
         if self.read_only || !self.ai_enabled || !self.is_prose_mode() {
             return;
         }
-        let Some(block_index) = self.prose.top_block_index_at(node_pos) else {
+        let Some(block_index) = self.prose.top_block_index_at(node_pos.saturating_add(1)) else {
             return;
         };
         self.open_inline_ai_mode(Some(block_index), false, window, cx);
