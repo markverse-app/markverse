@@ -18,7 +18,7 @@ impl ProseEngine {
         let h = head.min(max);
         let cur = self.state.selection();
         if cur.as_text().is_some() && cur.anchor() == a && cur.head() == h {
-            return false;
+            return true;
         }
         let sel = TextSelection::create(self.state.doc(), a, Some(h));
         let mut tr = self.state.tr();

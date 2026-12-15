@@ -785,9 +785,10 @@ fn ime_preedit_after_inline_mark_input_rule_preserves_exited_stored_marks() {
     }
     assert_eq!(eng.to_markdown(), "**加粗**\n");
 
-    // A no-op selection sync (e.g. Windows TSF `set_selected_text_range`) must NOT clear stored_marks.
+    // A no-op selection sync (e.g. Windows TSF `set_selected_text_range`) must NOT clear stored_marks,
+    // while still reporting success so callers like `focus_block` can re-enter raw preview editing.
     let caret = eng.selection().head();
-    assert!(!eng.set_text_selection(caret, caret));
+    assert!(eng.set_text_selection(caret, caret));
 
     // Multi-step IME preedit immediately after **加粗** must stay plain text
     // both during composition updates and after commit.
