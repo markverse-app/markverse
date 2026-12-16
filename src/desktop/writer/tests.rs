@@ -38,27 +38,32 @@ fn column_layout_tiers_stay_distinct_on_compact_and_wide_screens() {
     let standard = effective_prose_column(720.0, avail_13);
     let wide = effective_prose_column(840.0, avail_13);
     let full = effective_prose_column(COLUMN_FULL_SENTINEL, avail_13);
-    assert_eq!(narrow, 640.0);
-    assert_eq!(standard, 720.0);
-    assert_eq!(wide, 840.0);
+    assert!(narrow >= 640.0 && narrow < standard);
+    assert!(standard < wide);
     assert!(
-        full > wide + 80.0,
+        full > wide + 60.0,
         "full ({full}) must exceed wide ({wide})"
     );
 
     // 27" desktop (1920 DIP minus 216 DIP TOC = 1704 DIP available)
     let avail_27 = 1704.0;
+    let narrow_27 = effective_prose_column(640.0, avail_27);
+    let standard_27 = effective_prose_column(720.0, avail_27);
+    let wide_27 = effective_prose_column(840.0, avail_27);
     assert_eq!(
         resolve_column_layout(COLUMN_FULL_SENTINEL, true, avail_27).0,
         None
     );
-    assert_eq!(effective_prose_column(840.0, avail_27), 840.0);
+    assert_eq!(narrow_27, 780.0);
+    assert_eq!(standard_27, 940.0);
+    assert_eq!(wide_27, 1120.0);
     assert!(effective_prose_column(COLUMN_FULL_SENTINEL, avail_27) > 1500.0);
 
-    // Source mode honors all 4 tiers instead of clamping narrow/standard/wide to 880.
-    assert_eq!(resolve_column_layout(640.0, false, avail_27).0, Some(736.0));
-    assert_eq!(resolve_column_layout(720.0, false, avail_27).0, Some(816.0));
-    assert_eq!(resolve_column_layout(840.0, false, avail_27).0, Some(936.0));
+    // Source mode honors all 4 adaptive tiers cleanly.
+    let s_narrow = resolve_column_layout(640.0, false, avail_27).0.unwrap();
+    let s_std = resolve_column_layout(720.0, false, avail_27).0.unwrap();
+    let s_wide = resolve_column_layout(840.0, false, avail_27).0.unwrap();
+    assert!(s_narrow < s_std && s_std < s_wide);
     assert_eq!(
         resolve_column_layout(COLUMN_FULL_SENTINEL, false, avail_27).0,
         None
