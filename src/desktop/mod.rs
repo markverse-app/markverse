@@ -145,8 +145,6 @@ actions!(
         ZoomIn,
         ZoomOut,
         ZoomReset,
-        UiScaleZoomIn,
-        UiScaleZoomOut,
         UiScaleZoomReset,
         ToggleShortcutsHelp
     ]

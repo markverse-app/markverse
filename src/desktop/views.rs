@@ -3769,12 +3769,6 @@ impl Render for Workbench {
             .on_action(cx.listener(|s, _: &ZoomReset, _, c| {
                 s.reset_prose_size(c);
             }))
-            .on_action(cx.listener(|s, _: &UiScaleZoomIn, w, c| {
-                s.nudge_ui_scale(1.0, w, c);
-            }))
-            .on_action(cx.listener(|s, _: &UiScaleZoomOut, w, c| {
-                s.nudge_ui_scale(-1.0, w, c);
-            }))
             .on_action(cx.listener(|s, _: &UiScaleZoomReset, w, c| {
                 s.reset_ui_scale(w, c);
             }))
@@ -3804,37 +3798,77 @@ impl Render for Workbench {
             .on_action(cx.listener(|s, _: &Quit, w, c| {
                 s.request_app_quit(w, c);
             }))
-            // Claim `Ctrl`+wheel for interface zoom before any scroller sees it:
-            // this zero-size canvas is painted first, so its capture-phase
-            // listener runs ahead of every scroll container (prose canvas, tab
-            // strip, panels) and `stop_propagation` keeps them from scrolling
-            // while the modifier is held.
-            .child(canvas(
-                |_, _, _| {},
-                |_, _, window, _| {
-                    window.on_mouse_event(
-                        |ev: &ScrollEvent, phase, window, cx: &mut App| {
-                            if phase != DispatchPhase::Capture || !ev.modifiers.secondary(cx) {
-                                return;
-                            }
-                            // Step on wheel notches only; continuous (trackpad)
-                            // deltas would ramp the scale to its bounds instantly.
-                            let ScrollDelta::Lines(lines) = ev.delta else {
-                                return;
-                            };
-                            if !lines.y.is_finite() || lines.y == 0.0 {
-                                return;
-                            }
-                            cx.stop_propagation();
-                            if lines.y > 0.0 {
-                                window.dispatch_action(Box::new(UiScaleZoomIn), cx);
-                            } else {
-                                window.dispatch_action(Box::new(UiScaleZoomOut), cx);
-                            }
-                        },
-                    );
-                },
-            ))
+            // Claim `Ctrl`+wheel (prose zoom) and `Ctrl+Alt`+wheel (interface scale)
+            // in capture phase before any scroll container consumes the event.
+            // Calls `entity.update(...)` directly so zoom works regardless of focus,
+            // and accumulates `ScrollDelta::Pixels` (±40px/step) for trackpad support.
+            .child({
+                let weak = cx.entity().downgrade();
+                let block_for_panel = has_panel;
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, window, _| {
+                        if block_for_panel {
+                            return;
+                        }
+                        let weak = weak.clone();
+                        window.on_mouse_event(
+                            move |ev: &ScrollEvent, phase, window, cx: &mut App| {
+                                if phase != DispatchPhase::Capture || !ev.modifiers.secondary(cx) {
+                                    return;
+                                }
+                                let is_ui_scale = ev.modifiers.alt;
+                                let step: Option<f32> = match ev.delta {
+                                    ScrollDelta::Lines(lines) => {
+                                        if lines.y.is_finite() && lines.y != 0.0 {
+                                            Some(if lines.y > 0.0 { 1.0 } else { -1.0 })
+                                        } else {
+                                            None
+                                        }
+                                    }
+                                    ScrollDelta::Pixels(pixels) => {
+                                        let dy = f32::from(pixels.y);
+                                        if !dy.is_finite() || dy.abs() < 0.01 {
+                                            None
+                                        } else {
+                                            const PIXEL_STEP_THRESHOLD: f32 = 40.0;
+                                            let mut triggered = None;
+                                            let _ = weak.update(cx, |s, _| {
+                                                if s.wheel_zoom_accum != 0.0
+                                                    && s.wheel_zoom_accum.signum() != dy.signum()
+                                                {
+                                                    s.wheel_zoom_accum = 0.0;
+                                                }
+                                                s.wheel_zoom_accum += dy;
+                                                if s.wheel_zoom_accum.abs() >= PIXEL_STEP_THRESHOLD
+                                                {
+                                                    triggered = Some(if s.wheel_zoom_accum > 0.0 {
+                                                        1.0
+                                                    } else {
+                                                        -1.0
+                                                    });
+                                                    s.wheel_zoom_accum = 0.0;
+                                                }
+                                            });
+                                            triggered
+                                        }
+                                    }
+                                };
+                                cx.stop_propagation();
+                                if let Some(delta) = step {
+                                    let _ = weak.update(cx, |s, c| {
+                                        if is_ui_scale {
+                                            s.nudge_ui_scale(delta, window, c);
+                                        } else {
+                                            s.resize_prose(delta, c);
+                                        }
+                                    });
+                                }
+                            },
+                        );
+                    },
+                )
+            })
             .child(self.titlebar(sidebar_w, sidebar_inner_w, chrome_opacity, window, cx))
             .child(
                 div()
