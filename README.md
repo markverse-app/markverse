@@ -23,7 +23,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-52525b.svg" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/macOS%20%7C%20Windows%20%7C%20Linux-52525b.svg" alt="Platforms" />
   <a href="https://cnb.cool/xddcode/markverse"><img src="https://img.shields.io/badge/CNB-Mirror-d16441.svg" alt="CNB Mirror" /></a>
-  <a href="https://atomgit.com/markverse-app/markverse"><img src="https://img.shields.io/badge/AtomGit-Mirror-d16441.svg" alt="AtomGit Mirror" /></a>
+  <a href="https://atomgit.com/markverse-app/markverse"><img src="https://atomgit.com/markverse-app/markverse/star/new_badge.svg" alt="AtomGitStars" /></a>
 </p>
 
 <p>
