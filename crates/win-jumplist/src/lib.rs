@@ -14,7 +14,8 @@ pub use clipboard::copy_file_to_clipboard;
 
 pub use file_assoc::{
     FileAssociationStatus, MARKDOWN_EXTENSIONS, MARKDOWN_PROG_ID, REGISTERED_APP_NAME,
-    file_association_status, open_default_apps_settings, register_markdown_associations,
+    file_association_status, folder_context_menu_enabled, open_default_apps_settings,
+    register_folder_context_menu, register_markdown_associations, unregister_folder_context_menu,
     unregister_markdown_associations,
 };
 

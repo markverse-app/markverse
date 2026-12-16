@@ -1,4 +1,4 @@
-﻿//! Pure-Rust Mermaid source preprocessing, DAG layout polishing, and SVG refinement.
+//! Pure-Rust Mermaid source preprocessing, DAG layout polishing, and SVG refinement.
 //! Shared between the GPUI desktop client and the macOS Quick Look extension so
 //! both render identical Mermaid diagrams without depending on GPUI.
 
@@ -350,6 +350,58 @@ pub fn polish_graph_layout(layout: &mut Layout, direction: Direction) {
         .map(|(id, n)| (id.clone(), n.clone()))
         .collect();
 
+    // Unwrap subgraph titles that were prematurely wrapped despite fitting comfortably
+    // on one line inside their subgraph box (e.g. "Core 服务端（权威校验与持久化）").
+    for sg in &mut layout.subgraphs {
+        let single_line = sg.label.trim();
+        if !single_line.is_empty() && !single_line.contains('\n') && sg.label_block.lines.len() > 1
+        {
+            let est_w: f32 = single_line
+                .chars()
+                .map(|c| if c.is_ascii() { 7.6 } else { 14.0 })
+                .sum();
+            if est_w <= (sg.width - 36.0).max(0.0) {
+                sg.label_block.lines = vec![single_line.to_owned()];
+                sg.label_block.width = est_w;
+                sg.label_block.height = 18.0;
+            }
+        }
+    }
+
+    // Resolve hidden subgraph anchor nodes (created by mermaid-rs-renderer when an edge
+    // targets or originates from a subgraph ID such as `SDK --> Backend`) to their
+    // enclosing SubgraphLayout bounds so they get clean orthogonal Direct/SideGutter
+    // routing instead of upstream's oscillating multi-bounce fallback.
+    let mut subgraph_endpoints: HashMap<String, NodeLayout> = HashMap::new();
+    for (id, n) in &layout.nodes {
+        if !n.hidden {
+            continue;
+        }
+        let cx = n.x + n.width * 0.5;
+        let cy = n.y + n.height * 0.5;
+        if let Some(sg) = layout
+            .subgraphs
+            .iter()
+            .filter(|sg| {
+                cx >= sg.x - 4.0
+                    && cx <= sg.x + sg.width + 4.0
+                    && cy >= sg.y - 4.0
+                    && cy <= sg.y + sg.height + 4.0
+            })
+            .min_by(|a, b| (a.width * a.height).total_cmp(&(b.width * b.height)))
+        {
+            let mut box_node = n.clone();
+            box_node.x = sg.x;
+            box_node.y = sg.y;
+            box_node.width = sg.width;
+            box_node.height = sg.height;
+            box_node.shape = NodeShape::Rectangle;
+            subgraph_endpoints.insert(id.clone(), box_node);
+        }
+    }
+    let endpoint =
+        |id: &str| -> Option<&NodeLayout> { nodes.get(id).or_else(|| subgraph_endpoints.get(id)) };
+
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum RouteKind {
         Direct,
@@ -363,7 +415,7 @@ pub fn polish_graph_layout(layout: &mut Layout, direction: Direction) {
         if edge.from == edge.to {
             continue;
         }
-        let (Some(src), Some(dst)) = (nodes.get(&edge.from), nodes.get(&edge.to)) else {
+        let (Some(src), Some(dst)) = (endpoint(&edge.from), endpoint(&edge.to)) else {
             continue;
         };
 
@@ -454,9 +506,10 @@ pub fn polish_graph_layout(layout: &mut Layout, direction: Direction) {
         if edge.from == edge.to {
             continue;
         }
-        let (Some(src), Some(dst)) = (nodes.get(&edge.from), nodes.get(&edge.to)) else {
+        let (Some(src), Some(dst)) = (endpoint(&edge.from), endpoint(&edge.to)) else {
             continue;
         };
+        let dst_is_subgraph = subgraph_endpoints.contains_key(&edge.to);
 
         if route_kinds[idx] == RouteKind::Direct {
             let in_list = incoming_direct.get(&edge.to);
@@ -476,7 +529,15 @@ pub fn polish_graph_layout(layout: &mut Layout, direction: Direction) {
                 } else {
                     0.0
                 };
-                let end_x = dst_cx + dst_offset;
+                let end_x = if dst_is_subgraph
+                    && in_count == 1
+                    && src_cx >= dst.x + 24.0
+                    && src_cx <= dst.x + dst.width - 24.0
+                {
+                    src_cx
+                } else {
+                    dst_cx + dst_offset
+                };
                 let end_y = dst.y - if edge.arrow_end { ARROW_INSET } else { 0.0 };
 
                 let (start_x, start_y) =
@@ -494,7 +555,20 @@ pub fn polish_graph_layout(layout: &mut Layout, direction: Direction) {
                     let x = (start_x + end_x) * 0.5;
                     edge.points = vec![(x, start_y), (x, end_y)];
                     if edge.label.is_some() {
-                        edge.label_anchor = Some((x, (start_y + end_y) * 0.5));
+                        // When an edge exits a subgraph downward, center the label in the
+                        // clean gap below the subgraph's bottom border so the label box
+                        // never covers the subgraph frame.
+                        let mut gap_top = start_y;
+                        for sg in &layout.subgraphs {
+                            let sg_bottom = sg.y + sg.height;
+                            if sg.nodes.iter().any(|n| n == &edge.from)
+                                && sg_bottom > gap_top
+                                && sg_bottom < end_y - 24.0
+                            {
+                                gap_top = sg_bottom;
+                            }
+                        }
+                        edge.label_anchor = Some((x, (gap_top + end_y) * 0.5));
                     }
                 } else {
                     let gap = (end_y - start_y).max(16.0);
@@ -522,7 +596,15 @@ pub fn polish_graph_layout(layout: &mut Layout, direction: Direction) {
                     0.0
                 };
                 let end_x = dst.x - if edge.arrow_end { ARROW_INSET } else { 0.0 };
-                let end_y = dst_cy + dst_offset;
+                let end_y = if dst_is_subgraph
+                    && in_count == 1
+                    && src_cy >= dst.y + 24.0
+                    && src_cy <= dst.y + dst.height - 24.0
+                {
+                    src_cy
+                } else {
+                    dst_cy + dst_offset
+                };
 
                 let (start_x, start_y) =
                     if src.shape == NodeShape::Diamond && (end_y - src_cy).abs() > 14.0 {
@@ -883,4 +965,100 @@ pub fn refine_mermaid_svg(svg: String) -> String {
         .replace("stroke-opacity=\"0.45\"", "stroke-opacity=\"0\"")
         .replace("stroke-opacity=\"0.35\"", "stroke-opacity=\"0\"")
         .replace("stroke-opacity=\"0.25\"", "stroke-opacity=\"0\"")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mermaid_rs_renderer::{LayoutConfig, Theme, compute_layout, parse_mermaid_strict};
+
+    #[test]
+    fn routes_edge_to_subgraph_vertically_into_top_border() {
+        let src = r#"flowchart TB
+    subgraph Browser["浏览器端 AI 应用工坊（设计态）"]
+        MA["多 Agent 编排引擎<br/>libfx (fx-core.wasm)"]
+        VFS["虚拟多文件工程<br/>files_json (App.tsx + pages/* + components/*)"]
+        ESB["多文件实时打包器<br/>esbuild-wasm + Virtual FS Plugin"]
+        VG["4 重确定性质检门<br/>Manifest / 语义白名单 / 安全与禁手绘SVG / 编译"]
+        MA --> VFS --> VG --> ESB
+    end
+
+    subgraph Runtime["匿名源沙箱运行时（设计态 & 独立运行态复用）"]
+        SB["iframe sandbox='allow-scripts'<br/>CSP: connect-src 'none'"]
+        LIB["共享离线运行时<br/>React 19 + Tailwind v4 + ECharts + @eco/icons"]
+        SDK["@eco/app-sdk<br/>useApp / usePoi / useDevices / useDeviceTelemetry / useDeviceHistory / invokeDeviceService"]
+        SB --- LIB
+        SB --- SDK
+    end
+
+    subgraph Backend["Core 服务端（权威校验与持久化）"]
+        AUTH["权限 & 订阅守卫<br/>SCENE_APPS / MAX_POIS / MAX_SCENE_APPS<br/>scene:read / scene:manage / embodiment:execute"]
+        SVC["PoiService & SceneAppService<br/>设备归属校验 + 静态安全复检 + 事务锁限额"]
+        PG["PostgreSQL<br/>poi / poi_device / scene_app / scene_app_version"]
+        OSS["平台对象存储 (OSS/MinIO)<br/>图片素材 & 二期独立托管静态包"]
+        AUTH --> SVC --> PG
+        SVC -. "大素材/二期发布包" .-> OSS
+    end
+
+    ESB -- "bundle_code" --> SB
+    SDK -- "一期: MessageChannel 桥接<br/>二期: OpenAPI + App Token" --> Backend
+"#;
+        let parsed = parse_mermaid_strict(&preprocess_mermaid_source(src)).expect("parse");
+        let mut layout = compute_layout(&parsed.graph, &Theme::modern(), &LayoutConfig::default());
+        polish_graph_layout(&mut layout, parsed.graph.direction);
+
+        let backend_sg = layout
+            .subgraphs
+            .iter()
+            .find(|sg| sg.label.contains("Core 服务端"))
+            .expect("Backend subgraph");
+        assert_eq!(
+            backend_sg.label_block.lines.len(),
+            1,
+            "Backend subgraph title should stay on one line when it fits"
+        );
+
+        let sdk = layout.nodes.get("SDK").expect("SDK node");
+        let edge = layout
+            .edges
+            .iter()
+            .find(|e| e.from == "SDK" && e.to == "Backend")
+            .expect("SDK -> Backend edge");
+        assert_eq!(
+            edge.points.len(),
+            2,
+            "SDK -> Backend should route as a straight vertical 2-point line, got {:?}",
+            edge.points
+        );
+        let (x0, y0) = edge.points[0];
+        let (x1, y1) = edge.points[1];
+        assert!(
+            (x0 - x1).abs() < 1.0,
+            "edge should be vertical: {:?}",
+            edge.points
+        );
+        assert!(
+            (y0 - (sdk.y + sdk.height)).abs() < 2.0,
+            "edge should start at SDK bottom"
+        );
+        assert!(
+            y1 < backend_sg.y && (backend_sg.y - y1) <= 6.0,
+            "edge should enter Backend top border cleanly from above: y1={y1}, sg.y={}",
+            backend_sg.y
+        );
+        let runtime_sg = layout
+            .subgraphs
+            .iter()
+            .find(|sg| sg.nodes.iter().any(|n| n == "SDK"))
+            .expect("Runtime subgraph");
+        let anchor = edge.label_anchor.expect("label anchor");
+        assert!(
+            (anchor.0 - x0).abs() < 2.0
+                && anchor.1 > runtime_sg.y + runtime_sg.height + 24.0
+                && anchor.1 < y1 - 20.0,
+            "label anchor should sit cleanly between Runtime bottom ({}) and Backend top ({}): {anchor:?}",
+            runtime_sg.y + runtime_sg.height,
+            y1
+        );
+    }
 }

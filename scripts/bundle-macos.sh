@@ -183,6 +183,11 @@ if [ "$preview" = 0 ]; then
 <key>CFBundleTypeIconFile</key><string>$icon</string>
 <key>LSItemContentTypes</key><array><string>net.daringfireball.markdown</string></array>
 <key>CFBundleTypeExtensions</key><array><string>md</string><string>markdown</string><string>mdown</string><string>mkd</string><string>mdx</string></array>
+</dict><dict>
+<key>CFBundleTypeName</key><string>Folder</string>
+<key>CFBundleTypeRole</key><string>Viewer</string>
+<key>LSHandlerRank</key><string>Alternate</string>
+<key>LSItemContentTypes</key><array><string>public.folder</string></array>
 </dict></array>
 <key>UTImportedTypeDeclarations</key><array><dict>
 <key>UTTypeIdentifier</key><string>net.daringfireball.markdown</string>

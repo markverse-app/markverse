@@ -23,7 +23,7 @@ Icon=markverse
 Type=Application
 Terminal=false
 Categories=Office;TextEditor;
-MimeType=text/markdown;text/x-markdown;
+MimeType=text/markdown;text/x-markdown;inode/directory;
 StartupWMClass=dev.markverse.app
 DESKTOP
 printf 'Install the binary on PATH and desktop/icon assets using your desktop environment. This script does not install or launch.\n' > "$bundle/INSTALL.txt"

@@ -688,6 +688,39 @@ impl Workbench {
         self.show_panel(super::Panel::Appearance, w, c);
     }
 
+    #[cfg(target_os = "windows")]
+    pub(in crate::desktop) fn toggle_win_folder_context_menu(&mut self, c: &mut Context<Self>) {
+        if self.ephemeral {
+            self.win_folder_menu_enabled = !self.win_folder_menu_enabled;
+            c.notify();
+            return;
+        }
+        let t = crate::i18n::t(self.prefs.language);
+        let enable = !self.win_folder_menu_enabled;
+        let result = if enable {
+            markverse_win_jumplist::register_folder_context_menu(t.win_folder_menu_label())
+        } else {
+            markverse_win_jumplist::unregister_folder_context_menu()
+        };
+        match result {
+            Ok(()) => {
+                self.win_folder_menu_enabled = enable;
+                self.notice = Some(
+                    if enable {
+                        t.win_folder_menu_enabled_notice()
+                    } else {
+                        t.win_folder_menu_disabled_notice()
+                    }
+                    .into(),
+                );
+            }
+            Err(err) => {
+                self.notice = Some(err);
+            }
+        }
+        c.notify();
+    }
+
     pub(in crate::desktop) fn set_external_change_policy(
         &mut self,
         policy: preferences::ExternalChangePolicy,

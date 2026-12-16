@@ -272,6 +272,11 @@ impl Workbench {
             self.prune_missing_recent_folders(c);
         }
         if is_settings && !self.ephemeral {
+            #[cfg(target_os = "windows")]
+            {
+                self.win_folder_menu_enabled =
+                    markverse_win_jumplist::folder_context_menu_enabled();
+            }
             self.load_s3_secret(w, c);
             self.load_ai_secrets_from_keyring(w, c);
         }

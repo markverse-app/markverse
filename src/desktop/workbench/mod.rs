@@ -236,6 +236,8 @@ pub struct Workbench {
     pub(in crate::desktop) prefs: Preferences,
     pub(in crate::desktop) update: UpdateUiState,
     pub(in crate::desktop) settings_tab: usize,
+    #[cfg(target_os = "windows")]
+    pub(in crate::desktop) win_folder_menu_enabled: bool,
     pub(in crate::desktop) settings_scroll: ScrollHandle,
     pub(in crate::desktop) update_changelog_scroll: ScrollHandle,
     pub(in crate::desktop) recording_shortcut: Option<&'static str>,
@@ -1134,6 +1136,8 @@ impl Workbench {
             prefs: Preferences::default(),
             update: UpdateUiState::default(),
             settings_tab: 0,
+            #[cfg(target_os = "windows")]
+            win_folder_menu_enabled: false,
             settings_scroll: ScrollHandle::new(),
             update_changelog_scroll: ScrollHandle::new(),
             recording_shortcut: None,

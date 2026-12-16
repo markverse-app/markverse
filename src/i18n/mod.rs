@@ -1884,6 +1884,76 @@ impl I18n {
         }
     }
 
+    pub fn set_win_shell_sec(self) -> &'static str {
+        match self.0 {
+            UiLanguage::ZhCn => "系统集成",
+            UiLanguage::ZhTw => "系統整合",
+            UiLanguage::En => "System integration",
+            UiLanguage::Ja => "システム統合",
+            UiLanguage::Ko => "시스템 통합",
+        }
+    }
+
+    pub fn set_win_folder_menu_title(self) -> &'static str {
+        match self.0 {
+            UiLanguage::ZhCn => "添加到文件夹右键菜单",
+            UiLanguage::ZhTw => "加入資料夾右鍵選單",
+            UiLanguage::En => "Add to folder context menu",
+            UiLanguage::Ja => "フォルダの右クリックメニューに追加",
+            UiLanguage::Ko => "폴더 우클릭 메뉴에 추가",
+        }
+    }
+
+    pub fn set_win_folder_menu_desc(self) -> &'static str {
+        match self.0 {
+            UiLanguage::ZhCn => {
+                "在资源管理器右键文件夹或空白处时显示「使用 MarkVerse 打开」（Win11 位于「显示更多选项」中）"
+            }
+            UiLanguage::ZhTw => {
+                "在檔案總管右鍵資料夾或空白處時顯示「使用 MarkVerse 開啟」（Win11 位於「顯示更多選項」中）"
+            }
+            UiLanguage::En => {
+                "Show \"Open with MarkVerse\" when right-clicking a folder or folder background (under \"Show more options\" on Windows 11)"
+            }
+            UiLanguage::Ja => {
+                "エクスプローラーでフォルダや背景を右クリックした際に「MarkVerse で開く」を表示（Win11 は「その他のオプションを表示」内）"
+            }
+            UiLanguage::Ko => {
+                "탐색기에서 폴더 또는 배경을 우클릭할 때 \"MarkVerse로 열기\" 표시 (Win11은 \"추가 옵션 표시\" 내)"
+            }
+        }
+    }
+
+    pub fn win_folder_menu_label(self) -> &'static str {
+        match self.0 {
+            UiLanguage::ZhCn => "使用 MarkVerse 打开",
+            UiLanguage::ZhTw => "使用 MarkVerse 開啟",
+            UiLanguage::En => "Open with MarkVerse",
+            UiLanguage::Ja => "MarkVerse で開く",
+            UiLanguage::Ko => "MarkVerse로 열기",
+        }
+    }
+
+    pub fn win_folder_menu_enabled_notice(self) -> &'static str {
+        match self.0 {
+            UiLanguage::ZhCn => "已添加到文件夹右键菜单",
+            UiLanguage::ZhTw => "已加入資料夾右鍵選單",
+            UiLanguage::En => "Added to folder context menu",
+            UiLanguage::Ja => "フォルダの右クリックメニューに追加しました",
+            UiLanguage::Ko => "폴더 우클릭 메뉴에 추가되었습니다",
+        }
+    }
+
+    pub fn win_folder_menu_disabled_notice(self) -> &'static str {
+        match self.0 {
+            UiLanguage::ZhCn => "已从文件夹右键菜单移除",
+            UiLanguage::ZhTw => "已從資料夾右鍵選單移除",
+            UiLanguage::En => "Removed from folder context menu",
+            UiLanguage::Ja => "フォルダの右クリックメニューから削除しました",
+            UiLanguage::Ko => "폴더 우클릭 메뉴에서 제거되었습니다",
+        }
+    }
+
     pub fn recovery_skipped_missing_files(self, count: usize) -> String {
         match self.0 {
             UiLanguage::ZhCn => format!("上次打开的 {count} 个文件已不存在，已跳过恢复"),

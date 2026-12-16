@@ -19,6 +19,8 @@ $extensions = @('.md', '.markdown', '.mdown', '.mkd', '.mdx')
 $classesRoot = 'HKCU:\Software\Classes'
 $progIdKey = Join-Path $classesRoot $progId
 $appExeKey = Join-Path $classesRoot 'Applications\markverse.exe'
+$dirShellKey = Join-Path $classesRoot 'Directory\shell\MarkVerse'
+$dirBgShellKey = Join-Path $classesRoot 'Directory\Background\shell\MarkVerse'
 $capabilitiesRel = 'Software\MarkVerse\Capabilities'
 $capabilitiesKey = 'HKCU:\' + $capabilitiesRel
 $registeredAppsKey = 'HKCU:\Software\RegisteredApplications'
@@ -75,6 +77,12 @@ if ($Unregister) {
     if (Test-Path -LiteralPath $appExeKey) {
         Remove-Item -LiteralPath $appExeKey -Recurse -Force -ErrorAction SilentlyContinue
     }
+    if (Test-Path -LiteralPath $dirShellKey) {
+        Remove-Item -LiteralPath $dirShellKey -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if (Test-Path -LiteralPath $dirBgShellKey) {
+        Remove-Item -LiteralPath $dirBgShellKey -Recurse -Force -ErrorAction SilentlyContinue
+    }
     foreach ($ext in $extensions) {
         $openWithProgids = Join-Path $classesRoot ($ext + '\OpenWithProgids')
         if (Test-Path -LiteralPath $openWithProgids) {
@@ -111,6 +119,17 @@ Set-ItemProperty -Path $appExeKey -Name 'FriendlyAppName' -Value $appName
 Set-ItemProperty -Path $appExeKey -Name 'ApplicationCompany' -Value $appName
 Set-Item -Path (Join-Path $appExeKey 'DefaultIcon') -Value $appIcon
 Set-Item -Path (Join-Path $appExeKey 'shell\open\command') -Value $openCommand
+
+# 2b. Explorer folder & folder-background context menu ("Open with MarkVerse")
+New-Item -Path (Join-Path $dirShellKey 'command') -Force | Out-Null
+Set-Item -Path $dirShellKey -Value 'Open with MarkVerse'
+Set-ItemProperty -Path $dirShellKey -Name 'Icon' -Value $appIcon
+Set-Item -Path (Join-Path $dirShellKey 'command') -Value $openCommand
+
+New-Item -Path (Join-Path $dirBgShellKey 'command') -Force | Out-Null
+Set-Item -Path $dirBgShellKey -Value 'Open with MarkVerse'
+Set-ItemProperty -Path $dirBgShellKey -Name 'Icon' -Value $appIcon
+Set-Item -Path (Join-Path $dirBgShellKey 'command') -Value ('"' + $exe + '" "%V"')
 
 # 3. Per-extension OpenWithProgids + OpenWithList
 foreach ($ext in $extensions) {

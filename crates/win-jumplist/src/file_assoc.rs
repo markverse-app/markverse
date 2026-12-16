@@ -37,6 +37,11 @@ pub(crate) fn format_open_command(exe_path: &str) -> String {
 }
 
 #[cfg(any(target_os = "windows", test))]
+pub(crate) fn format_background_open_command(exe_path: &str) -> String {
+    format!("\"{exe_path}\" \"%V\"")
+}
+
+#[cfg(any(target_os = "windows", test))]
 pub(crate) fn format_icon_location(exe_path: &str, icon_index: i32) -> String {
     format!("\"{exe_path}\",{icon_index}")
 }
@@ -61,6 +66,21 @@ pub fn open_default_apps_settings() -> Result<(), String> {
     Err("Windows Default Apps settings are only available on Windows".into())
 }
 
+#[cfg(not(target_os = "windows"))]
+pub fn folder_context_menu_enabled() -> bool {
+    false
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn register_folder_context_menu(_label: &str) -> Result<(), String> {
+    Err("Windows folder context menu is only supported on Windows".into())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn unregister_folder_context_menu() -> Result<(), String> {
+    Err("Windows folder context menu is only supported on Windows".into())
+}
+
 #[cfg(target_os = "windows")]
 pub fn file_association_status() -> FileAssociationStatus {
     imp::file_association_status()
@@ -82,10 +102,25 @@ pub fn open_default_apps_settings() -> Result<(), String> {
 }
 
 #[cfg(target_os = "windows")]
+pub fn folder_context_menu_enabled() -> bool {
+    imp::folder_context_menu_enabled()
+}
+
+#[cfg(target_os = "windows")]
+pub fn register_folder_context_menu(label: &str) -> Result<(), String> {
+    imp::register_folder_context_menu(label)
+}
+
+#[cfg(target_os = "windows")]
+pub fn unregister_folder_context_menu() -> Result<(), String> {
+    imp::unregister_folder_context_menu()
+}
+
+#[cfg(target_os = "windows")]
 mod imp {
     use super::{
         FileAssociationStatus, MARKDOWN_EXTENSIONS, MARKDOWN_PROG_ID, REGISTERED_APP_NAME,
-        format_icon_location, format_open_command,
+        format_background_open_command, format_icon_location, format_open_command,
     };
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
@@ -111,6 +146,8 @@ mod imp {
     const APP_EXE_KEY: &str = r"Software\Classes\Applications\markverse.exe";
     const PROG_ID_KEY: &str = r"Software\Classes\MarkVerse.md";
     const REGISTERED_APPS_KEY: &str = r"Software\RegisteredApplications";
+    const DIR_SHELL_KEY: &str = r"Software\Classes\Directory\shell\MarkVerse";
+    const DIR_BG_SHELL_KEY: &str = r"Software\Classes\Directory\Background\shell\MarkVerse";
 
     struct RegKeyGuard(HKEY);
 
@@ -298,6 +335,36 @@ mod imp {
         unsafe {
             SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
         }
+    }
+
+    pub(super) fn folder_context_menu_enabled() -> bool {
+        read_sz_value(&format!(r"{DIR_SHELL_KEY}\command"), None).is_some()
+            || read_sz_value(&format!(r"{DIR_BG_SHELL_KEY}\command"), None).is_some()
+    }
+
+    pub(super) fn register_folder_context_menu(label: &str) -> Result<(), String> {
+        let exe = current_exe_display()?;
+        let app_icon = format_icon_location(&exe, APP_ICON_INDEX);
+        let dir_cmd = format_open_command(&exe);
+        let bg_cmd = format_background_open_command(&exe);
+
+        set_sz_value(DIR_SHELL_KEY, None, label)?;
+        set_sz_value(DIR_SHELL_KEY, Some("Icon"), &app_icon)?;
+        set_sz_value(&format!(r"{DIR_SHELL_KEY}\command"), None, &dir_cmd)?;
+
+        set_sz_value(DIR_BG_SHELL_KEY, None, label)?;
+        set_sz_value(DIR_BG_SHELL_KEY, Some("Icon"), &app_icon)?;
+        set_sz_value(&format!(r"{DIR_BG_SHELL_KEY}\command"), None, &bg_cmd)?;
+
+        notify_shell_associations_changed();
+        Ok(())
+    }
+
+    pub(super) fn unregister_folder_context_menu() -> Result<(), String> {
+        delete_tree_if_present(DIR_SHELL_KEY)?;
+        delete_tree_if_present(DIR_BG_SHELL_KEY)?;
+        notify_shell_associations_changed();
+        Ok(())
     }
 
     pub(super) fn file_association_status() -> FileAssociationStatus {

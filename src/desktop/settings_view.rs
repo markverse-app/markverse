@@ -1064,6 +1064,31 @@ impl Workbench {
                             .border_b_0(),
                         ),
                     );
+                #[cfg(target_os = "windows")]
+                {
+                    body = body.child(
+                        setting_group("set-grp-win-shell", Some(t.set_win_shell_sec().into()))
+                            .child(
+                                setting_row(
+                                    t.set_win_folder_menu_title(),
+                                    t.set_win_folder_menu_desc(),
+                                    fp,
+                                    UiSwitch::new(
+                                        "pref-win-folder-menu",
+                                        self.win_folder_menu_enabled,
+                                        t.set_win_folder_menu_title(),
+                                        fp,
+                                    )
+                                    .on_click(cx.listener(
+                                        |s, _, _, c| {
+                                            s.toggle_win_folder_context_menu(c);
+                                        },
+                                    )),
+                                )
+                                .border_b_0(),
+                            ),
+                    );
+                }
                 #[cfg(target_os = "macos")]
                 {
                     body = body.child(

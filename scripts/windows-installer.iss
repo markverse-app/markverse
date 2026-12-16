@@ -55,6 +55,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 Name: "associate_md"; Description: "Register MarkVerse for Markdown files (.md, .markdown, .mdown, .mkd, .mdx)"; GroupDescription: "File Associations:"
+Name: "folder_context_menu"; Description: "Add ""Open with MarkVerse"" to folder context menu"; GroupDescription: "File Associations:"
 
 [Files]
 Source: "..\build\MarkVerse-windows\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -97,6 +98,14 @@ Root: HKA; Subkey: "Software\MarkVerse\Capabilities\FileAssociations"; ValueType
 Root: HKA; Subkey: "Software\MarkVerse\Capabilities\FileAssociations"; ValueType: string; ValueName: ".mkd"; ValueData: "MarkVerse.md"; Tasks: associate_md
 Root: HKA; Subkey: "Software\MarkVerse\Capabilities\FileAssociations"; ValueType: string; ValueName: ".mdx"; ValueData: "MarkVerse.md"; Tasks: associate_md
 Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "MarkVerse"; ValueData: "Software\MarkVerse\Capabilities"; Flags: uninsdeletevalue; Tasks: associate_md
+
+; Explorer folder & folder-background context menu ("Open with MarkVerse")
+Root: HKA; Subkey: "Software\Classes\Directory\shell\MarkVerse"; ValueType: string; ValueName: ""; ValueData: "Open with MarkVerse"; Flags: uninsdeletekey; Tasks: folder_context_menu
+Root: HKA; Subkey: "Software\Classes\Directory\shell\MarkVerse"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\markverse.exe"",0"; Tasks: folder_context_menu
+Root: HKA; Subkey: "Software\Classes\Directory\shell\MarkVerse\command"; ValueType: string; ValueName: ""; ValueData: """{app}\markverse.exe"" ""%1"""; Tasks: folder_context_menu
+Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\MarkVerse"; ValueType: string; ValueName: ""; ValueData: "Open with MarkVerse"; Flags: uninsdeletekey; Tasks: folder_context_menu
+Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\MarkVerse"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\markverse.exe"",0"; Tasks: folder_context_menu
+Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\MarkVerse\command"; ValueType: string; ValueName: ""; ValueData: """{app}\markverse.exe"" ""%V"""; Tasks: folder_context_menu
 
 [Run]
 Filename: "{app}\markverse.exe"; Description: "{cm:LaunchProgram,MarkVerse}"; Flags: nowait postinstall skipifsilent
