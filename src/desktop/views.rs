@@ -5,6 +5,7 @@ use assets::icon;
 use gpui_kit::base::Selectable;
 use gpui_kit::base::motion::{self, Presence, Transition};
 use gpui_kit::{
+    IntoElement,
     component::{
         ActiveTheme, Sizable, TitleBar,
         button::{Button, ButtonVariants},

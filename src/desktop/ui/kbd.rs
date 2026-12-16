@@ -1,5 +1,6 @@
 use crate::desktop::theme::{Palette, mix_rgb};
 use gpui_kit::{
+    IntoElement,
     component::{ActiveTheme, kbd::Kbd},
     prelude::*,
     *,

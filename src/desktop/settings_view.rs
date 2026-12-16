@@ -611,8 +611,12 @@ impl Workbench {
         let fp = base.floating();
         let t = crate::i18n::t(self.prefs.language);
         let viewport = window.viewport_size();
-        let modal_w = (viewport.width - px(56.)).min(px(780.)).max(px(620.));
-        let modal_h = (viewport.height - px(64.)).min(px(560.)).max(px(420.));
+        let modal_w = (viewport.width * 0.72)
+            .clamp(px(760.), px(1040.))
+            .min((viewport.width - px(64.)).max(px(620.)));
+        let modal_h = (viewport.height * 0.78)
+            .clamp(px(540.), px(760.))
+            .min((viewport.height - px(64.)).max(px(420.)));
         let shift = if cx.reduce_motion() {
             0.
         } else {
@@ -634,7 +638,7 @@ impl Workbench {
 
         // ── Left Navigation Rail ────────────────────────────────────────────
         let mut nav = div()
-            .w(px(184.))
+            .w(px(204.))
             .h_full()
             .flex_shrink_0()
             .bg(rgb(base.rail))

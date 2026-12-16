@@ -3,6 +3,7 @@ use crate::desktop::{
     theme::{Palette, mix_rgb},
 };
 use gpui_kit::{
+    IntoElement,
     component::{
         Sizable,
         input::{Input, InputState, Textarea, TextareaState},

@@ -2,7 +2,7 @@
 
 use super::layout::ProseLayout;
 use crate::desktop::writer::Writer;
-use gpui_kit::{component::scroll::ScrollableElement, prelude::*, *};
+use gpui_kit::{IntoElement, component::scroll::ScrollableElement, prelude::*, *};
 use std::{cell::RefCell, rc::Rc};
 
 #[derive(IntoElement)]

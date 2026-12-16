@@ -4,6 +4,7 @@
 
 use crate::desktop::{assets::icon, theme::Palette};
 use gpui_kit::{
+    IntoElement,
     component::{
         ActiveTheme, Sizable,
         alert::Alert,

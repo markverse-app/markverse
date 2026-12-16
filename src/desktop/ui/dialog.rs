@@ -4,7 +4,7 @@ use crate::desktop::{
     controls::IconButton,
     theme::{Palette, mix_rgb},
 };
-use gpui_kit::{base::FocusTrapElement, component::Sizable, prelude::*, *};
+use gpui_kit::{IntoElement, base::FocusTrapElement, component::Sizable, prelude::*, *};
 use std::rc::Rc;
 
 type Callback = Rc<dyn Fn(&mut Window, &mut App)>;

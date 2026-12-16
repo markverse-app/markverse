@@ -12,6 +12,7 @@
 use super::{theme::Palette, writer::Writer};
 use crate::mermaid_layout::{polish_graph_layout, preprocess_mermaid_source, refine_mermaid_svg};
 use gpui_kit::{
+    IntoElement,
     component::{Sizable, scroll::ScrollableElement},
     prelude::*,
     *,

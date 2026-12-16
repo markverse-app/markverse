@@ -1,6 +1,7 @@
 use super::UiTextField;
 use crate::desktop::{assets::icon, theme::Palette};
 use gpui_kit::{
+    IntoElement,
     component::{
         ActiveTheme, Selectable, Sizable,
         button::{Button, ButtonVariants},

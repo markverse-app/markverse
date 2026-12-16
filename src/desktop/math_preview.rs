@@ -13,6 +13,7 @@
 
 use super::{theme::Palette, writer::Writer};
 use gpui_kit::{
+    IntoElement,
     component::{ActiveTheme, Sizable, scroll::ScrollableElement},
     prelude::*,
     *,

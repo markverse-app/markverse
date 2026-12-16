@@ -1,5 +1,6 @@
 use crate::desktop::{assets::icon, theme::Palette};
 use gpui_kit::{
+    IntoElement,
     component::{
         Disableable, Sizable,
         button::{Button, ButtonVariants},

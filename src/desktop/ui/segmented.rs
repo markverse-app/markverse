@@ -1,9 +1,6 @@
 use crate::desktop::theme::Palette;
 use gpui_kit::{
-    component::{
-        Sizable,
-        tab::{Tab, TabBar},
-    },
+    component::tab::{Tab, TabBar},
     prelude::*,
     *,
 };
@@ -29,13 +26,13 @@ impl UiSegmented {
 
         let bar = TabBar::new(prefix)
             .segmented()
-            .small()
             .selected_index(active_idx)
-            .children(
-                options
-                    .iter()
-                    .map(|(label, _)| Tab::new().cursor_pointer().label(*label)),
-            )
+            .children(options.iter().map(|(label, _)| {
+                Tab::new()
+                    .cursor_pointer()
+                    .text_size(px(12.5))
+                    .label(*label)
+            }))
             .on_click(cx.listener(move |s, &idx, w, c| {
                 if let Some(&val) = values.get(idx) {
                     on_select(s, val, w, c);

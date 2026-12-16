@@ -1,5 +1,5 @@
 use crate::desktop::theme::Palette;
-use gpui_kit::{component::switch::Switch, prelude::*, *};
+use gpui_kit::{IntoElement, component::switch::Switch, prelude::*, *};
 use std::rc::Rc;
 
 type SwitchHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
