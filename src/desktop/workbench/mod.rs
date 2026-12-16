@@ -263,6 +263,8 @@ pub struct Workbench {
     pub(in crate::desktop) outline: bool,
     pub(in crate::desktop) toc_pinned: bool,
     pub(in crate::desktop) toc_hover: bool,
+    pub(in crate::desktop) toc_wave_hover_idx: Option<usize>,
+    pub(in crate::desktop) copied_badge: Option<(SharedString, std::time::Instant)>,
     pub(in crate::desktop) toc_narrow_open: bool,
     pub(in crate::desktop) toc_collapsed: std::collections::HashSet<usize>,
     pub(in crate::desktop) toc_scroll: ScrollHandle,
@@ -413,45 +415,66 @@ pub struct Workbench {
 }
 
 impl Workbench {
+    /// Synchronously load the tiny `appearance.conf` file during `Workbench::new`
+    /// so Frame 1 immediately renders with the user's real theme, dark mode,
+    /// language, and sidebar width (eliminating the cold-start light-to-dark flash).
     fn load_preferences(&mut self, w: &mut Window, c: &mut Context<Self>) {
         let Some(path) = preferences::path() else {
             return;
         };
-        let job = c.background_executor().spawn(async move {
-            let previous = preferences::legacy_path()
-                .filter(|p| p.is_file())
-                .or_else(|| {
-                    path.parent()
-                        .and_then(|p| p.parent())
-                        .map(|p| p.join("appearance.json"))
-                });
-            preferences::Store::load_with_fallback(path, previous)
-        });
-        c.spawn_in(w, async move |this, c| {
-            let result = job.await;
-            let _ = this.update_in(c, |s, w, c| match result {
-                Ok((store, prefs)) => {
-                    if let Ok(mut guard) = shared_preferences_store().lock() {
-                        guard.0 = Some(store);
-                    }
-                    if s.preferences_generation == 0 {
-                        s.apply_loaded_preferences(prefs, w, c);
-                    } else {
-                        s.persist_preferences(c);
-                    }
-                    s.load_ai_history_index(c);
-                    c.notify();
+        let previous = preferences::legacy_path()
+            .filter(|p| p.is_file())
+            .or_else(|| {
+                path.parent()
+                    .and_then(|p| p.parent())
+                    .map(|p| p.join("appearance.json"))
+            });
+        match preferences::Store::load_with_fallback(path, previous) {
+            Ok((store, prefs)) => {
+                if let Ok(mut guard) = shared_preferences_store().lock() {
+                    guard.0 = Some(store);
                 }
-                Err(error) => {
-                    s.notice =
-                        Some(crate::i18n::t(s.prefs.language).prefs_load_error(&error.to_string()));
-                    s.load_ai_history_index(c);
+                self.apply_loaded_preferences(prefs, w, c);
+            }
+            Err(error) => {
+                self.notice =
+                    Some(crate::i18n::t(self.prefs.language).prefs_load_error(&error.to_string()));
+            }
+        }
+        self.load_ai_history_index(c);
+    }
+    pub(in crate::desktop) fn is_copied(&self, key: &str) -> bool {
+        self.copied_badge.as_ref().is_some_and(|(k, at)| {
+            k.as_ref() == key && at.elapsed() < std::time::Duration::from_millis(1600)
+        })
+    }
+
+    pub(in crate::desktop) fn mark_copied(
+        &mut self,
+        key: impl Into<SharedString>,
+        c: &mut Context<Self>,
+    ) {
+        let key: SharedString = key.into();
+        let now = std::time::Instant::now();
+        self.copied_badge = Some((key.clone(), now));
+        c.notify();
+        c.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(1650))
+                .await;
+            let _ = this.update(cx, |s, c| {
+                if s.copied_badge
+                    .as_ref()
+                    .is_some_and(|(k, at)| *k == key && *at == now)
+                {
+                    s.copied_badge = None;
                     c.notify();
                 }
             });
         })
         .detach();
     }
+
     pub(in crate::desktop) fn toggle_ai_speech_enabled(&mut self, c: &mut Context<Self>) {
         self.prefs.ai.speech_enabled = !self.prefs.ai.speech_enabled;
         if !self.prefs.ai.speech_enabled {
@@ -1173,6 +1196,8 @@ impl Workbench {
             outline: false,
             toc_pinned: true,
             toc_hover: false,
+            toc_wave_hover_idx: None,
+            copied_badge: None,
             toc_narrow_open: false,
             toc_collapsed: Default::default(),
             toc_scroll: ScrollHandle::new(),

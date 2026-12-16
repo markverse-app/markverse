@@ -29,12 +29,34 @@ impl ProseEngine {
         let sel_empty = self.state.selection().empty();
         let sel_head = self.state.selection().head();
         let trimmed = normalized.trim();
-        if !sel_empty
-            && !self.in_code_block()
-            && (trimmed.starts_with("https://") || trimmed.starts_with("http://"))
-            && !trimmed.contains(char::is_whitespace)
-        {
-            return self.run_command("setLink", json!({ "href": trimmed }));
+        let is_bare_url = (trimmed.starts_with("https://") || trimmed.starts_with("http://"))
+            && !trimmed.contains(char::is_whitespace);
+        if is_bare_url && !self.in_code_block() {
+            if !sel_empty {
+                return self.run_command("setLink", json!({ "href": trimmed }));
+            }
+            if !self.is_mark_active("code")
+                && let Some(link_ty) = self.state.schema().mark_type("link")
+                && let Ok(link_mark) = link_ty.create(Some(
+                    [("href".to_owned(), Value::String(trimmed.to_owned()))]
+                        .into_iter()
+                        .collect(),
+                ))
+            {
+                let from = self.state.selection().from();
+                let mut tr = self.state.tr();
+                tr.set_origin(TransactionOrigin::Paste);
+                tr.set_meta(
+                    crate::rich_editor::extensions::link::PREVENT_AUTOLINK,
+                    Value::Bool(true),
+                );
+                tr.insert_text(trimmed, Some(from), Some(from));
+                let to = from + trimmed.encode_utf16().count();
+                let _ = tr.add_mark(from, to, link_mark);
+                // Keep typing right after the pasted URL outside the link mark.
+                tr.set_stored_marks(Some(Vec::new()));
+                return self.apply(tr);
+            }
         }
         if self.in_code_block() {
             let mut tr = self.state.tr();

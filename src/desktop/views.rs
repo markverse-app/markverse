@@ -1238,12 +1238,35 @@ impl Workbench {
             let indent = rel_depth * 14.;
             let title = text.clone();
             let row = div()
+                .id((
+                    if close_overlay {
+                        "toc-peek-row"
+                    } else {
+                        "toc-inline-row"
+                    },
+                    idx,
+                ))
                 .w_full()
                 .h(px(28.))
                 .pl(px(indent))
                 .flex()
                 .items_center()
                 .gap(px(1.))
+                .when(close_overlay, |d| {
+                    d.on_hover(cx.listener(move |s, hovered: &bool, _, c| {
+                        let next = if *hovered {
+                            Some(idx)
+                        } else if s.toc_wave_hover_idx == Some(idx) {
+                            None
+                        } else {
+                            s.toc_wave_hover_idx
+                        };
+                        if next != s.toc_wave_hover_idx {
+                            s.toc_wave_hover_idx = next;
+                            c.notify();
+                        }
+                    }))
+                })
                 .child(if has_children {
                     Button::new(("toc-fold", idx))
                         .ghost()
@@ -3497,6 +3520,7 @@ impl Render for Workbench {
         let toc_max_w = f32::from(crate::preferences::TOC_WIDTH_MAX);
         let toc_inner_w = self.toc_width.clamp(toc_min_w, toc_max_w);
         let wide_canvas = canvas_w >= toc_inner_w + 620.0;
+        let show_minimap = canvas_w >= 560.0;
         let wide_toc_open = has_headings && !self.focus_mode && wide_canvas && self.toc_pinned;
         let toc_dock_target = if wide_toc_open { toc_inner_w } else { 0.0_f32 };
         let toc_dock_w = if cx.reduce_motion() || self.toc_resizing {
@@ -3514,7 +3538,7 @@ impl Render for Workbench {
         let peek_open = has_headings
             && !self.focus_mode
             && !wide_toc_open
-            && (self.toc_hover || self.toc_narrow_open);
+            && ((show_minimap && self.toc_hover) || self.toc_narrow_open);
         let motion_tok = cx.theme().motion_tokens().clone();
         let toc_peek = Presence::new("toc-peek", peek_open)
             .transition(
@@ -4043,6 +4067,13 @@ impl Render for Workbench {
                                             .h_full()
                                             .child(writer)
                                             .into_any_element()
+                                    } else if self.session_loading {
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .h_full()
+                                            .bg(rgb(p.paper))
+                                            .into_any_element()
                                     } else {
                                         self.empty_workspace_view(p, cx)
                                     })
@@ -4050,76 +4081,206 @@ impl Render for Workbench {
                                         has_headings
                                             && !self.focus_mode
                                             && !wide_toc_open
-                                            && toc_dock_w <= 1.0,
+                                            && toc_dock_w <= 1.0
+                                            && (show_minimap || toc_peek.should_render()),
                                         |d| {
                                             let fp = p.floating();
                                             let peek_shift = if cx.reduce_motion() {
                                                 0.
                                             } else {
-                                                (1. - toc_peek.progress) * -3.
+                                                (1. - toc_peek.progress) * -6.
                                             };
+                                            let total = toc_headings.len();
+                                            const MAX_TICKS: usize = 36;
+                                            let tick_count = total.min(MAX_TICKS);
+                                            let map_heading_to_tick = |h_idx: usize| -> usize {
+                                                if total <= 1 || tick_count <= 1 {
+                                                    0
+                                                } else {
+                                                    ((h_idx * (tick_count - 1) + (total - 1) / 2)
+                                                        / (total - 1))
+                                                        .min(tick_count - 1)
+                                                }
+                                            };
+                                            let map_tick_to_heading = |ti: usize| -> usize {
+                                                if total <= 1 || tick_count <= 1 {
+                                                    0
+                                                } else {
+                                                    ((ti * (total - 1) + (tick_count - 1) / 2)
+                                                        / (tick_count - 1))
+                                                        .min(total - 1)
+                                                }
+                                            };
+                                            let active_tick =
+                                                active_heading.map(map_heading_to_tick);
+                                            let hover_tick = self
+                                                .toc_wave_hover_idx
+                                                .map(map_heading_to_tick);
+                                            let wave_center = hover_tick.or(active_tick);
+                                            let mut tick_rail = div()
+                                                .id("toc-minimap-rail")
+                                                .occlude()
+                                                .on_mouse_down(MouseButton::Left, |_, _, c| {
+                                                    c.stop_propagation()
+                                                })
+                                                .py(px(8.))
+                                                .px(px(2.))
+                                                .flex()
+                                                .flex_col()
+                                                .items_start()
+                                                .gap(px(0.))
+                                                .opacity(if peek_open {
+                                                    1.0
+                                                } else {
+                                                    chrome_opacity
+                                                })
+                                                .when(wide_canvas, |rail| {
+                                                    rail.child(
+                                                        div().pb(px(6.)).child(
+                                                            button(
+                                                                "toc-minimap-expand",
+                                                                "chevron-right",
+                                                                crate::i18n::t(self.prefs.language)
+                                                                    .expand_toc,
+                                                                p,
+                                                                cx,
+                                                            )
+                                                            .compact()
+                                                            .quiet()
+                                                            .on_click(cx.listener(|s, _, _, c| {
+                                                                s.toc_pinned = true;
+                                                                s.toc_hover = false;
+                                                                s.toc_wave_hover_idx = None;
+                                                                c.notify();
+                                                            })),
+                                                        ),
+                                                    )
+                                                });
+                                            for ti in 0..tick_count {
+                                                let h_idx = map_tick_to_heading(ti);
+                                                let (h_pos, h_level, _) = toc_headings[h_idx];
+                                                let base_w = match h_level {
+                                                    1 => 12.0_f32,
+                                                    2 => 10.0_f32,
+                                                    _ => 8.0_f32,
+                                                };
+                                                let dist = wave_center
+                                                    .map(|c| (ti as f32 - c as f32).abs());
+                                                let wave_boost = match dist {
+                                                    Some(d) if d < 4.0 => {
+                                                        let g = (-(d / 1.45).powi(2)).exp();
+                                                        18.0 * g
+                                                    }
+                                                    _ => 0.0,
+                                                };
+                                                let target_w = base_w + wave_boost;
+                                                let tick_w = if cx.reduce_motion() {
+                                                    target_w
+                                                } else {
+                                                    gpui_kit::base::spring(
+                                                        ElementId::from(("toc-tick-w", ti)),
+                                                        target_w,
+                                                        cx.theme().motion_tokens().spring_move,
+                                                        window,
+                                                        cx,
+                                                    )
+                                                    .max(6.0)
+                                                };
+                                                let is_peak = hover_tick == Some(ti)
+                                                    || (hover_tick.is_none()
+                                                        && active_tick == Some(ti));
+                                                let is_active_tick = active_tick == Some(ti);
+                                                let tick_color: Hsla = if is_peak || is_active_tick
+                                                {
+                                                    rgb(p.accent).into()
+                                                } else if let Some(d) = dist
+                                                    && d <= 2.2
+                                                {
+                                                    Hsla {
+                                                        a: (0.72 - d * 0.14).clamp(0.36, 0.72),
+                                                        ..rgb(p.muted).into()
+                                                    }
+                                                } else {
+                                                    Hsla {
+                                                        a: 0.34,
+                                                        ..rgb(p.muted).into()
+                                                    }
+                                                };
+                                                let tick_h = if is_peak { 2.5 } else { 2.0 };
+                                                tick_rail = tick_rail.child(
+                                                    div()
+                                                        .id(("toc-minimap-tick", ti))
+                                                        .w(px(34.))
+                                                        .h(px(8.))
+                                                        .cursor_pointer()
+                                                        .flex()
+                                                        .items_center()
+                                                        .on_hover(cx.listener(
+                                                            move |s, hovered: &bool, _, c| {
+                                                                if *hovered
+                                                                    && s.toc_wave_hover_idx
+                                                                        != Some(h_idx)
+                                                                {
+                                                                    s.toc_wave_hover_idx =
+                                                                        Some(h_idx);
+                                                                    c.notify();
+                                                                }
+                                                            },
+                                                        ))
+                                                        .on_click(cx.listener(
+                                                            move |s, _, w, c| {
+                                                                if let Some(wr) =
+                                                                    s.active_writer()
+                                                                {
+                                                                    wr.update(c, |wr, c| {
+                                                                        wr.jump_to_heading(
+                                                                            h_pos, w, c,
+                                                                        );
+                                                                    });
+                                                                    s.reveal_toc_heading(h_pos, c);
+                                                                    s.focus_writer(w, c);
+                                                                    c.notify();
+                                                                }
+                                                            },
+                                                        ))
+                                                        .child(
+                                                            div()
+                                                                .w(px(tick_w))
+                                                                .h(px(tick_h))
+                                                                .rounded_full()
+                                                                .bg(tick_color),
+                                                        ),
+                                                );
+                                            }
                                             d.child(
                                                 div()
                                                     .id("toc-float-zone")
                                                     .absolute()
-                                                    .top(px(12.))
                                                     .left(px(14.))
+                                                    .top(px(56.))
+                                                    .bottom(px(56.))
                                                     .flex()
-                                                    .flex_col()
-                                                    .items_start()
+                                                    .items_center()
                                                     .on_hover(cx.listener(
                                                         |s, hovered: &bool, _, c| {
                                                             if s.toc_hover != *hovered {
                                                                 s.toc_hover = *hovered;
+                                                                if !*hovered {
+                                                                    s.toc_wave_hover_idx = None;
+                                                                }
                                                                 c.notify();
                                                             }
                                                         },
                                                     ))
-                                                    .child(
-                                                        div()
-                                                            .occlude()
-                                                            .on_mouse_down(
-                                                                MouseButton::Left,
-                                                                |_, _, c| c.stop_propagation(),
-                                                            )
-                                                            .opacity(if peek_open {
-                                                                1.0
-                                                            } else {
-                                                                chrome_opacity
-                                                            })
-                                                            .child(
-                                                                button(
-                                                                    "toc-trigger",
-                                                                    "outline",
-                                                                    crate::i18n::t(
-                                                                        self.prefs.language,
-                                                                    )
-                                                                    .expand_toc,
-                                                                    p,
-                                                                    cx,
-                                                                )
-                                                                .quiet()
-                                                                .active(self.toc_narrow_open)
-                                                                .on_click(cx.listener(
-                                                                    move |s, _, _, c| {
-                                                                        if wide_canvas {
-                                                                            s.toc_pinned = true;
-                                                                            s.toc_hover = false;
-                                                                        } else {
-                                                                            s.toc_narrow_open =
-                                                                                !s.toc_narrow_open;
-                                                                        }
-                                                                        c.notify();
-                                                                    },
-                                                                )),
-                                                            ),
-                                                    )
+                                                    .when(show_minimap, |zone| {
+                                                        zone.child(tick_rail)
+                                                    })
                                                     .when(toc_peek.should_render(), |d| {
                                                         d.child(
                                                             div()
-                                                                .pt(px(6.))
+                                                                .pl(px(8.))
                                                                 .relative()
-                                                                .top(px(peek_shift))
+                                                                .left(px(peek_shift))
                                                                 .opacity(toc_peek.progress)
                                                                 .child(
                                                                     div()
@@ -4134,10 +4295,10 @@ impl Render for Workbench {
                                                                         .on_scroll(|_, _, c| {
                                                                             c.stop_propagation()
                                                                         })
-                                                                        .w(px(244.))
+                                                                        .w(px(252.))
                                                                         .max_h(
                                                                             (viewport.height
-                                                                                - px(128.))
+                                                                                - px(140.))
                                                                             .max(px(200.)),
                                                                         )
                                                                         .py(px(6.))
@@ -4147,7 +4308,60 @@ impl Render for Workbench {
                                                                         .border_1()
                                                                         .border_color(rgb(fp.edge))
                                                                         .rounded(px(12.))
-                                                                        .shadow_md()
+                                                                        .shadow_lg()
+                                                                        .when(wide_canvas, |card| {
+                                                                            card.child(
+                                                                                div()
+                                                                                    .px(px(10.))
+                                                                                    .pb(px(4.))
+                                                                                    .mb(px(2.))
+                                                                                    .border_b_1()
+                                                                                    .border_color(
+                                                                                        Hsla {
+                                                                                            a: 0.45,
+                                                                                            ..rgb(
+                                                                                                fp.edge,
+                                                                                            )
+                                                                                            .into()
+                                                                                        },
+                                                                                    )
+                                                                                    .flex()
+                                                                                    .items_center()
+                                                                                    .justify_between()
+                                                                                    .child(
+                                                                                        div()
+                                                                                            .text_size(px(11.5))
+                                                                                            .font_weight(FontWeight::MEDIUM)
+                                                                                            .text_color(rgb(fp.muted))
+                                                                                            .child(
+                                                                                                crate::i18n::t(self.prefs.language)
+                                                                                                    .expand_toc,
+                                                                                            ),
+                                                                                    )
+                                                                                    .child(
+                                                                                        button(
+                                                                                            "toc-trigger",
+                                                                                            "outline",
+                                                                                            crate::i18n::t(self.prefs.language)
+                                                                                                .expand_toc,
+                                                                                            fp,
+                                                                                            cx,
+                                                                                        )
+                                                                                        .compact()
+                                                                                        .quiet()
+                                                                                        .on_click(
+                                                                                            cx.listener(
+                                                                                                |s, _, _, c| {
+                                                                                                    s.toc_pinned = true;
+                                                                                                    s.toc_hover = false;
+                                                                                                    s.toc_wave_hover_idx = None;
+                                                                                                    c.notify();
+                                                                                                },
+                                                                                            ),
+                                                                                        ),
+                                                                                    ),
+                                                                            )
+                                                                        })
                                                                         .child(self.toc_tree_list(
                                                                             &toc_headings,
                                                                             active_heading,

@@ -456,19 +456,28 @@ pub(in crate::desktop) fn render_image_card(
                     ));
                 })),
             )
-            .child(
+            .child({
+                let key = format!("img-copy-{node_pos}");
+                let copied = writer.is_copied(&key);
+                let t = crate::i18n::current();
                 IconButton::new(
                     ("img-copy", node_pos),
-                    "copy",
-                    crate::i18n::current().dlg_copy_image_url,
+                    if copied { "check" } else { "copy" },
+                    if copied {
+                        t.copied
+                    } else {
+                        t.dlg_copy_image_url
+                    },
                     fp,
                 )
                 .compact()
                 .quiet()
-                .on_click(cx.listener(move |_, _, _, c| {
+                .active(copied)
+                .on_click(cx.listener(move |s, _, _, c| {
                     c.write_to_clipboard(ClipboardItem::new_string(copy_url.clone()));
-                })),
-            )
+                    s.mark_copied(key.clone(), c);
+                }))
+            })
             .when_some(
                 (!writer.read_only).then_some(delete_pos).flatten(),
                 |d, dpos| {
@@ -715,19 +724,24 @@ pub(in crate::desktop) fn render_image_card(
                             c.notify();
                         })),
                     )
-                    .child(
+                    .child({
+                        let key = format!("img-copy-err-{node_pos}");
+                        let copied = writer.is_copied(&key);
+                        let t = crate::i18n::current();
                         UiButton::new(
                             ("img-copy-err", node_pos),
-                            crate::i18n::current().img_copy_link,
+                            if copied { t.copied } else { t.img_copy_link },
                             p,
                         )
                         .tone(ButtonTone::Ghost)
                         .scale(ButtonScale::Sm)
-                        .icon("copy")
-                        .on_click(cx.listener(move |_, _, _, c| {
+                        .icon(if copied { "check" } else { "copy" })
+                        .active(copied)
+                        .on_click(cx.listener(move |s, _, _, c| {
                             c.write_to_clipboard(ClipboardItem::new_string(copy_url.clone()));
-                        })),
-                    ),
+                            s.mark_copied(key.clone(), c);
+                        }))
+                    }),
             )
             .into_any_element()
     } else {

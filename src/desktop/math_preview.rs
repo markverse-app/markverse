@@ -2255,37 +2255,36 @@ pub(super) fn render_math_block_preview(
                 }),
         )
         .when(!is_empty_math || !read_only, |d| {
+            let fp = p.floating();
             d.child(
                 div()
                     .absolute()
-                    .top(px(-12.))
-                    .right(px(10.))
-                    .p(px(2.))
+                    .top(px(8.))
+                    .right(px(8.))
+                    .h(px(28.))
+                    .px(px(3.))
                     .rounded(px(7.))
-                    .bg(rgb(p.paper))
+                    .bg(rgb(fp.paper))
                     .border_1()
-                    .border_color(Hsla {
-                        a: 0.72,
-                        ..rgb(p.edge).into()
-                    })
-                    .shadow_xs()
+                    .border_color(rgb(fp.edge))
+                    .shadow_sm()
                     .flex()
                     .items_center()
                     .gap(px(2.))
-                    .opacity(0.)
+                    .opacity(if is_card_selected { 1. } else { 0. })
                     .group_hover(group_id, |s| s.opacity(1.))
                     .when(!is_empty_math, |bar| {
                         bar.child(
                             div()
                                 .id(("math-view-btn", node_pos))
-                                .size(px(24.))
+                                .size(px(22.))
                                 .rounded(px(5.))
                                 .cursor_pointer()
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_color(rgb(p.muted))
-                                .hover(move |s| s.bg(rgb(p.hover)).text_color(rgb(p.ink)))
+                                .text_color(rgb(fp.muted))
+                                .hover(move |s| s.bg(rgb(fp.hover)).text_color(rgb(fp.ink)))
                                 .tooltip(|w, c| {
                                     gpui_kit::component::tooltip::Tooltip::new(
                                         crate::i18n::current().img_zoom_tip,

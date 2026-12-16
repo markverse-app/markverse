@@ -958,3 +958,38 @@ fn auto_pairs_closes_expands_steps_out_deletes_and_respects_markdown_rules() {
         Some("mermaid")
     );
 }
+
+#[test]
+fn active_link_href_and_unset_link_work_on_bare_url_at_block_start() {
+    let url = "http://localhost:6001/creative/apps";
+    let mut eng = ProseEngine::from_markdown(&format!("### {url}\n"));
+    let end = 1 + url.len();
+    // Selecting the entire URL from pos 1 (start of heading, before the non-inclusive link mark)
+    assert!(eng.set_text_selection(1, end));
+    assert!(eng.is_mark_active("link"));
+    assert_eq!(eng.active_link_href().as_deref(), Some(url));
+
+    // Caret right at the start of the link (pos 1) also detects the link href
+    assert!(eng.set_text_selection(1, 1));
+    assert_eq!(eng.active_link_href().as_deref(), Some(url));
+
+    // Unsetting the link removes the link mark cleanly
+    assert!(eng.set_text_selection(1, end));
+    assert!(eng.run_command("unsetLink", serde_json::Value::Null));
+    assert!(!eng.is_mark_active("link"));
+    assert_eq!(eng.active_link_href(), None);
+
+    // Pasting a bare URL at an empty caret creates a link immediately, and typing afterwards exits the link
+    let mut paste_eng = ProseEngine::from_markdown("");
+    assert!(paste_eng.paste_text("https://markverse.cc/docs"));
+    let paste_end = 1 + "https://markverse.cc/docs".len();
+    assert!(paste_eng.set_text_selection(1, paste_end));
+    assert!(paste_eng.is_mark_active("link"));
+    assert_eq!(
+        paste_eng.active_link_href().as_deref(),
+        Some("https://markverse.cc/docs")
+    );
+    assert!(paste_eng.set_text_selection(paste_end, paste_end));
+    assert!(paste_eng.insert_text(" 后文"));
+    assert!(!paste_eng.is_mark_active("link"));
+}

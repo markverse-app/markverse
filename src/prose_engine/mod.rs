@@ -464,6 +464,21 @@ impl ProseEngine {
         };
         self.exec(&cmd)
     }
+    /// Remove the link mark from the entire contiguous link around the caret/selection
+    /// in one undoable transaction, then restore the caret cleanly.
+    pub fn unlink_active_link(&mut self) -> bool {
+        let Some((start, end, _, _)) = self.active_link_info() else {
+            return false;
+        };
+        let orig = self.state.selection().head();
+        self.set_text_selection(start, end);
+        let ok = self.run_command("unsetLink", Value::Null);
+        let clamped = orig
+            .clamp(start, end)
+            .min(self.state.doc().content().size());
+        self.set_text_selection(clamped, clamped);
+        ok
+    }
     /// Close the current undo group so the next edit starts a fresh undo step.
     pub fn close_history(&mut self) {
         let mut tr = self.state.tr();

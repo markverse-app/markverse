@@ -740,28 +740,28 @@ pub(super) fn render_html_block_preview(
                     )
                 }),
         )
-        .child(
+        .child({
+            let fp = p.floating();
             div()
                 .absolute()
-                .top(px(-10.))
-                .right(px(10.))
+                .top(px(8.))
+                .right(px(8.))
+                .h(px(24.))
                 .px(px(7.))
-                .py(px(1.5))
-                .rounded(px(5.))
-                .bg(rgb(p.paper))
+                .rounded(px(6.))
+                .bg(rgb(fp.paper))
                 .border_1()
-                .border_color(Hsla {
-                    a: 0.72,
-                    ..rgb(p.edge).into()
-                })
-                .shadow_xs()
+                .border_color(rgb(fp.edge))
+                .shadow_sm()
+                .flex()
+                .items_center()
                 .text_size(px(10.5))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(p.muted))
-                .opacity(0.)
+                .text_color(rgb(fp.muted))
+                .opacity(if selected { 1. } else { 0. })
                 .group_hover(group_id, |s| s.opacity(1.))
-                .child("</> HTML"),
-        )
+                .child("</> HTML")
+        })
         .into_any_element()
 }
 

@@ -720,6 +720,12 @@ impl Render for Writer {
                 root = root.child(bubble);
             }
             if is_prose
+                && let Some(link_pill) =
+                    crate::desktop::prose_view::render_prose_link_pill(self, viewport, window, cx)
+            {
+                root = root.child(link_pill);
+            }
+            if is_prose
                 && let Some(ghost) =
                     crate::desktop::prose_view::render_block_drag_ghost(self, viewport)
             {

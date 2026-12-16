@@ -1229,6 +1229,15 @@ accent = "#88c0d0"
         if trimmed.is_empty() {
             return;
         }
+        // External web / mailto links open in the OS default browser.
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("http://")
+            || lower.starts_with("https://")
+            || lower.starts_with("mailto:")
+        {
+            c.open_url(trimmed);
+            return;
+        }
         // 0. Same-document footnote jump (`^id` from `[^id]`)
         if let Some(fn_id) = trimmed.strip_prefix('^') {
             if let Some(writer) = self.active_writer()

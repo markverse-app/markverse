@@ -1,6 +1,6 @@
 use super::ui::{
     ButtonScale, ButtonTone, DialogTone, FeedbackTone, UiButton, UiDialog, UiInlineNotice, UiKbd,
-    UiLoading, UiMenu, UiMenuLabel, UiMenuRow, UiTextField,
+    UiLoading, UiMenu, UiMenuLabel, UiMenuRow, UiPopover, UiTextField,
 };
 use super::views::button;
 use super::workbench::Panel;
@@ -3232,93 +3232,132 @@ impl Workbench {
             })
             .into_any_element(),
 
-            Panel::Link { existing, .. } => UiDialog::new(
-                crate::i18n::t(self.prefs.language).dlg_link_title,
-                p,
-                self.panel_focus.clone(),
-                progress,
-                interactive,
-                make_dismiss(),
-            )
-            .width(440.0)
-            .body_child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(p.muted))
-                            .child(crate::i18n::t(self.prefs.language).dlg_link_text),
-                    )
-                    .child(
-                        UiTextField::new("link-label-field", &self.entry_label, p)
-                            .height(34.)
-                            .clearable()
-                            .recessed()
-                            .invalid(self.entry_error.is_some() && self.entry_label_invalid)
-                            .aria_label(crate::i18n::t(self.prefs.language).dlg_link_text),
-                    ),
-            )
-            .body_child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(p.muted))
-                            .child(crate::i18n::t(self.prefs.language).dlg_link_url),
-                    )
-                    .child(
-                        UiTextField::new("link-address-field", &self.entry_value, p)
-                            .icon("link")
-                            .height(34.)
-                            .clearable()
-                            .recessed()
-                            .invalid(self.entry_error.is_some() && !self.entry_label_invalid)
-                            .aria_label(crate::i18n::t(self.prefs.language).dlg_link_url),
-                    ),
-            )
-            .body_when_some(self.entry_error.clone(), |d, error| {
-                d.body_child(
-                    div()
-                        .text_size(px(12.5))
-                        .text_color(rgb(p.danger()))
-                        .child(error),
-                )
-            })
-            .footer_when(existing, |d| {
-                d.footer_left(
-                    UiButton::new(
-                        "remove-link",
-                        crate::i18n::t(self.prefs.language).dlg_link_remove,
-                        p,
-                    )
-                    .tone(ButtonTone::Danger)
-                    .scale(ButtonScale::Lg)
-                    .on_click(cx.listener(|s, _, w, c| s.apply_entry(true, w, c))),
-                )
-            })
-            .footer_right(
-                UiButton::new(
-                    "cancel-entry",
-                    crate::i18n::t(self.prefs.language).cancel,
+            Panel::Link { existing, .. } => {
+                let t = crate::i18n::t(self.prefs.language);
+                let weak_enter = weak.clone();
+                UiPopover::new(
+                    t.dlg_link_title,
                     p,
+                    self.panel_anchor,
+                    344.0,
+                    self.panel_focus.clone(),
+                    progress,
+                    interactive,
+                    make_dismiss(),
                 )
-                .tone(ButtonTone::Secondary)
-                .scale(ButtonScale::Lg)
-                .on_click(cx.listener(|s, _, w, c| s.dismiss(w, c))),
-            )
-            .footer_right(
-                UiButton::new("apply-entry", crate::i18n::t(self.prefs.language).apply, p)
-                    .tone(ButtonTone::Primary)
-                    .scale(ButtonScale::Lg)
-                    .on_click(cx.listener(|s, _, w, c| s.apply_entry(false, w, c))),
-            )
-            .into_any_element(),
+                .headerless()
+                .on_key_down(move |ev: &KeyDownEvent, w, c| {
+                    if ev.keystroke.key == "enter"
+                        && !ev.keystroke.modifiers.shift
+                        && !ev.keystroke.modifiers.control
+                        && !ev.keystroke.modifiers.platform
+                    {
+                        let _ = weak_enter.update(c, |s, c| s.apply_entry(false, w, c));
+                    }
+                })
+                .child(
+                    div()
+                        .p(px(12.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.))
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(p.muted))
+                                        .child(t.dlg_link_text),
+                                )
+                                .child(
+                                    UiTextField::new("link-label-field", &self.entry_label, p)
+                                        .height(32.)
+                                        .clearable()
+                                        .recessed()
+                                        .invalid(
+                                            self.entry_error.is_some() && self.entry_label_invalid,
+                                        )
+                                        .aria_label(t.dlg_link_text),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.))
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(p.muted))
+                                        .child(t.dlg_link_url),
+                                )
+                                .child(
+                                    UiTextField::new("link-address-field", &self.entry_value, p)
+                                        .icon("link")
+                                        .height(32.)
+                                        .clearable()
+                                        .recessed()
+                                        .invalid(
+                                            self.entry_error.is_some() && !self.entry_label_invalid,
+                                        )
+                                        .aria_label(t.dlg_link_url),
+                                ),
+                        )
+                        .when_some(self.entry_error.clone(), |d, error| {
+                            d.child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(p.danger()))
+                                    .child(error),
+                            )
+                        })
+                        .child(
+                            div()
+                                .pt(px(2.))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.))
+                                .child(if existing {
+                                    UiButton::new("remove-link", t.dlg_link_remove, p)
+                                        .tone(ButtonTone::Danger)
+                                        .scale(ButtonScale::Sm)
+                                        .on_click(
+                                            cx.listener(|s, _, w, c| s.apply_entry(true, w, c)),
+                                        )
+                                        .into_any_element()
+                                } else {
+                                    div().into_any_element()
+                                })
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .child(
+                                            UiButton::new("cancel-entry", t.cancel, p)
+                                                .tone(ButtonTone::Secondary)
+                                                .scale(ButtonScale::Sm)
+                                                .on_click(
+                                                    cx.listener(|s, _, w, c| s.dismiss(w, c)),
+                                                ),
+                                        )
+                                        .child(
+                                            UiButton::new("apply-entry", t.apply, p)
+                                                .tone(ButtonTone::Primary)
+                                                .scale(ButtonScale::Sm)
+                                                .on_click(cx.listener(|s, _, w, c| {
+                                                    s.apply_entry(false, w, c)
+                                                })),
+                                        ),
+                                ),
+                        ),
+                )
+                .into_any_element()
+            }
 
             Panel::SidebarFile { path, directory } => {
                 let p_rename = path.clone();
@@ -4091,20 +4130,23 @@ impl Workbench {
                             )
                             .child(div().w(px(1.)).h(px(16.)).bg(rgb(p.edge)))
                             .when(!copy_payload.is_empty(), |d| {
+                                let copied = self.is_copied("lightbox-copy");
                                 d.child(
-                                    UiButton::new("lightbox-copy", copy_label, p)
-                                        .tone(ButtonTone::Ghost)
-                                        .scale(ButtonScale::Sm)
-                                        .icon("copy")
-                                        .on_click(cx.listener(move |s, _, w, c| {
-                                            c.write_to_clipboard(ClipboardItem::new_string(
-                                                copy_payload.clone(),
-                                            ));
-                                            s.dismiss(w, c);
-                                            s.notice =
-                                                Some(crate::i18n::t(s.prefs.language).copy.into());
-                                            c.notify();
-                                        })),
+                                    UiButton::new(
+                                        "lightbox-copy",
+                                        if copied { t.copied } else { copy_label },
+                                        p,
+                                    )
+                                    .tone(ButtonTone::Ghost)
+                                    .scale(ButtonScale::Sm)
+                                    .icon(if copied { "check" } else { "copy" })
+                                    .active(copied)
+                                    .on_click(cx.listener(move |s, _, _, c| {
+                                        c.write_to_clipboard(ClipboardItem::new_string(
+                                            copy_payload.clone(),
+                                        ));
+                                        s.mark_copied("lightbox-copy", c);
+                                    })),
                                 )
                             })
                             .when_some(copy_img_src, |d, img_src| {

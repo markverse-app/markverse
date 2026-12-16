@@ -242,17 +242,110 @@ impl ProseEngine {
     }
 
     /// Active link href at current selection, if any.
+    ///
+    /// Scans the selected range when non-empty (so selecting a link from its
+    /// very first character—such as a bare URL at the start of a heading or
+    /// paragraph where `resolve(from).marks()` is empty because `link` is
+    /// non-inclusive—still detects the link and enables "Remove link").
     pub fn active_link_href(&self) -> Option<String> {
-        let rpos = self
-            .state
-            .doc()
-            .resolve(self.state.selection().from())
-            .ok()?;
-        rpos.marks()
-            .into_iter()
-            .find(|m| m.ty().name() == "link")
-            .and_then(|m| m.attrs().get("href").cloned())
-            .and_then(|v| v.as_str().map(str::to_owned))
+        let extract_href = |marks: &[crate::rich_editor::model::Mark]| -> Option<String> {
+            marks
+                .iter()
+                .find(|m| m.ty().name() == "link")
+                .and_then(|m| m.attrs().get("href"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        };
+        let doc = self.state.doc();
+        let sel = self.state.selection();
+        if !sel.empty() {
+            let mut found = None;
+            doc.nodes_between(sel.from(), sel.to(), &mut |node, _, _, _| {
+                if found.is_some() {
+                    return false;
+                }
+                if let Some(href) = extract_href(node.marks()) {
+                    found = Some(href);
+                    return false;
+                }
+                true
+            });
+            if found.is_some() {
+                return found;
+            }
+        }
+        let rpos = doc.resolve(sel.from()).ok()?;
+        let marks = rpos.marks();
+        if let Some(href) = extract_href(&marks) {
+            return Some(href);
+        }
+        rpos.node_after().and_then(|n| extract_href(n.marks()))
+    }
+
+    /// Return `(start, end, text, href)` covering the entire contiguous link run
+    /// around the current caret or selection, so editing/unlinking never requires
+    /// manually drag-selecting the exact link boundaries.
+    pub fn active_link_info(&self) -> Option<(usize, usize, String, String)> {
+        let href = self.active_link_href()?;
+        let doc = self.state.doc();
+        let sel = self.state.selection();
+        let rpos = doc.resolve(sel.from()).ok()?;
+        if !rpos.parent().inline_content() {
+            return None;
+        }
+        let parent = rpos.parent();
+        let block_start = rpos.start(rpos.depth);
+        let mut cursor = block_start;
+        let mut run_start: Option<usize> = None;
+        let mut run_end = block_start;
+        let mut run_text = String::new();
+        let sel_from = sel.from();
+        let sel_to = sel.to();
+
+        for i in 0..parent.child_count() {
+            let child = parent.child(i);
+            let child_start = cursor;
+            let child_end = cursor + child.node_size();
+            cursor = child_end;
+
+            let matches_href = child.marks().iter().any(|m| {
+                m.ty().name() == "link"
+                    && m.attrs()
+                        .get("href")
+                        .and_then(Value::as_str)
+                        .is_some_and(|h| h == href)
+            });
+
+            if matches_href {
+                if run_start.is_none() {
+                    run_start = Some(child_start);
+                    run_text.clear();
+                }
+                run_end = child_end;
+                run_text.push_str(&child.text_content());
+            } else if let Some(rs) = run_start.take() {
+                let touches = if sel_from == sel_to {
+                    sel_from >= rs && sel_from <= run_end
+                } else {
+                    sel_from < run_end && sel_to > rs
+                };
+                if touches {
+                    return Some((rs, run_end, run_text, href));
+                }
+                run_text.clear();
+            }
+        }
+        if let Some(rs) = run_start {
+            let touches = if sel_from == sel_to {
+                sel_from >= rs && sel_from <= run_end
+            } else {
+                sel_from < run_end && sel_to > rs
+            };
+            if touches {
+                return Some((rs, run_end, run_text, href));
+            }
+        }
+        None
     }
 
     /// If `pos` sits inside an Obsidian-style `[[target]]` or `[[target|alias]]`

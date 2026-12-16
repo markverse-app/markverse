@@ -109,28 +109,33 @@ pub(in crate::desktop) fn render_prose_bubble_menu(
                 .flex()
                 .items_center()
                 .gap(px(2.))
-                .child(
+                .child({
+                    let ro_copied = writer.is_copied("bubble-ro-copy");
                     Button::new("bubble-ro-copy")
                         .cursor_pointer()
                         .ghost()
                         .h(px(26.))
                         .px(px(8.))
                         .rounded(px(6.))
-                        .text_color(rgb(bp.ink))
-                        .accessibility_label(t.copy)
+                        .text_color(rgb(if ro_copied { bp.accent } else { bp.ink }))
+                        .accessibility_label(if ro_copied { t.copied } else { t.copy })
                         .child(
                             div()
                                 .flex()
                                 .items_center()
                                 .gap(px(4.))
                                 .text_size(px(12.))
-                                .child(icon("copy").with_size(px(12.5)))
-                                .child(t.copy),
+                                .child(
+                                    icon(if ro_copied { "check" } else { "copy" })
+                                        .with_size(px(12.5)),
+                                )
+                                .child(if ro_copied { t.copied } else { t.copy }),
                         )
                         .on_click(cx.listener(|s, _, w, c| {
                             s.copy_current_selection(w, c);
-                        })),
-                )
+                            s.mark_copied("bubble-ro-copy", c);
+                        }))
+                })
                 .when(writer.ai_enabled, |d| {
                     d.child(div().w(px(1.)).h(px(16.)).mx(px(2.)).bg(rgb(bp.edge)))
                         .child(
@@ -714,6 +719,172 @@ pub(in crate::desktop) fn render_prose_bubble_menu(
 }
 
 /// Floating ghost pill following the cursor while dragging a block via `⋮⋮`.
+/// Compact inline Link Pill shown whenever the collapsed caret sits inside an
+/// existing link (matching Table / Image inline object pills: open, copy,
+/// edit inline, or 1-click unlink without manually selecting the whole link).
+pub(in crate::desktop) fn render_prose_link_pill(
+    writer: &Writer,
+    viewport: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut Context<Writer>,
+) -> Option<AnyElement> {
+    let sel = writer.prose.selection();
+    let link_info = if sel.empty()
+        && !writer.read_only
+        && !writer.suppress_bubble
+        && !writer.prose.in_code_block()
+        && writer.selected_image.is_none()
+        && writer.inline_ai.is_none()
+        && !writer.dragging
+        && writer.slash.is_none()
+        && writer.prose.preedit().is_none()
+    {
+        writer.prose.active_link_info()
+    } else {
+        None
+    };
+    let active = link_info.is_some();
+    let presence = Presence::new("prose-link-pill", active)
+        .transition(Transition::new(Duration::from_millis(if active {
+            115
+        } else {
+            75
+        })))
+        .sample(window, cx);
+    if !presence.should_render() {
+        return None;
+    }
+    let (link_start, link_end, _label, href) = link_info?;
+    let rects = writer
+        .prose_layout
+        .borrow()
+        .selection_rects(link_start, link_end);
+    let first = rects.first()?;
+    let bp = floating_palette(writer.palette);
+    let t = crate::i18n::current();
+    let pill_h = px(32.);
+    let approx_w = px(316.);
+    let left = (first.left() - viewport.left())
+        .max(px(12.))
+        .min((viewport.size.width - approx_w - px(12.)).max(px(12.)));
+    let above = first.top() - viewport.top() - pill_h - px(6.);
+    let (base_top, flipped_below) = if above >= px(8.) {
+        (above, false)
+    } else {
+        (
+            (first.bottom() - viewport.top() + px(8.))
+                .min((viewport.size.height - pill_h - px(8.)).max(px(8.))),
+            true,
+        )
+    };
+    let lift = if cx.reduce_motion() {
+        0.
+    } else {
+        let dist = (1. - presence.progress) * 4.;
+        if flipped_below { -dist } else { dist }
+    };
+    let top = base_top + px(lift);
+    let href_open = href.clone();
+    let href_copy = href.clone();
+    let href_tip = href.clone();
+
+    Some(
+        div()
+            .id("prose-link-pill")
+            .role(Role::Toolbar)
+            .aria_label(t.dlg_link_title)
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .absolute()
+            .left(left)
+            .top(top)
+            .opacity(presence.progress)
+            .h(pill_h)
+            .px(px(6.))
+            .rounded(px(9.))
+            .bg(rgb(bp.paper))
+            .border_1()
+            .border_color(rgb(bp.edge))
+            .shadow_lg()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .child(
+                Button::new("link-pill-open")
+                    .cursor_pointer()
+                    .ghost()
+                    .h(px(24.))
+                    .px(px(6.))
+                    .rounded(px(6.))
+                    .tooltip(href_tip)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .max_w(px(204.))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_color(rgb(bp.accent))
+                                    .child(icon("link").with_size(px(12.5))),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(bp.accent))
+                                    .text_ellipsis()
+                                    .child(href),
+                            ),
+                    )
+                    .on_click(cx.listener(move |_, _, _, c| {
+                        c.emit(Changed::OpenTarget(href_open.clone()));
+                    })),
+            )
+            .child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(rgb(bp.edge)))
+            .child({
+                let link_copied = writer.is_copied("link-pill-copy");
+                IconButton::new(
+                    "link-pill-copy",
+                    if link_copied { "check" } else { "copy" },
+                    if link_copied { t.copied } else { t.copy },
+                    bp,
+                )
+                .compact()
+                .active(link_copied)
+                .on_click(cx.listener(move |s, _, _, c| {
+                    c.write_to_clipboard(ClipboardItem::new_string(href_copy.clone()));
+                    s.mark_copied("link-pill-copy", c);
+                }))
+            })
+            .child(
+                IconButton::new(
+                    "link-pill-edit",
+                    "edit",
+                    crate::desktop::platform::labeled_shortcut(t.fmt_edit_link, "K"),
+                    bp,
+                )
+                .compact()
+                .on_click(cx.listener(|_, _, _, c| c.emit(Changed::Link))),
+            )
+            .child(
+                IconButton::new("link-pill-unlink", "close", t.dlg_link_remove, bp)
+                    .compact()
+                    .danger()
+                    .on_click(cx.listener(|s, _, w, c| {
+                        if s.prose.unlink_active_link() {
+                            s.after_prose_edit(w, c);
+                        }
+                    })),
+            )
+            .into_any_element(),
+    )
+}
+
 pub(in crate::desktop) fn render_block_drag_ghost(
     writer: &Writer,
     viewport: Bounds<Pixels>,

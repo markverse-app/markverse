@@ -292,6 +292,7 @@ pub struct Writer {
     pub(in crate::desktop) caret_downstream: bool,
     last_typing: Option<(std::time::Instant, u64, usize)>,
     pub(in crate::desktop) copied_code: Option<(usize, std::time::Instant)>,
+    pub(in crate::desktop) copied_badge: Option<(SharedString, std::time::Instant)>,
     pub(in crate::desktop) highlights: crate::desktop::highlight::Highlights,
     _blink: Task<()>,
 }
@@ -427,6 +428,7 @@ impl Writer {
             caret_downstream: true,
             last_typing: None,
             copied_code: None,
+            copied_badge: None,
             highlights: Default::default(),
             _blink: blink,
         };
@@ -438,10 +440,65 @@ impl Writer {
     pub fn is_prose_mode(&self) -> bool {
         !self.read_only && !self.editor.source_mode()
     }
+
+    pub(in crate::desktop) fn is_copied(&self, key: &str) -> bool {
+        self.copied_badge.as_ref().is_some_and(|(k, at)| {
+            k.as_ref() == key && at.elapsed() < std::time::Duration::from_millis(1600)
+        })
+    }
+
+    pub(in crate::desktop) fn mark_copied(
+        &mut self,
+        key: impl Into<SharedString>,
+        c: &mut Context<Self>,
+    ) {
+        let key: SharedString = key.into();
+        let now = std::time::Instant::now();
+        self.copied_badge = Some((key.clone(), now));
+        c.notify();
+        c.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(1650))
+                .await;
+            let _ = this.update(cx, |s, c| {
+                if s.copied_badge
+                    .as_ref()
+                    .is_some_and(|(k, at)| *k == key && *at == now)
+                {
+                    s.copied_badge = None;
+                    c.notify();
+                }
+            });
+        })
+        .detach();
+    }
     /// True for both Visual Writing AND Preview (Reader) modes, which share
     /// one unified `prose_view` rendering engine for zero-jump mode switching.
     pub fn uses_prose_canvas(&self) -> bool {
         !self.editor.source_mode()
+    }
+
+    /// Window-space anchor point directly below the active link or text selection
+    /// for placing inline anchored popovers (e.g. Link editor card) next to the caret.
+    pub(in crate::desktop) fn active_link_anchor_point(&self) -> Option<Point<Pixels>> {
+        if !self.is_prose_mode() {
+            return None;
+        }
+        let layout = self.prose_layout.borrow();
+        let (from, to) = if let Some((s, e, _, _)) = self.prose.active_link_info() {
+            (s, e)
+        } else {
+            let sel = self.prose.selection();
+            (sel.from(), sel.to())
+        };
+        if from < to
+            && let Some(first) = layout.selection_rects(from, to).first()
+        {
+            return Some(point(first.left(), first.bottom() + px(8.)));
+        }
+        layout
+            .caret_bounds(from)
+            .map(|r| point(r.left(), r.bottom() + px(8.)))
     }
 
     /// Cached document word/char stats and CRLF flag keyed by document revision.

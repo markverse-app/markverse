@@ -244,13 +244,16 @@ impl Workbench {
         }
         self.cancel_input(w, c);
         let writer = entity.read(c);
+        let anchor = writer.active_link_anchor_point();
         let (range, label, url, existing) = if writer.is_prose_mode() {
-            let sel = writer.prose.selection();
-            let range = sel.from()..sel.to();
-            let label = writer.prose.selected_text();
-            let url = writer.prose.active_link_href().unwrap_or_default();
-            let existing = !url.is_empty();
-            (range, label, url, existing)
+            if let Some((start, end, text, href)) = writer.prose.active_link_info() {
+                (start..end, text, href, true)
+            } else {
+                let sel = writer.prose.selection();
+                let range = sel.from()..sel.to();
+                let label = writer.prose.selected_text();
+                (range, label, String::new(), false)
+            }
         } else {
             let selection = writer.editor.document.selection();
             let mut range = selection.range();
@@ -280,7 +283,14 @@ impl Workbench {
         self.entry_value.update(c, |s, c| s.set_value(url, w, c));
         self.entry_error = None;
         self.show_panel(panel, w, c);
-        w.focus(&self.entry_value.focus_handle(c), c);
+        if let Some(pt) = anchor {
+            self.panel_anchor = pt;
+        }
+        if existing {
+            w.focus(&self.entry_label.focus_handle(c), c);
+        } else {
+            w.focus(&self.entry_value.focus_handle(c), c);
+        }
     }
     pub(in crate::desktop) fn open_code(
         &mut self,

@@ -2155,81 +2155,83 @@ impl Workbench {
 
                             // Card Action Footer
                             if proposal.complete && !proposal.markdown.is_empty() {
-                                prop_card = prop_card.child(
-                                    div()
-                                        .w_full()
-                                        .px(px(10.))
-                                        .py(px(7.))
-                                        .border_t_1()
-                                        .border_color(Hsla {
-                                            a: 0.42,
-                                            ..rgb(p.edge).into()
-                                        })
-                                        .flex()
-                                        .flex_wrap()
-                                        .items_center()
-                                        .gap(px(5.))
-                                        .when(!is_read_only && is_pending, |d| {
-                                            d.child(
-                                                UiButton::new(
-                                                    ("chat-prop-apply", turn_id),
-                                                    t.ai_proposal_apply,
-                                                    p,
-                                                )
-                                                .scale(ButtonScale::Sm)
-                                                .tone(ButtonTone::Primary)
-                                                .icon("check")
-                                                .on_click(cx.listener(move |s, _, w, c| {
-                                                    s.apply_chat_markdown(
-                                                        Some(turn_id),
-                                                        &prop_md_apply,
-                                                        true,
-                                                        apply_mode,
-                                                        w,
-                                                        c,
-                                                    );
-                                                })),
-                                            )
-                                            .child(
-                                                UiButton::new(
-                                                    ("chat-prop-reject", turn_id),
-                                                    t.ai_proposal_reject,
-                                                    p,
-                                                )
-                                                .scale(ButtonScale::Sm)
-                                                .tone(ButtonTone::Secondary)
-                                                .on_click(cx.listener(move |s, _, w, c| {
-                                                    s.reject_ai_chat_proposal(turn_id, w, c);
-                                                })),
-                                            )
-                                            .when(!turn.accepted_hunks.is_empty(), |d| {
+                                prop_card =
+                                    prop_card.child(
+                                        div()
+                                            .w_full()
+                                            .px(px(10.))
+                                            .py(px(7.))
+                                            .border_t_1()
+                                            .border_color(Hsla {
+                                                a: 0.42,
+                                                ..rgb(p.edge).into()
+                                            })
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .gap(px(5.))
+                                            .when(!is_read_only && is_pending, |d| {
                                                 d.child(
                                                     UiButton::new(
-                                                        ("chat-prop-partial-undo", turn_id),
-                                                        t.ai_proposal_undo,
+                                                        ("chat-prop-apply", turn_id),
+                                                        t.ai_proposal_apply,
+                                                        p,
+                                                    )
+                                                    .scale(ButtonScale::Sm)
+                                                    .tone(ButtonTone::Primary)
+                                                    .icon("check")
+                                                    .on_click(cx.listener(move |s, _, w, c| {
+                                                        s.apply_chat_markdown(
+                                                            Some(turn_id),
+                                                            &prop_md_apply,
+                                                            true,
+                                                            apply_mode,
+                                                            w,
+                                                            c,
+                                                        );
+                                                    })),
+                                                )
+                                                .child(
+                                                    UiButton::new(
+                                                        ("chat-prop-reject", turn_id),
+                                                        t.ai_proposal_reject,
                                                         p,
                                                     )
                                                     .scale(ButtonScale::Sm)
                                                     .tone(ButtonTone::Secondary)
-                                                    .icon("undo")
                                                     .on_click(cx.listener(move |s, _, w, c| {
-                                                        s.undo_ai_chat_apply(turn_id, w, c);
+                                                        s.reject_ai_chat_proposal(turn_id, w, c);
                                                     })),
                                                 )
-                                            })
-                                            .when(
-                                                proposal.op == DocProposalOp::ReplaceDoc,
-                                                |d| {
+                                                .when(!turn.accepted_hunks.is_empty(), |d| {
                                                     d.child(
                                                         UiButton::new(
-                                                            ("chat-prop-insert", turn_id),
-                                                            t.ai_btn_insert,
+                                                            ("chat-prop-partial-undo", turn_id),
+                                                            t.ai_proposal_undo,
                                                             p,
                                                         )
                                                         .scale(ButtonScale::Sm)
-                                                        .tone(ButtonTone::Ghost)
+                                                        .tone(ButtonTone::Secondary)
+                                                        .icon("undo")
                                                         .on_click(cx.listener(move |s, _, w, c| {
-                                                            s.apply_chat_markdown(
+                                                            s.undo_ai_chat_apply(turn_id, w, c);
+                                                        })),
+                                                    )
+                                                })
+                                                .when(
+                                                    proposal.op == DocProposalOp::ReplaceDoc,
+                                                    |d| {
+                                                        d.child(
+                                                            UiButton::new(
+                                                                ("chat-prop-insert", turn_id),
+                                                                t.ai_btn_insert,
+                                                                p,
+                                                            )
+                                                            .scale(ButtonScale::Sm)
+                                                            .tone(ButtonTone::Ghost)
+                                                            .on_click(cx.listener(
+                                                                move |s, _, w, c| {
+                                                                    s.apply_chat_markdown(
                                                                 Some(turn_id),
                                                                 &prop_md_insert,
                                                                 true,
@@ -2237,86 +2239,86 @@ impl Workbench {
                                                                 w,
                                                                 c,
                                                             );
-                                                        })),
-                                                    )
-                                                },
-                                            )
-                                        })
-                                        .when(is_applied, |d| {
-                                            d.child(
-                                                div()
-                                                    .px(px(7.))
-                                                    .py(px(3.))
-                                                    .rounded(px(6.))
-                                                    .bg(Hsla {
-                                                        a: if p.dark { 0.22 } else { 0.12 },
-                                                        ..rgb(0x10b981).into()
-                                                    })
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(4.))
-                                                    .text_size(px(11.5))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(rgb(0x10b981))
-                                                    .child(icon("check").with_size(px(11.5)))
-                                                    .child(t.ai_proposal_applied),
-                                            )
-                                            .child(
-                                                UiButton::new(
-                                                    ("chat-prop-undo", turn_id),
-                                                    t.ai_proposal_undo,
-                                                    p,
+                                                                },
+                                                            )),
+                                                        )
+                                                    },
                                                 )
-                                                .scale(ButtonScale::Sm)
-                                                .tone(ButtonTone::Secondary)
-                                                .on_click(cx.listener(move |s, _, w, c| {
-                                                    s.undo_ai_chat_apply(turn_id, w, c);
-                                                })),
-                                            )
-                                        })
-                                        .when(is_rejected, |d| {
-                                            d.child(
-                                                div()
-                                                    .px(px(7.))
-                                                    .py(px(3.))
-                                                    .rounded(px(6.))
-                                                    .bg(rgb(p.rail))
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(4.))
-                                                    .text_size(px(11.5))
-                                                    .text_color(rgb(p.muted))
-                                                    .child(icon("close").with_size(px(11.)))
-                                                    .child(t.ai_proposal_rejected),
-                                            )
+                                            })
+                                            .when(is_applied, |d| {
+                                                d.child(
+                                                    div()
+                                                        .px(px(7.))
+                                                        .py(px(3.))
+                                                        .rounded(px(6.))
+                                                        .bg(Hsla {
+                                                            a: if p.dark { 0.22 } else { 0.12 },
+                                                            ..rgb(0x10b981).into()
+                                                        })
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(px(4.))
+                                                        .text_size(px(11.5))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(rgb(0x10b981))
+                                                        .child(icon("check").with_size(px(11.5)))
+                                                        .child(t.ai_proposal_applied),
+                                                )
+                                                .child(
+                                                    UiButton::new(
+                                                        ("chat-prop-undo", turn_id),
+                                                        t.ai_proposal_undo,
+                                                        p,
+                                                    )
+                                                    .scale(ButtonScale::Sm)
+                                                    .tone(ButtonTone::Secondary)
+                                                    .on_click(cx.listener(move |s, _, w, c| {
+                                                        s.undo_ai_chat_apply(turn_id, w, c);
+                                                    })),
+                                                )
+                                            })
+                                            .when(is_rejected, |d| {
+                                                d.child(
+                                                    div()
+                                                        .px(px(7.))
+                                                        .py(px(3.))
+                                                        .rounded(px(6.))
+                                                        .bg(rgb(p.rail))
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(px(4.))
+                                                        .text_size(px(11.5))
+                                                        .text_color(rgb(p.muted))
+                                                        .child(icon("close").with_size(px(11.)))
+                                                        .child(t.ai_proposal_rejected),
+                                                )
+                                                .child(
+                                                    UiButton::new(
+                                                        ("chat-prop-restore", turn_id),
+                                                        t.ai_proposal_restore,
+                                                        p,
+                                                    )
+                                                    .scale(ButtonScale::Sm)
+                                                    .tone(ButtonTone::Ghost)
+                                                    .on_click(cx.listener(move |s, _, _, c| {
+                                                        s.ai_chat.set_proposal_status(
+                                                            turn_id,
+                                                            ProposalStatus::Pending,
+                                                        );
+                                                        s.persist_active_ai_session(true, c);
+                                                        c.notify();
+                                                    })),
+                                                )
+                                            })
                                             .child(
                                                 UiButton::new(
-                                                    ("chat-prop-restore", turn_id),
-                                                    t.ai_proposal_restore,
+                                                    ("chat-prop-note", turn_id),
+                                                    t.ai_btn_new_note,
                                                     p,
                                                 )
                                                 .scale(ButtonScale::Sm)
                                                 .tone(ButtonTone::Ghost)
-                                                .on_click(cx.listener(move |s, _, _, c| {
-                                                    s.ai_chat.set_proposal_status(
-                                                        turn_id,
-                                                        ProposalStatus::Pending,
-                                                    );
-                                                    s.persist_active_ai_session(true, c);
-                                                    c.notify();
-                                                })),
-                                            )
-                                        })
-                                        .child(
-                                            UiButton::new(
-                                                ("chat-prop-note", turn_id),
-                                                t.ai_btn_new_note,
-                                                p,
-                                            )
-                                            .scale(ButtonScale::Sm)
-                                            .tone(ButtonTone::Ghost)
-                                            .on_click(
-                                                cx.listener(move |s, _, w, c| {
+                                                .on_click(cx.listener(move |s, _, w, c| {
                                                     s.apply_chat_markdown(
                                                         None,
                                                         &prop_md_note,
@@ -2325,29 +2327,30 @@ impl Workbench {
                                                         w,
                                                         c,
                                                     );
-                                                }),
-                                            ),
-                                        )
-                                        .child(
-                                            UiButton::new(("chat-prop-copy", turn_id), t.copy, p)
+                                                })),
+                                            )
+                                            .child({
+                                                let key = format!("chat-prop-copy-{turn_id}");
+                                                let copied = self.is_copied(&key);
+                                                UiButton::new(
+                                                    ("chat-prop-copy", turn_id),
+                                                    if copied { t.copied } else { t.copy },
+                                                    p,
+                                                )
                                                 .scale(ButtonScale::Sm)
                                                 .tone(ButtonTone::Ghost)
-                                                .icon("copy")
+                                                .icon(if copied { "check" } else { "copy" })
+                                                .active(copied)
                                                 .on_click(cx.listener(move |s, _, _, c| {
                                                     c.write_to_clipboard(
                                                         ClipboardItem::new_string(
                                                             prop_md_copy.clone(),
                                                         ),
                                                     );
-                                                    s.notice = Some(
-                                                        crate::i18n::t(s.prefs.language)
-                                                            .notice_copied_ai_reply
-                                                            .into(),
-                                                    );
-                                                    c.notify();
-                                                })),
-                                        ),
-                                );
+                                                    s.mark_copied(key.clone(), c);
+                                                }))
+                                            }),
+                                    );
                             }
 
                             if is_pending && proposal.complete && self.ai_proposal_doc_mismatch() {
@@ -2409,23 +2412,27 @@ impl Workbench {
                             && !parsed.prose_before.trim().is_empty()
                         {
                             let reply_copy = parsed.prose_before.clone();
+                            let key = format!("chat-copy-{turn_id}");
+                            let copied = self.is_copied(&key);
                             card = card.child(
                                 div().pt(px(2.)).flex().items_center().gap(px(4.)).child(
-                                    UiButton::new(("chat-copy", turn_id), t.copy, p)
-                                        .scale(ButtonScale::Sm)
-                                        .tone(ButtonTone::Ghost)
-                                        .icon("copy")
-                                        .on_click(cx.listener(move |s, _, _, c| {
+                                    UiButton::new(
+                                        ("chat-copy", turn_id),
+                                        if copied { t.copied } else { t.copy },
+                                        p,
+                                    )
+                                    .scale(ButtonScale::Sm)
+                                    .tone(ButtonTone::Ghost)
+                                    .icon(if copied { "check" } else { "copy" })
+                                    .active(copied)
+                                    .on_click(cx.listener(
+                                        move |s, _, _, c| {
                                             c.write_to_clipboard(ClipboardItem::new_string(
                                                 reply_copy.clone(),
                                             ));
-                                            s.notice = Some(
-                                                crate::i18n::t(s.prefs.language)
-                                                    .notice_copied_ai_reply
-                                                    .into(),
-                                            );
-                                            c.notify();
-                                        })),
+                                            s.mark_copied(key.clone(), c);
+                                        },
+                                    )),
                                 ),
                             );
                         }
