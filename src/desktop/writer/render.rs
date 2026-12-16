@@ -482,6 +482,7 @@ impl Render for Writer {
                     s.duplicate_active_block(false, w, c)
                 }),
             )
+            .on_action(cx.listener(|s, _: &CopyPlainText, _, c| s.copy_plain_text(c)))
             .on_action(
                 cx.listener(|s, _: &PastePlainText, w, c| s.paste_from_clipboard(true, w, c)),
             )

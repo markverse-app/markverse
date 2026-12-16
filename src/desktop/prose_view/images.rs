@@ -472,7 +472,7 @@ pub(in crate::desktop) fn render_image_card(
                 )
                 .compact()
                 .quiet()
-                .active(copied)
+                .accent(copied)
                 .on_click(cx.listener(move |s, _, _, c| {
                     c.write_to_clipboard(ClipboardItem::new_string(copy_url.clone()));
                     s.mark_copied(key.clone(), c);
@@ -736,7 +736,7 @@ pub(in crate::desktop) fn render_image_card(
                         .tone(ButtonTone::Ghost)
                         .scale(ButtonScale::Sm)
                         .icon(if copied { "check" } else { "copy" })
-                        .active(copied)
+                        .accent(copied)
                         .on_click(cx.listener(move |s, _, _, c| {
                             c.write_to_clipboard(ClipboardItem::new_string(copy_url.clone()));
                             s.mark_copied(key.clone(), c);

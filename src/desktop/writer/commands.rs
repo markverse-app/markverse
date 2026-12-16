@@ -748,6 +748,50 @@ impl Writer {
             self.changed(window, cx);
         }
     }
+
+    /// Copy selection (or active block/line when empty) as plain text with Markdown syntax stripped.
+    pub(in crate::desktop) fn copy_plain_text(&mut self, cx: &mut Context<Self>) {
+        if self.uses_prose_canvas() {
+            if let Some(img_pos) = self.selected_image {
+                if let Some(text) = self.prose.block_plain_text_at(img_pos) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+                return;
+            }
+            self.prose.cancel_preedit();
+            let text = self.prose.selected_text();
+            if text.is_empty() {
+                if let Some(pos) = self.prose.active_top_block_pos()
+                    && let Some(plain) = self.prose.block_plain_text_at(pos)
+                {
+                    cx.write_to_clipboard(ClipboardItem::new_string(plain));
+                }
+                return;
+            }
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            return;
+        }
+        self.editor.cancel_composition();
+        let selection = self.editor.document.selection();
+        if selection.range().is_empty() {
+            let text = self.editor.document.source().to_owned();
+            if text.is_empty() {
+                return;
+            }
+            let head = selection.head.min(text.len());
+            let line_start = text[..head].rfind('\n').map_or(0, |i| i + 1);
+            let line_end = text[head..].find('\n').map_or(text.len(), |i| head + i);
+            let copied = text[line_start..line_end].to_owned();
+            if copied.is_empty() && line_start == line_end {
+                return;
+            }
+            cx.write_to_clipboard(ClipboardItem::new_string(copied));
+            return;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(
+            self.editor.document.source()[selection.range()].to_owned(),
+        ));
+    }
     pub(super) fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.read_only {
             return;

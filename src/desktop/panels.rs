@@ -70,12 +70,12 @@ impl Workbench {
                 let mut indices = Vec::new();
                 if readonly {
                     if has_sel {
-                        indices.push(1);
+                        indices.extend([1, 8]);
                     }
                     indices.extend([4, 9, 11]);
                 } else {
                     if has_sel {
-                        indices.extend([0, 1]);
+                        indices.extend([0, 1, 8]);
                     }
                     indices.extend([2, 3, 4, 5, 6, 7, 12, 13, 9]);
                     if self.prefs.ai.enabled && has_sel {
@@ -290,7 +290,7 @@ impl Workbench {
                     return;
                 };
                 let readonly = writer.read(c).read_only;
-                if readonly && !matches!(idx, 1 | 4 | 9 | 11) {
+                if readonly && !matches!(idx, 1 | 8 | 4 | 9 | 11) {
                     return;
                 }
                 match idx {
@@ -303,6 +303,12 @@ impl Workbench {
                     1 => {
                         self.panel = None;
                         writer.update(c, |writer, c| writer.copy_current_selection(w, c));
+                        self.focus_writer(w, c);
+                        c.notify();
+                    }
+                    8 => {
+                        self.panel = None;
+                        writer.update(c, |writer, c| writer.copy_plain_text(c));
                         self.focus_writer(w, c);
                         c.notify();
                     }
@@ -1894,6 +1900,23 @@ impl Workbench {
                                 })),
                         )
                         .child(
+                            UiMenuRow::new("ctx-copy-plain", t.ctx_copy_plain, p)
+                                .compact()
+                                .icon("paragraph")
+                                .shortcut(platform::shift_shortcut("C"))
+                                .disabled(!has_sel)
+                                .highlighted(highlighted == Some(8))
+                                .on_hover(hover_sync(8))
+                                .on_click(cx.listener(|s, _, w, c| {
+                                    s.panel = None;
+                                    if let Some(writer) = s.active_writer() {
+                                        writer.update(c, |writer, c| writer.copy_plain_text(c));
+                                    }
+                                    s.focus_writer(w, c);
+                                    c.notify();
+                                })),
+                        )
+                        .child(
                             UiMenuRow::new("ctx-select-all", t.ctx_select_all, p)
                                 .compact()
                                 .icon("outline")
@@ -1966,6 +1989,23 @@ impl Workbench {
                                         writer.update(c, |writer, c| {
                                             writer.copy_current_selection(w, c)
                                         });
+                                    }
+                                    s.focus_writer(w, c);
+                                    c.notify();
+                                })),
+                        )
+                        .child(
+                            UiMenuRow::new("ctx-copy-plain", t.ctx_copy_plain, p)
+                                .compact()
+                                .icon("paragraph")
+                                .shortcut(platform::shift_shortcut("C"))
+                                .disabled(!has_sel)
+                                .highlighted(highlighted == Some(8))
+                                .on_hover(hover_sync(8))
+                                .on_click(cx.listener(|s, _, w, c| {
+                                    s.panel = None;
+                                    if let Some(writer) = s.active_writer() {
+                                        writer.update(c, |writer, c| writer.copy_plain_text(c));
                                     }
                                     s.focus_writer(w, c);
                                     c.notify();
@@ -4140,7 +4180,7 @@ impl Workbench {
                                     .tone(ButtonTone::Ghost)
                                     .scale(ButtonScale::Sm)
                                     .icon(if copied { "check" } else { "copy" })
-                                    .active(copied)
+                                    .accent(copied)
                                     .on_click(cx.listener(move |s, _, _, c| {
                                         c.write_to_clipboard(ClipboardItem::new_string(
                                             copy_payload.clone(),

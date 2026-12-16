@@ -41,6 +41,7 @@ actions!(
         Tab,
         Escape,
         Copy,
+        CopyPlainText,
         Cut,
         Paste,
         PastePlainText,
@@ -146,6 +147,7 @@ pub fn bind(cx: &mut App) {
         // Standard Cmd editing, formatting & headings
         KeyBinding::new("cmd-a", SelectAll, Some("MarkVerseWriter")),
         KeyBinding::new("cmd-c", Copy, Some("MarkVerseWriter")),
+        KeyBinding::new("cmd-shift-c", CopyPlainText, Some("MarkVerseWriter")),
         KeyBinding::new("cmd-x", Cut, Some("MarkVerseWriter")),
         KeyBinding::new("cmd-v", Paste, Some("MarkVerseWriter")),
         KeyBinding::new("cmd-shift-v", PastePlainText, Some("MarkVerseWriter")),
@@ -198,6 +200,7 @@ pub fn bind(cx: &mut App) {
         // Standard Ctrl editing, formatting & headings
         KeyBinding::new("ctrl-a", SelectAll, Some("MarkVerseWriter")),
         KeyBinding::new("ctrl-c", Copy, Some("MarkVerseWriter")),
+        KeyBinding::new("ctrl-shift-c", CopyPlainText, Some("MarkVerseWriter")),
         KeyBinding::new("ctrl-x", Cut, Some("MarkVerseWriter")),
         KeyBinding::new("ctrl-v", Paste, Some("MarkVerseWriter")),
         KeyBinding::new("ctrl-shift-v", PastePlainText, Some("MarkVerseWriter")),

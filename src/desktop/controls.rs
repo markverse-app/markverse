@@ -18,6 +18,7 @@ pub(super) struct IconButton {
     palette: Palette,
     quiet: bool,
     active: bool,
+    accent: bool,
     danger: bool,
     disabled: bool,
     glyph_size: f32,
@@ -44,6 +45,7 @@ impl IconButton {
             palette,
             quiet: false,
             active: false,
+            accent: false,
             danger: false,
             disabled: false,
             glyph_size: 16.,
@@ -57,6 +59,11 @@ impl IconButton {
 
     pub fn active(mut self, active: bool) -> Self {
         self.active = active;
+        self
+    }
+
+    pub fn accent(mut self, accent: bool) -> Self {
+        self.accent = accent;
         self
     }
 
@@ -98,6 +105,8 @@ impl RenderOnce for IconButton {
             btn = btn
                 .bg(p.accent_soft(if p.dark { 0.24 } else { 0.13 }))
                 .text_color(rgb(p.accent));
+        } else if self.accent {
+            btn = btn.text_color(rgb(p.accent));
         } else if self.quiet {
             btn = btn.text_color(rgb(p.muted));
         } else {

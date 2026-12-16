@@ -40,6 +40,7 @@ pub(crate) struct UiButton {
     disabled: bool,
     loading: bool,
     active: bool,
+    accent: bool,
     full_width: bool,
     tooltip: Option<SharedString>,
     on_click: Option<ClickHandler>,
@@ -57,6 +58,7 @@ impl UiButton {
             disabled: false,
             loading: false,
             active: false,
+            accent: false,
             full_width: false,
             tooltip: None,
             on_click: None,
@@ -90,6 +92,11 @@ impl UiButton {
 
     pub fn active(mut self, active: bool) -> Self {
         self.active = active;
+        self
+    }
+
+    pub fn accent(mut self, accent: bool) -> Self {
+        self.accent = accent;
         self
     }
 
@@ -147,6 +154,8 @@ impl RenderOnce for UiButton {
                 .when(matches!(self.tone, ButtonTone::Secondary), |b| {
                     b.border_color(p.accent_soft(0.55))
                 });
+        } else if self.accent && matches!(self.tone, ButtonTone::Secondary | ButtonTone::Ghost) {
+            btn = btn.text_color(rgb(p.accent));
         }
 
         btn = btn.child(

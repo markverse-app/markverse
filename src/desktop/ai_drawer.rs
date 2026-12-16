@@ -2340,7 +2340,7 @@ impl Workbench {
                                                 .scale(ButtonScale::Sm)
                                                 .tone(ButtonTone::Ghost)
                                                 .icon(if copied { "check" } else { "copy" })
-                                                .active(copied)
+                                                .accent(copied)
                                                 .on_click(cx.listener(move |s, _, _, c| {
                                                     c.write_to_clipboard(
                                                         ClipboardItem::new_string(
@@ -2424,7 +2424,7 @@ impl Workbench {
                                     .scale(ButtonScale::Sm)
                                     .tone(ButtonTone::Ghost)
                                     .icon(if copied { "check" } else { "copy" })
-                                    .active(copied)
+                                    .accent(copied)
                                     .on_click(cx.listener(
                                         move |s, _, _, c| {
                                             c.write_to_clipboard(ClipboardItem::new_string(

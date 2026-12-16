@@ -993,3 +993,38 @@ fn active_link_href_and_unset_link_work_on_bare_url_at_block_start() {
     assert!(paste_eng.insert_text(" 后文"));
     assert!(!paste_eng.is_mark_active("link"));
 }
+
+#[test]
+fn copy_plain_text_strips_link_and_inline_markdown() {
+    let mut eng = ProseEngine::from_markdown(
+        "Visit [MarkVerse](https://markverse.cc) for **fast** `Markdown`.\n",
+    );
+    let plain_expected = "Visit MarkVerse for fast Markdown.";
+    assert!(eng.set_text_selection(1, 1 + plain_expected.len()));
+    assert_eq!(eng.selected_text(), plain_expected);
+    assert!(
+        eng.selected_markdown()
+            .contains("[MarkVerse](https://markverse.cc)")
+    );
+
+    let pos = eng.active_top_block_pos().expect("top block pos");
+    assert_eq!(
+        eng.block_plain_text_at(pos).as_deref(),
+        Some(plain_expected)
+    );
+}
+
+#[test]
+fn paste_plain_text_splits_paragraphs_and_prevents_autolink() {
+    let mut eng = ProseEngine::from_markdown("");
+    assert!(eng.paste_plain_text("# Heading\n**bold**\nhttps://markverse.cc"));
+    let doc = eng.state().doc();
+    assert_eq!(doc.child_count(), 3);
+    assert_eq!(doc.child(0).ty().name(), "paragraph");
+    assert_eq!(doc.child(0).text_content(), "# Heading");
+    assert_eq!(doc.child(1).ty().name(), "paragraph");
+    assert_eq!(doc.child(1).text_content(), "**bold**");
+    assert_eq!(doc.child(2).ty().name(), "paragraph");
+    assert_eq!(doc.child(2).text_content(), "https://markverse.cc");
+    assert!(!eng.is_mark_active("link"));
+}

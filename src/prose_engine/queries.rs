@@ -22,6 +22,13 @@ impl ProseEngine {
         let md = self.markdown.serialize(&temp).ok()?;
         Some(md.trim().to_owned())
     }
+
+    /// Extract plain text of the standalone block at `node_pos` (for Copy as Plain Text).
+    pub fn block_plain_text_at(&self, node_pos: usize) -> Option<String> {
+        let node = self.state.doc().node_at(node_pos)?;
+        let text = node.text_content();
+        (!text.is_empty()).then_some(text)
+    }
     /// Get the language attribute of the `codeBlock` node at `node_pos`.
     pub fn code_language_at(&self, node_pos: usize) -> Option<String> {
         let node = self.state.doc().node_at(node_pos)?;

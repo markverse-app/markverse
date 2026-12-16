@@ -270,6 +270,32 @@ impl ProseEngine {
         }
         let mut tr = self.state.tr();
         tr.set_origin(TransactionOrigin::Paste);
+        tr.set_meta(
+            crate::rich_editor::extensions::link::PREVENT_AUTOLINK,
+            Value::Bool(true),
+        );
+        if !self.in_code_block()
+            && normalized.contains('\n')
+            && let Some(para_ty) = self.state.schema().node_type("paragraph")
+        {
+            let schema = self.state.schema();
+            let mut paragraphs = Vec::new();
+            for line in normalized.split('\n') {
+                let content = if line.is_empty() {
+                    Fragment::empty()
+                } else {
+                    Fragment::from(schema.text(line, vec![]))
+                };
+                if let Ok(p) = para_ty.create_checked(None, content, vec![]) {
+                    paragraphs.push(p);
+                }
+            }
+            if !paragraphs.is_empty() {
+                let slice = Slice::new(Fragment::from(paragraphs), 1, 1);
+                tr.replace_selection(slice);
+                return self.apply(tr);
+            }
+        }
         tr.insert_text(&normalized, None, None);
         self.apply(tr)
     }

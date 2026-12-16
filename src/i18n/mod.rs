@@ -690,6 +690,7 @@ define_strings!(
     doc_info_size,
     ctx_cut,
     ctx_copy,
+    ctx_copy_plain,
     ctx_paste,
     ctx_paste_plain,
     ctx_select_all,

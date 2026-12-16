@@ -855,7 +855,7 @@ pub(in crate::desktop) fn render_prose_link_pill(
                     bp,
                 )
                 .compact()
-                .active(link_copied)
+                .accent(link_copied)
                 .on_click(cx.listener(move |s, _, _, c| {
                     c.write_to_clipboard(ClipboardItem::new_string(href_copy.clone()));
                     s.mark_copied("link-pill-copy", c);
