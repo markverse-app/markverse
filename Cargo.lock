@@ -4677,7 +4677,7 @@ dependencies = [
 
 [[package]]
 name = "markverse"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4718,7 +4718,7 @@ dependencies = [
 
 [[package]]
 name = "markverse-rich-editor"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "html5ever",
  "log",
