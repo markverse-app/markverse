@@ -28,10 +28,7 @@ pub const UI_SCALE_MAX: u8 = 17;
 /// Compute the interface monospace size (used for shortcut keycaps and small badges).
 #[inline]
 pub fn ui_mono_size(ui_scale: f32) -> f32 {
-    (ui_scale - 0.5).clamp(
-        f32::from(UI_SCALE_MIN) - 0.5,
-        f32::from(UI_SCALE_MAX) - 0.5,
-    )
+    (ui_scale - 0.5).clamp(f32::from(UI_SCALE_MIN) - 0.5, f32::from(UI_SCALE_MAX) - 0.5)
 }
 
 // ── Prose & code bounds / defaults ───────────────────────────────────────────

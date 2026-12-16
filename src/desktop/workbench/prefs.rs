@@ -183,12 +183,10 @@ impl Workbench {
         w: &mut Window,
         c: &mut Context<Self>,
     ) {
-        let next = (f32::from(self.prefs.ui_scale) + delta)
-            .round()
-            .clamp(
-                f32::from(crate::typography::UI_SCALE_MIN),
-                f32::from(crate::typography::UI_SCALE_MAX),
-            ) as u8;
+        let next = (f32::from(self.prefs.ui_scale) + delta).round().clamp(
+            f32::from(crate::typography::UI_SCALE_MIN),
+            f32::from(crate::typography::UI_SCALE_MAX),
+        ) as u8;
         if next != self.prefs.ui_scale {
             self.set_ui_scale(next, w, c);
         }
