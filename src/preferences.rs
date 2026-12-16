@@ -1394,7 +1394,9 @@ impl Preferences {
                 }
                 "ui_scale" => {
                     result.ui_scale = value.parse().map_err(io::Error::other)?;
-                    if !(12..=14).contains(&result.ui_scale) {
+                    if !(crate::typography::UI_SCALE_MIN..=crate::typography::UI_SCALE_MAX)
+                        .contains(&result.ui_scale)
+                    {
                         return Err(io::Error::other("界面字号超出范围"));
                     }
                 }

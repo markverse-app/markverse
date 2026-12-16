@@ -3769,6 +3769,15 @@ impl Render for Workbench {
             .on_action(cx.listener(|s, _: &ZoomReset, _, c| {
                 s.reset_prose_size(c);
             }))
+            .on_action(cx.listener(|s, _: &UiScaleZoomIn, w, c| {
+                s.nudge_ui_scale(1.0, w, c);
+            }))
+            .on_action(cx.listener(|s, _: &UiScaleZoomOut, w, c| {
+                s.nudge_ui_scale(-1.0, w, c);
+            }))
+            .on_action(cx.listener(|s, _: &UiScaleZoomReset, w, c| {
+                s.reset_ui_scale(w, c);
+            }))
             .on_action(cx.listener(|s, _: &ToggleShortcutsHelp, w, c| {
                 if matches!(s.panel, Some(Panel::ShortcutsHelp)) {
                     s.dismiss(w, c);
@@ -3795,6 +3804,37 @@ impl Render for Workbench {
             .on_action(cx.listener(|s, _: &Quit, w, c| {
                 s.request_app_quit(w, c);
             }))
+            // Claim `Ctrl`+wheel for interface zoom before any scroller sees it:
+            // this zero-size canvas is painted first, so its capture-phase
+            // listener runs ahead of every scroll container (prose canvas, tab
+            // strip, panels) and `stop_propagation` keeps them from scrolling
+            // while the modifier is held.
+            .child(canvas(
+                |_, _, _| {},
+                |_, _, window, _| {
+                    window.on_mouse_event(
+                        |ev: &ScrollEvent, phase, window, cx: &mut App| {
+                            if phase != DispatchPhase::Capture || !ev.modifiers.secondary(cx) {
+                                return;
+                            }
+                            // Step on wheel notches only; continuous (trackpad)
+                            // deltas would ramp the scale to its bounds instantly.
+                            let ScrollDelta::Lines(lines) = ev.delta else {
+                                return;
+                            };
+                            if !lines.y.is_finite() || lines.y == 0.0 {
+                                return;
+                            }
+                            cx.stop_propagation();
+                            if lines.y > 0.0 {
+                                window.dispatch_action(Box::new(UiScaleZoomIn), cx);
+                            } else {
+                                window.dispatch_action(Box::new(UiScaleZoomOut), cx);
+                            }
+                        },
+                    );
+                },
+            ))
             .child(self.titlebar(sidebar_w, sidebar_inner_w, chrome_opacity, window, cx))
             .child(
                 div()

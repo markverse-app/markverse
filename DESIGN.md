@@ -70,7 +70,7 @@ Use a 4 DIP spacing rhythm: 4, 8, 12, 16, 20, 24, 32 and 48. Optical corrections
 
 ## Typography
 
-Interface typography and document typography have separate roles. Appearance preferences for prose must not resize the toolbar or menus.
+Interface typography and document typography have separate roles. Appearance preferences for prose must not resize the toolbar or menus. Interface roles below are defined at the default interface scale (13 DIP, `UI_SCALE_DEFAULT` in `src/typography.rs`); the user-adjustable interface scale (11–17 DIP, also stepped by `Ctrl`+mouse wheel) resizes all interface roles together so their hierarchy stays intact.
 
 | Role | Starting target | Rules |
 | --- | --- | --- |

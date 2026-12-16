@@ -175,6 +175,27 @@ impl Workbench {
         c.notify();
         self.persist_preferences(c);
     }
+    /// Step the interface text scale by `delta` UI scale points
+    /// (one mouse-wheel notch with `Ctrl` held, or the settings stepper).
+    pub(in crate::desktop) fn nudge_ui_scale(
+        &mut self,
+        delta: f32,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        let next = (f32::from(self.prefs.ui_scale) + delta)
+            .round()
+            .clamp(
+                f32::from(crate::typography::UI_SCALE_MIN),
+                f32::from(crate::typography::UI_SCALE_MAX),
+            ) as u8;
+        if next != self.prefs.ui_scale {
+            self.set_ui_scale(next, w, c);
+        }
+    }
+    pub(in crate::desktop) fn reset_ui_scale(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        self.set_ui_scale(crate::typography::UI_SCALE_DEFAULT, w, c);
+    }
     pub(in crate::desktop) fn toggle_code_ligatures(&mut self, c: &mut Context<Self>) {
         self.prefs.code_ligatures = !self.prefs.code_ligatures;
         self.sync_writers_preferences(c);

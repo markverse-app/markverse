@@ -1258,7 +1258,10 @@ impl Palette {
         };
 
         Theme::update(cx, |t| {
-            t.font_size = px(ui_scale.clamp(12., 14.));
+            t.font_size = px(ui_scale.clamp(
+                f32::from(crate::typography::UI_SCALE_MIN),
+                f32::from(crate::typography::UI_SCALE_MAX),
+            ));
             t.font_family = ui_font;
             t.mono_font_family = mono_font;
             t.mono_font_size = px(crate::typography::ui_mono_size(ui_scale));

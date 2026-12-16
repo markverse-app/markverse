@@ -145,6 +145,9 @@ actions!(
         ZoomIn,
         ZoomOut,
         ZoomReset,
+        UiScaleZoomIn,
+        UiScaleZoomOut,
+        UiScaleZoomReset,
         ToggleShortcutsHelp
     ]
 );
@@ -213,6 +216,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-=", ZoomIn, Some("MarkVerse")),
         KeyBinding::new("cmd--", ZoomOut, Some("MarkVerse")),
         KeyBinding::new("cmd-shift-0", ZoomReset, Some("MarkVerse")),
+        KeyBinding::new("cmd-alt-0", UiScaleZoomReset, Some("MarkVerse")),
         KeyBinding::new("cmd-/", ToggleShortcutsHelp, Some("MarkVerse")),
     ]);
     #[cfg(not(target_os = "macos"))]
@@ -240,6 +244,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-=", ZoomIn, Some("MarkVerse")),
         KeyBinding::new("ctrl--", ZoomOut, Some("MarkVerse")),
         KeyBinding::new("ctrl-shift-0", ZoomReset, Some("MarkVerse")),
+        KeyBinding::new("ctrl-alt-0", UiScaleZoomReset, Some("MarkVerse")),
         KeyBinding::new("ctrl-/", ToggleShortcutsHelp, Some("MarkVerse")),
     ]);
     cx.bind_keys([

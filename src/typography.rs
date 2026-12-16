@@ -20,14 +20,18 @@ pub const BUNDLED_MATH_FAMILY: &str = "STIX Two Math";
 
 // ── UI chrome scale (decoupled from prose preferences) ───────────────────────
 
-pub const UI_SCALE_MIN: u8 = 12;
+/// Bounds for the interface text scale (also driven by `Ctrl`+mouse wheel).
+pub const UI_SCALE_MIN: u8 = 11;
 pub const UI_SCALE_DEFAULT: u8 = 13;
-pub const UI_SCALE_MAX: u8 = 14;
+pub const UI_SCALE_MAX: u8 = 17;
 
 /// Compute the interface monospace size (used for shortcut keycaps and small badges).
 #[inline]
 pub fn ui_mono_size(ui_scale: f32) -> f32 {
-    (ui_scale - 0.5).clamp(11.0, 14.0)
+    (ui_scale - 0.5).clamp(
+        f32::from(UI_SCALE_MIN) - 0.5,
+        f32::from(UI_SCALE_MAX) - 0.5,
+    )
 }
 
 // ── Prose & code bounds / defaults ───────────────────────────────────────────

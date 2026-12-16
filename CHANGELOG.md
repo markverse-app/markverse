@@ -16,6 +16,7 @@
 
 ## Unreleased
 
+- Add `Ctrl`+mouse-wheel interface zoom: the whole chrome text scale (`ui_scale`, now 11–17 px) steps per wheel notch from any surface — the capture-phase root listener claims the gesture before content scrollers — with `Ctrl`+`Alt`+`0` restoring the default; the Settings row switches to a numeric stepper so out-of-band values stay visible (closes #84).
 - Ship a drag-to-Applications macOS `.dmg` installer with an `/Applications` shortcut, Retina Paper Light background guide and deterministic Finder layout; sync bundle versions from `Cargo.toml`, ad-hoc sign the bundle and keep the `.zip` archive root compatible with in-app updates.
 - Fix P0/P1 issues in UTF-8 Markdown parsing, IME preedit lifecycle, table editing, updater asset/URL verification and rollback, multi-window Quit/single-instance IPC, Windows installer defaults and CI release/CNB sync.
 - Fix the duplicate hover binding that crashed View → Recent menu rows with tooltips, and open Appearance directly from its button or shortcut instead of reusing the last settings tab.

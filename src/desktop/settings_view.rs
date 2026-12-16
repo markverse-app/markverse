@@ -1185,19 +1185,18 @@ impl Workbench {
                                 t.set_ui_scale,
                                 t.set_ui_scale_desc,
                                 fp,
-                                UiSegmented::render(
-                                    "ui-scale",
-                                    &[
-                                        (t.set_scale_compact, 12u8),
-                                        (t.set_scale_default, 13u8),
-                                        (t.set_scale_comfortable, 14u8),
-                                    ],
-                                    self.prefs.ui_scale,
+                                UiStepper::new(
+                                    "ui-smaller",
+                                    "ui-larger",
+                                    format!("{} px", self.prefs.ui_scale),
+                                    t.set_dec_ui_size,
+                                    t.set_inc_ui_size,
+                                    self.prefs.ui_scale > crate::typography::UI_SCALE_MIN,
+                                    self.prefs.ui_scale < crate::typography::UI_SCALE_MAX,
                                     fp,
-                                    |s, val, w, c| s.set_ui_scale(val, w, c),
-                                    window,
-                                    cx,
-                                ),
+                                )
+                                .on_dec(cx.listener(|s, _, w, c| s.nudge_ui_scale(-1.0, w, c)))
+                                .on_inc(cx.listener(|s, _, w, c| s.nudge_ui_scale(1.0, w, c))),
                             ))
                             .child(
                                 setting_row(
