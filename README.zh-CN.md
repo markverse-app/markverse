@@ -23,6 +23,9 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-52525b.svg" alt="MIT 许可证" /></a>
   <img src="https://img.shields.io/badge/macOS%20%7C%20Windows%20%7C%20Linux-52525b.svg" alt="支持平台" />
   <a href="https://cnb.cool/xddcode/markverse"><img src="https://img.shields.io/badge/CNB-国内镜像-d16441.svg" alt="CNB 国内镜像" /></a>
+</p>
+
+<p>
   <a href="https://atomgit.com/markverse-app/markverse"><img src="https://atomgit.com/markverse-app/markverse/star/new_badge.svg" alt="AtomGitStars" /></a>
 </p>
 
