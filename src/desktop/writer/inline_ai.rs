@@ -231,6 +231,17 @@ impl Writer {
                             format!("{base}{spoken}")
                         }
                     };
+                    let end_pos = |text: &str| {
+                        let mut line = 0u32;
+                        let mut tail = text;
+                        for (i, ch) in text.char_indices() {
+                            if ch == '\n' {
+                                line += 1;
+                                tail = &text[i + 1..];
+                            }
+                        }
+                        gpui_kit::component::input::Position::new(line, tail.chars().count() as u32)
+                    };
                     match ev {
                         SpeechEvent::Started => {
                             s.inline_ai_speech_base = s
@@ -242,24 +253,35 @@ impl Writer {
                         }
                         SpeechEvent::Partial(text) => {
                             let merged = merge(&s.inline_ai_speech_base, text.as_ref());
+                            let pos = end_pos(&merged);
                             if let Some(input) = &s.inline_ai_prompt {
-                                input.update(c, |st, c| st.set_value(&merged, w, c));
+                                input.update(c, |st, c| {
+                                    st.set_value(&merged, w, c);
+                                    st.set_cursor_position(pos, w, c);
+                                });
                             }
                             c.notify();
                         }
                         SpeechEvent::Final(text) => {
                             let base = std::mem::take(&mut s.inline_ai_speech_base);
                             let merged = merge(&base, text.as_ref());
+                            let pos = end_pos(&merged);
                             if let Some(input) = &s.inline_ai_prompt {
-                                input.update(c, |st, c| st.set_value(&merged, w, c));
-                                w.focus(&input.focus_handle(c), c);
+                                input.update(c, |st, c| {
+                                    st.set_value(&merged, w, c);
+                                    st.set_cursor_position(pos, w, c);
+                                });
                             }
                             c.notify();
                         }
                         SpeechEvent::Cancelled => {
                             let base = std::mem::take(&mut s.inline_ai_speech_base);
+                            let pos = end_pos(&base);
                             if let Some(input) = &s.inline_ai_prompt {
-                                input.update(c, |st, c| st.set_value(&base, w, c));
+                                input.update(c, |st, c| {
+                                    st.set_value(&base, w, c);
+                                    st.set_cursor_position(pos, w, c);
+                                });
                             }
                             c.notify();
                         }

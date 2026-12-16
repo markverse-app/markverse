@@ -1093,6 +1093,17 @@ impl Workbench {
                             format!("{base}{spoken}")
                         }
                     };
+                    let end_pos = |text: &str| {
+                        let mut line = 0u32;
+                        let mut tail = text;
+                        for (i, ch) in text.char_indices() {
+                            if ch == '\n' {
+                                line += 1;
+                                tail = &text[i + 1..];
+                            }
+                        }
+                        gpui_kit::component::input::Position::new(line, tail.chars().count() as u32)
+                    };
                     match event {
                         SpeechEvent::Started => {
                             s.ai_speech_base = s.ai_chat_input.read(c).value().to_string();
@@ -1100,21 +1111,30 @@ impl Workbench {
                         }
                         SpeechEvent::Partial(text) => {
                             let merged = merge(&s.ai_speech_base, text.as_ref());
-                            s.ai_chat_input
-                                .update(c, |st, c| st.set_value(&merged, w, c));
+                            let pos = end_pos(&merged);
+                            s.ai_chat_input.update(c, |st, c| {
+                                st.set_value(&merged, w, c);
+                                st.set_cursor_position(pos, w, c);
+                            });
                             c.notify();
                         }
                         SpeechEvent::Final(text) => {
                             let base = std::mem::take(&mut s.ai_speech_base);
                             let merged = merge(&base, text.as_ref());
-                            s.ai_chat_input
-                                .update(c, |st, c| st.set_value(&merged, w, c));
-                            w.focus(&s.ai_chat_input.focus_handle(c), c);
+                            let pos = end_pos(&merged);
+                            s.ai_chat_input.update(c, |st, c| {
+                                st.set_value(&merged, w, c);
+                                st.set_cursor_position(pos, w, c);
+                            });
                             c.notify();
                         }
                         SpeechEvent::Cancelled => {
                             let base = std::mem::take(&mut s.ai_speech_base);
-                            s.ai_chat_input.update(c, |st, c| st.set_value(&base, w, c));
+                            let pos = end_pos(&base);
+                            s.ai_chat_input.update(c, |st, c| {
+                                st.set_value(&base, w, c);
+                                st.set_cursor_position(pos, w, c);
+                            });
                             c.notify();
                         }
                         SpeechEvent::Error(err) => {
