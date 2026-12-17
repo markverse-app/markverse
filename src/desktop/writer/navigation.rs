@@ -89,11 +89,16 @@ impl Writer {
             };
             if let Some((target, downstream, x)) = moved {
                 self.caret_downstream = downstream;
+                let prev_rev = self.prose.committed_revision();
                 self.prose
                     .set_text_selection(if extend { anchor } else { target }, target);
-                self.prose_overlay_dirty = true;
-                self.changed(window, cx);
                 self.preferred_x = Some(x);
+                if self.prose.committed_revision() != prev_rev {
+                    self.after_prose_edit(window, cx);
+                } else {
+                    self.prose_overlay_dirty = true;
+                    self.changed(window, cx);
+                }
                 return;
             }
             self.changed(window, cx);
@@ -135,6 +140,7 @@ impl Writer {
         self.caret_placed = true;
         self.caret_downstream = !end;
         if self.is_prose_mode() {
+            let prev_rev = self.prose.committed_revision();
             if whole {
                 self.prose.cancel_preedit();
                 let anchor = self.prose.selection().anchor();
@@ -145,8 +151,12 @@ impl Writer {
             } else {
                 self.prose.move_line_edge(end, extend);
             }
-            self.prose_overlay_dirty = true;
-            self.changed(window, cx);
+            if self.prose.committed_revision() != prev_rev {
+                self.after_prose_edit(window, cx);
+            } else {
+                self.prose_overlay_dirty = true;
+                self.changed(window, cx);
+            }
             return;
         }
         self.editor.cancel_composition();
@@ -297,7 +307,15 @@ impl Writer {
                     if self.dragging {
                         self.drag_anchor = Some(anchor);
                     }
+                    let prev_rev = self.prose.committed_revision();
                     self.prose.set_text_selection(anchor, pos);
+                    if self.prose.committed_revision() != prev_rev {
+                        if self.dragging {
+                            self.drag_anchor = Some(self.prose.selection().anchor());
+                        }
+                        self.after_prose_edit(window, cx);
+                        return;
+                    }
                     if self.read_only || event.modifiers.control || event.modifiers.platform {
                         let open_target = if let Some(href) = self.prose.active_link_href() {
                             if href.starts_with("https://") || href.starts_with("http://") {
@@ -407,7 +425,15 @@ impl Writer {
                     let anchor = self
                         .drag_anchor
                         .unwrap_or_else(|| self.prose.selection_anchor_pos());
+                    let prev_rev = self.prose.committed_revision();
                     self.prose.set_text_selection(anchor, pos);
+                    if self.prose.committed_revision() != prev_rev {
+                        if self.dragging {
+                            self.drag_anchor = Some(self.prose.selection().anchor());
+                        }
+                        self.after_prose_edit(window, cx);
+                        return;
+                    }
                     self.prose_overlay_dirty = true;
                     self.changed(window, cx);
                 }

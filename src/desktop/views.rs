@@ -1718,9 +1718,11 @@ impl Workbench {
                     ..rgb(p.edge).into()
                 })
         };
+        let show_folder_section = self.folder.is_some() || self.loading;
         let mut entries = div()
             .id("navigation-list")
-            .size_full()
+            .w_full()
+            .when(show_folder_section, |d| d.h_full())
             .overflow_y_scroll()
             .track_scroll(&self.sidebar_scroll)
             .px(px(8.))
@@ -1754,86 +1756,90 @@ impl Workbench {
             .collect();
         let show_open_section = !standalone_open_tabs.is_empty();
         if show_open_section {
-            entries =
-                entries.child(
+            let open_doc_tip =
+                platform::labeled_shortcut(crate::i18n::t(self.prefs.language).open_doc, "O");
+            entries = entries.child(
+                div().h(px(26.)).px(px(4.)).flex().items_center().child(
                     div()
-                        .h(px(26.))
+                        .id("sec-open-toggle")
+                        .group("sec-open-hdr")
+                        .relative()
+                        .w_full()
+                        .h(px(24.))
                         .px(px(4.))
+                        .rounded(px(5.))
+                        .cursor_pointer()
                         .flex()
                         .items_center()
-                        .justify_between()
+                        .gap(px(5.))
+                        .text_size(px(ui - 1.5))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(Hsla {
+                            a: 0.76,
+                            ..rgb(p.muted).into()
+                        })
+                        .hover(move |s| s.bg(rgb(p.hover)))
+                        .on_click(cx.listener(|s, _, _, c| {
+                            s.sec_open_collapsed = !s.sec_open_collapsed;
+                            c.notify();
+                        }))
                         .child(
-                            Button::new("sec-open-toggle")
-                                .ghost()
-                                .cursor_pointer()
-                                .flex_1()
-                                .min_w_0()
-                                .h(px(24.))
-                                .px(px(4.))
-                                .rounded(px(5.))
-                                .justify_start()
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .min_w_0()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(5.))
-                                        .text_size(px(ui - 1.5))
-                                        .font_weight(FontWeight::NORMAL)
-                                        .text_color(Hsla {
-                                            a: 0.76,
-                                            ..rgb(p.muted).into()
-                                        })
-                                        .child(
-                                            div()
-                                                .size(px(14.))
-                                                .flex_shrink_0()
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .child(SpringChevron::new(
-                                                    "sec-open-chev",
-                                                    !self.sec_open_collapsed,
-                                                    px(12.),
-                                                )),
-                                        )
-                                        .child(div().flex_shrink_0().child(
-                                            crate::i18n::t(self.prefs.language).sidebar_opened,
-                                        ))
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .text_size(px(ui - 2.5))
-                                                .text_color(Hsla {
-                                                    a: 0.58,
-                                                    ..rgb(p.muted).into()
-                                                })
-                                                .child(format!("{}", standalone_open_tabs.len())),
-                                        ),
-                                )
-                                .on_click(cx.listener(|s, _, _, c| {
-                                    s.sec_open_collapsed = !s.sec_open_collapsed;
-                                    c.notify();
-                                })),
+                            div()
+                                .size(px(14.))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(SpringChevron::new(
+                                    "sec-open-chev",
+                                    !self.sec_open_collapsed,
+                                    px(12.),
+                                )),
                         )
                         .child(
-                            button(
-                                "open-file",
-                                "file",
-                                platform::labeled_shortcut(
-                                    crate::i18n::t(self.prefs.language).open_doc,
-                                    "O",
-                                ),
-                                p,
-                                cx,
-                            )
-                            .compact()
-                            .quiet()
-                            .on_click(cx.listener(|s, _, w, c| s.prompt_open(false, w, c))),
+                            div()
+                                .flex_shrink_0()
+                                .child(crate::i18n::t(self.prefs.language).sidebar_opened),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(ui - 2.5))
+                                .text_color(Hsla {
+                                    a: 0.58,
+                                    ..rgb(p.muted).into()
+                                })
+                                .child(format!("{}", standalone_open_tabs.len())),
+                        )
+                        .child(
+                            div()
+                                .id("open-file")
+                                .absolute()
+                                .right(px(2.))
+                                .size(px(20.))
+                                .rounded(px(5.))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_color(rgb(p.muted))
+                                .opacity(0.)
+                                .group_hover("sec-open-hdr", |s| s.opacity(1.))
+                                .hover(move |s| s.bg(rgb(p.pressed)).text_color(rgb(p.ink)))
+                                .tooltip(move |w, c| {
+                                    gpui_kit::component::tooltip::Tooltip::new(open_doc_tip.clone())
+                                        .build(w, c)
+                                })
+                                .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                                .on_click(cx.listener(|s, _, w, c| {
+                                    c.stop_propagation();
+                                    s.prompt_open(false, w, c);
+                                }))
+                                .child(icon("file").with_size(px(12.))),
                         ),
-                );
+                ),
+            );
             let mut open_list = div().w_full().flex().flex_col().gap(px(2.));
             for index in standalone_open_tabs {
                 let tab = &self.tabs[index];
@@ -1937,212 +1943,291 @@ impl Workbench {
             );
         }
 
-        // ── Section 2: 本地目录 (Workspace Folder Tree) ─────────────────────
-        let folder_label = self
-            .folder
-            .as_ref()
-            .and_then(|f| f.file_name())
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| {
-                crate::i18n::t(self.prefs.language)
-                    .sidebar_local_folder
-                    .into()
-            });
-        if show_open_section {
-            entries = entries.child(section_divider(p));
-        }
-        entries = entries.child(
-            div()
-                .h(px(26.))
-                .px(px(4.))
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    Button::new("sec-folder-toggle")
-                        .ghost()
-                        .cursor_pointer()
-                        .flex_1()
-                        .min_w_0()
+        // ── Section 2: 本地目录 (Workspace Folder Tree, hidden when no folder is open) ──
+        if show_folder_section {
+            let folder_label = self
+                .folder
+                .as_ref()
+                .and_then(|f| f.file_name())
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| {
+                    crate::i18n::t(self.prefs.language)
+                        .sidebar_local_folder
+                        .into()
+                });
+            if show_open_section {
+                entries = entries.child(section_divider(p));
+            }
+            let hdr_t = crate::i18n::t(self.prefs.language);
+            let has_folder = self.folder.is_some();
+            let is_loading = self.loading;
+            let new_note_tip = hdr_t.new_note_here;
+            let refresh_tip = hdr_t.refresh_folder;
+            let close_folder_tip = hdr_t.close_folder;
+            entries = entries.child(
+                div().h(px(26.)).px(px(4.)).flex().items_center().child(
+                    div()
+                        .id("sec-folder-toggle")
+                        .group("sec-folder-hdr")
+                        .relative()
+                        .w_full()
                         .h(px(24.))
                         .px(px(4.))
                         .rounded(px(5.))
-                        .justify_start()
-                        .child(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap(px(5.))
-                                .text_size(px(ui - 1.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(Hsla {
-                                    a: 0.84,
-                                    ..rgb(p.muted).into()
-                                })
-                                .child(
-                                    div()
-                                        .size(px(14.))
-                                        .flex_shrink_0()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .child(SpringChevron::new(
-                                            "sec-folder-chev",
-                                            !self.sec_folder_collapsed,
-                                            px(12.),
-                                        )),
-                                )
-                                .child(icon("folder").with_size(px(13.5)).flex_shrink_0())
-                                .child(
-                                    div().flex_1().min_w_0().text_ellipsis().child(folder_label),
-                                ),
-                        )
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .text_size(px(ui - 1.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(Hsla {
+                            a: 0.84,
+                            ..rgb(p.muted).into()
+                        })
+                        .hover(move |s| s.bg(rgb(p.hover)))
                         .on_click(cx.listener(|s, _, _, c| {
                             s.sec_folder_collapsed = !s.sec_folder_collapsed;
                             c.notify();
-                        })),
-                )
-                .when(self.folder.is_some(), |d| {
-                    d.child(
-                        button(
-                            "new-folder-file",
-                            "plus",
-                            crate::i18n::t(self.prefs.language).new_note_here,
-                            p,
-                            cx,
+                        }))
+                        .child(
+                            div()
+                                .size(px(14.))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(SpringChevron::new(
+                                    "sec-folder-chev",
+                                    !self.sec_folder_collapsed,
+                                    px(12.),
+                                )),
                         )
-                        .compact()
-                        .quiet()
-                        .on_click(cx.listener(|s, _, w, c| s.open_new_file(w, c))),
-                    )
-                    .child(
-                        button(
-                            "refresh-folder",
-                            "refresh",
-                            crate::i18n::t(self.prefs.language).refresh_folder,
-                            p,
-                            cx,
+                        .child(icon("folder").with_size(px(13.5)).flex_shrink_0())
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(folder_label),
                         )
-                        .compact()
-                        .quiet()
-                        .disabled(self.loading)
-                        .on_click(cx.listener(|s, _, w, c| {
-                            if let Some(path) = s.folder.clone() {
-                                s.load_folder(path, w, c);
-                            }
-                        })),
-                    )
-                }),
-        );
-        let mut folder_body = div().w_full().flex().flex_col();
-        if self.loading {
-            folder_body = folder_body.child(div().pl(px(20.)).pr(px(10.)).py(px(6.)).child(
-                UiLoading::inline(crate::i18n::t(self.prefs.language).loading_folder, p),
-            ));
-        } else if self.files.is_empty() {
-            folder_body = folder_body.child(
-                div()
-                    .pl(px(20.))
-                    .pr(px(10.))
-                    .py(px(8.))
-                    .text_size(px(12.))
-                    .text_color(Hsla {
-                        a: 0.74,
-                        ..rgb(p.muted).into()
-                    })
-                    .child(if self.folder.is_some() {
-                        crate::i18n::t(self.prefs.language).folder_empty_md
-                    } else {
-                        crate::i18n::t(self.prefs.language).folder_empty_hint
-                    }),
+                        .when(has_folder, |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .right(px(2.))
+                                    .top(px(2.))
+                                    .bottom(px(2.))
+                                    .pl(px(6.))
+                                    .rounded_r(px(5.))
+                                    .bg(rgb(p.hover))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(1.))
+                                    .opacity(0.)
+                                    .group_hover("sec-folder-hdr", |s| s.opacity(1.))
+                                    .child(
+                                        div()
+                                            .id("new-folder-file")
+                                            .size(px(20.))
+                                            .rounded(px(5.))
+                                            .cursor_pointer()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_color(rgb(p.muted))
+                                            .hover(move |s| {
+                                                s.bg(rgb(p.pressed)).text_color(rgb(p.ink))
+                                            })
+                                            .tooltip(move |w, c| {
+                                                gpui_kit::component::tooltip::Tooltip::new(
+                                                    new_note_tip,
+                                                )
+                                                .build(w, c)
+                                            })
+                                            .on_mouse_down(MouseButton::Left, |_, _, c| {
+                                                c.stop_propagation()
+                                            })
+                                            .on_click(cx.listener(|s, _, w, c| {
+                                                c.stop_propagation();
+                                                s.open_new_file(w, c);
+                                            }))
+                                            .child(icon("plus").with_size(px(12.))),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("refresh-folder")
+                                            .size(px(20.))
+                                            .rounded(px(5.))
+                                            .when(!is_loading, |d| d.cursor_pointer())
+                                            .when(is_loading, |d| d.opacity(0.45))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_color(rgb(p.muted))
+                                            .when(!is_loading, |d| {
+                                                d.hover(move |s| {
+                                                    s.bg(rgb(p.pressed)).text_color(rgb(p.ink))
+                                                })
+                                            })
+                                            .tooltip(move |w, c| {
+                                                gpui_kit::component::tooltip::Tooltip::new(
+                                                    refresh_tip,
+                                                )
+                                                .build(w, c)
+                                            })
+                                            .on_mouse_down(MouseButton::Left, |_, _, c| {
+                                                c.stop_propagation()
+                                            })
+                                            .on_click(cx.listener(|s, _, w, c| {
+                                                c.stop_propagation();
+                                                if !s.loading
+                                                    && let Some(path) = s.folder.clone()
+                                                {
+                                                    s.load_folder(path, w, c);
+                                                }
+                                            }))
+                                            .child(icon("refresh").with_size(px(12.))),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("close-folder")
+                                            .size(px(20.))
+                                            .rounded(px(5.))
+                                            .cursor_pointer()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_color(rgb(p.muted))
+                                            .hover(move |s| {
+                                                s.bg(rgb(p.pressed)).text_color(rgb(p.ink))
+                                            })
+                                            .tooltip(move |w, c| {
+                                                gpui_kit::component::tooltip::Tooltip::new(
+                                                    close_folder_tip,
+                                                )
+                                                .build(w, c)
+                                            })
+                                            .on_mouse_down(MouseButton::Left, |_, _, c| {
+                                                c.stop_propagation()
+                                            })
+                                            .on_click(cx.listener(|s, _, _, c| {
+                                                c.stop_propagation();
+                                                s.close_folder(c);
+                                            }))
+                                            .child(icon("close").with_size(px(11.))),
+                                    ),
+                            )
+                        }),
+                ),
             );
-        }
-        const TREE_NESTED_BASE_PL: f32 = 22.0;
-        const TREE_FLAT_BASE_PL: f32 = 27.0;
-        const TREE_DEPTH_STEP: f32 = 16.0;
-        let has_subfolders = self.files.iter().any(|f| f.directory);
-        let base_pl = if has_subfolders {
-            TREE_NESTED_BASE_PL
-        } else {
-            TREE_FLAT_BASE_PL
-        };
-        let depth_step = TREE_DEPTH_STEP;
-        let mut visible_pos = 0usize;
-        let tree_children = if query.is_empty() {
-            self.build_folder_tree_nodes(
-                0..self.files.len(),
-                false,
-                &mut visible_pos,
-                has_subfolders,
-                base_pl,
-                depth_step,
-                active_path_key.as_deref(),
-                inactive_label_fg,
-                ui,
-                p,
-                cx,
-            )
-        } else {
-            let mut filtered = Vec::new();
-            for (index, file) in self.files.iter().enumerate() {
-                let rel = self
-                    .folder
-                    .as_ref()
-                    .and_then(|root| file.path.strip_prefix(root).ok())
-                    .unwrap_or(&file.path);
-                if !rel.to_string_lossy().to_lowercase().contains(&query) {
-                    continue;
-                }
-                let cur_vis_pos = visible_pos;
-                visible_pos += 1;
-                filtered.push(
-                    self.render_folder_tree_row(
-                        index,
-                        Some(cur_vis_pos),
-                        has_subfolders,
-                        false,
-                        base_pl,
-                        depth_step,
-                        active_path_key.as_deref(),
-                        inactive_label_fg,
-                        ui,
-                        p,
-                        cx,
-                    )
-                    .into_any_element(),
+            let mut folder_body = div().w_full().flex().flex_col();
+            if self.loading {
+                folder_body = folder_body.child(div().pl(px(20.)).pr(px(10.)).py(px(6.)).child(
+                    UiLoading::inline(crate::i18n::t(self.prefs.language).loading_folder, p),
+                ));
+            } else if self.files.is_empty() {
+                let t = crate::i18n::t(self.prefs.language);
+                folder_body = folder_body.child(
+                    div()
+                        .w_full()
+                        .pl(px(27.))
+                        .pr(px(10.))
+                        .py(px(6.))
+                        .text_size(px(11.5))
+                        .text_color(Hsla {
+                            a: 0.62,
+                            ..rgb(p.muted).into()
+                        })
+                        .child(t.folder_empty_md),
                 );
             }
-            filtered
-        };
-        let tree_list = div()
-            .id("sidebar-folder-tree")
-            .role(Role::Tree)
-            .aria_label(crate::i18n::t(self.prefs.language).folder_tree_aria)
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .children(tree_children);
-        folder_body = folder_body.child(tree_list);
-        if self.files.len() >= 2000 {
-            folder_body = folder_body.child(
-                div()
-                    .px(px(14.))
-                    .py(px(6.))
-                    .text_size(px(11.))
-                    .text_color(rgb(p.muted))
-                    .child(crate::i18n::t(self.prefs.language).folder_truncated_hint),
+            const TREE_NESTED_BASE_PL: f32 = 22.0;
+            const TREE_FLAT_BASE_PL: f32 = 27.0;
+            const TREE_DEPTH_STEP: f32 = 16.0;
+            let has_subfolders = self.files.iter().any(|f| f.directory);
+            let base_pl = if has_subfolders {
+                TREE_NESTED_BASE_PL
+            } else {
+                TREE_FLAT_BASE_PL
+            };
+            let depth_step = TREE_DEPTH_STEP;
+            let mut visible_pos = 0usize;
+            let tree_children = if query.is_empty() {
+                self.build_folder_tree_nodes(
+                    0..self.files.len(),
+                    false,
+                    &mut visible_pos,
+                    has_subfolders,
+                    base_pl,
+                    depth_step,
+                    active_path_key.as_deref(),
+                    inactive_label_fg,
+                    ui,
+                    p,
+                    cx,
+                )
+            } else {
+                let mut filtered = Vec::new();
+                for (index, file) in self.files.iter().enumerate() {
+                    let rel = self
+                        .folder
+                        .as_ref()
+                        .and_then(|root| file.path.strip_prefix(root).ok())
+                        .unwrap_or(&file.path);
+                    if !rel.to_string_lossy().to_lowercase().contains(&query) {
+                        continue;
+                    }
+                    let cur_vis_pos = visible_pos;
+                    visible_pos += 1;
+                    filtered.push(
+                        self.render_folder_tree_row(
+                            index,
+                            Some(cur_vis_pos),
+                            has_subfolders,
+                            false,
+                            base_pl,
+                            depth_step,
+                            active_path_key.as_deref(),
+                            inactive_label_fg,
+                            ui,
+                            p,
+                            cx,
+                        )
+                        .into_any_element(),
+                    );
+                }
+                filtered
+            };
+            let tree_list = div()
+                .id("sidebar-folder-tree")
+                .role(Role::Tree)
+                .aria_label(crate::i18n::t(self.prefs.language).folder_tree_aria)
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .children(tree_children);
+            folder_body = folder_body.child(tree_list);
+            if self.files.len() >= 2000 {
+                folder_body = folder_body.child(
+                    div()
+                        .px(px(14.))
+                        .py(px(6.))
+                        .text_size(px(11.))
+                        .text_color(rgb(p.muted))
+                        .child(crate::i18n::t(self.prefs.language).folder_truncated_hint),
+                );
+            }
+            entries = entries.child(
+                Collapsible::new()
+                    .w_full()
+                    .open(!self.sec_folder_collapsed)
+                    .motion_id("sec-folder-reveal")
+                    .content(folder_body),
             );
         }
-        entries = entries.child(
-            Collapsible::new()
-                .w_full()
-                .open(!self.sec_folder_collapsed)
-                .motion_id("sec-folder-reveal")
-                .content(folder_body),
-        );
 
         // ── Section 3: 最近浏览 (Recent Documents, collapsed by default) ─────
         let recent_unopened: Vec<String> = self
@@ -2159,65 +2244,92 @@ impl Workbench {
             .take(8)
             .cloned()
             .collect();
-        if !recent_unopened.is_empty() {
-            entries = entries.child(section_divider(p)).child(
+        let has_recent_section = !recent_unopened.is_empty();
+        if has_recent_section {
+            let clear_recent_tip = crate::i18n::t(self.prefs.language).clear_recent_history;
+            if show_open_section || show_folder_section {
+                entries = entries.child(section_divider(p));
+            }
+            entries = entries.child(
                 div().h(px(26.)).px(px(4.)).flex().items_center().child(
-                    Button::new("sec-recent-toggle")
-                        .ghost()
-                        .cursor_pointer()
-                        .flex_1()
-                        .min_w_0()
+                    div()
+                        .id("sec-recent-toggle")
+                        .group("sec-recent-hdr")
+                        .relative()
+                        .w_full()
                         .h(px(24.))
                         .px(px(4.))
                         .rounded(px(5.))
-                        .justify_start()
-                        .child(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap(px(5.))
-                                .text_size(px(ui - 1.5))
-                                .font_weight(FontWeight::NORMAL)
-                                .text_color(Hsla {
-                                    a: 0.76,
-                                    ..rgb(p.muted).into()
-                                })
-                                .child(
-                                    div()
-                                        .size(px(14.))
-                                        .flex_shrink_0()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .child(SpringChevron::new(
-                                            "sec-recent-chev",
-                                            !self.sec_recent_collapsed,
-                                            px(12.),
-                                        )),
-                                )
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .child(crate::i18n::t(self.prefs.language).sidebar_recent),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_size(px(ui - 2.5))
-                                        .text_color(Hsla {
-                                            a: 0.58,
-                                            ..rgb(p.muted).into()
-                                        })
-                                        .child(format!("{}", recent_unopened.len())),
-                                ),
-                        )
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .text_size(px(ui - 1.5))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(Hsla {
+                            a: 0.76,
+                            ..rgb(p.muted).into()
+                        })
+                        .hover(move |s| s.bg(rgb(p.hover)))
                         .on_click(cx.listener(|s, _, _, c| {
                             s.sec_recent_collapsed = !s.sec_recent_collapsed;
                             c.notify();
-                        })),
+                        }))
+                        .child(
+                            div()
+                                .size(px(14.))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(SpringChevron::new(
+                                    "sec-recent-chev",
+                                    !self.sec_recent_collapsed,
+                                    px(12.),
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .child(crate::i18n::t(self.prefs.language).sidebar_recent),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(ui - 2.5))
+                                .text_color(Hsla {
+                                    a: 0.58,
+                                    ..rgb(p.muted).into()
+                                })
+                                .child(format!("{}", recent_unopened.len())),
+                        )
+                        .child(
+                            div()
+                                .id("clear-recent-history")
+                                .absolute()
+                                .right(px(2.))
+                                .size(px(20.))
+                                .rounded(px(5.))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_color(rgb(p.muted))
+                                .opacity(0.)
+                                .group_hover("sec-recent-hdr", |s| s.opacity(1.))
+                                .hover(move |s| s.bg(rgb(p.pressed)).text_color(rgb(p.ink)))
+                                .tooltip(move |w, c| {
+                                    gpui_kit::component::tooltip::Tooltip::new(clear_recent_tip)
+                                        .build(w, c)
+                                })
+                                .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                                .on_click(cx.listener(|s, _, _, c| {
+                                    c.stop_propagation();
+                                    s.clear_recent(c);
+                                }))
+                                .child(icon("trash").with_size(px(12.))),
+                        ),
                 ),
             );
             let mut recent_list = div().w_full().flex().flex_col().gap(px(2.));
@@ -2337,6 +2449,7 @@ impl Workbench {
                     .content(recent_list),
             );
         }
+        let has_non_folder_entries = show_open_section || has_recent_section;
 
         div()
             .w(px((sidebar_inner_w - 1.).max(180.)))
@@ -2355,7 +2468,7 @@ impl Workbench {
                     ),
                 )
             })
-            .child(
+            .child(if show_folder_section {
                 div()
                     .relative()
                     .flex_1()
@@ -2363,8 +2476,46 @@ impl Workbench {
                     .track_focus(&self.file_tree_focus)
                     .on_key_down(cx.listener(Self::handle_file_tree_key))
                     .child(entries)
-                    .vertical_scrollbar(&self.sidebar_scroll),
-            )
+                    .vertical_scrollbar(&self.sidebar_scroll)
+            } else {
+                let t = crate::i18n::t(self.prefs.language);
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .track_focus(&self.file_tree_focus)
+                    .on_key_down(cx.listener(Self::handle_file_tree_key))
+                    .when(has_non_folder_entries, |d| {
+                        d.child(
+                            div()
+                                .relative()
+                                .w_full()
+                                .max_h(relative(0.65))
+                                .min_h_0()
+                                .child(entries)
+                                .vertical_scrollbar(&self.sidebar_scroll),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h(px(96.))
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                crate::desktop::ui::UiButton::new(
+                                    "sidebar-empty-open-folder",
+                                    t.prompt_open_folder,
+                                    p,
+                                )
+                                .tone(crate::desktop::ui::ButtonTone::Primary)
+                                .on_click(cx.listener(|s, _, w, c| s.prompt_open(true, w, c))),
+                            ),
+                    )
+            })
             .child({
                 let t = crate::i18n::t(self.prefs.language);
                 let history_open = matches!(self.panel, Some(Panel::RecentFolders));

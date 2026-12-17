@@ -216,6 +216,7 @@ impl Workbench {
         self.toc_narrow_open = false;
         self.toc_hover = false;
         self.view_export_submenu = false;
+        self.view_recent_submenu = false;
         self.export_image_state = None;
         self.pending_failed_image = None;
         if let Some(writer) = self.active_writer() {
@@ -261,6 +262,7 @@ impl Workbench {
         self.panel_anchor = w.mouse_position();
         self.panel_highlight = None;
         self.view_export_submenu = false;
+        self.view_recent_submenu = false;
         let is_settings = matches!(panel, Panel::Appearance);
         let is_recent_folders = matches!(panel, Panel::RecentFolders);
         let should_probe = matches!(panel, Panel::ShortcutsHelp | Panel::Appearance);
@@ -327,6 +329,7 @@ impl Workbench {
         self.toc_narrow_open = false;
         self.toc_hover = false;
         self.view_export_submenu = false;
+        self.view_recent_submenu = false;
         self.export_image_state = None;
         self.pending_failed_image = None;
         self.save_and_exit = false;
@@ -418,6 +421,7 @@ impl Workbench {
         self.flush_window_bounds_before_close(w);
         if !is_quit
             && self.prefs.close_behavior == preferences::CloseBehavior::Minimize
+            && c.windows().len() <= 1
             && !self.ephemeral
             && !self.exit_after_checkpoint
             && !self.save_and_exit

@@ -22,7 +22,7 @@ impl Workbench {
             return Vec::new();
         };
         match panel {
-            Panel::View => (0..14).collect(),
+            Panel::View => (0..17).collect(),
             Panel::Format => {
                 let extra = if self
                     .active_writer()
@@ -156,38 +156,52 @@ impl Workbench {
                     return;
                 };
                 match idx {
-                    0 => self.set_mode(false, false, w, c),
-                    1 => self.set_mode(true, false, w, c),
-                    2 => self.set_mode(false, true, w, c),
-                    3 => {
-                        self.toggle_focus_mode(w, c);
-                        self.dismiss(w, c);
+                    0 => {
+                        self.panel = None;
+                        self.new_document(w, c);
                     }
+                    1 => {
+                        self.panel = None;
+                        w.dispatch_action(Box::new(NewWindow), c);
+                    }
+                    2 => self.prompt_open(false, w, c),
+                    3 => self.prompt_open(true, w, c),
                     4 => {
-                        self.toggle_paragraph_focus(c);
-                        self.dismiss(w, c);
-                    }
-                    5 => {
-                        self.toggle_typewriter(w, c);
-                        self.dismiss(w, c);
-                    }
-                    6 => self.show_panel(Panel::Format, w, c),
-                    7 => self.open_command_palette(w, c),
-                    8 => {
-                        self.view_export_submenu = true;
+                        self.view_recent_submenu = true;
+                        self.view_export_submenu = false;
                         c.notify();
                     }
-                    9 => {
+                    5 => {
                         self.panel = None;
                         self.save(false, None, w, c);
                     }
-                    10 => {
+                    6 => self.save(true, None, w, c),
+                    7 => {
                         self.panel = None;
                         self.save_all(w, c);
                     }
-                    11 => self.prompt_open(false, w, c),
-                    12 => self.save(true, None, w, c),
-                    13 => self.show_panel(Panel::Recent, w, c),
+                    8 => {
+                        self.view_export_submenu = true;
+                        self.view_recent_submenu = false;
+                        c.notify();
+                    }
+                    9 => self.set_mode(false, false, w, c),
+                    10 => self.set_mode(true, false, w, c),
+                    11 => self.set_mode(false, true, w, c),
+                    12 => {
+                        self.toggle_focus_mode(w, c);
+                        self.dismiss(w, c);
+                    }
+                    13 => {
+                        self.toggle_paragraph_focus(c);
+                        self.dismiss(w, c);
+                    }
+                    14 => {
+                        self.toggle_typewriter(w, c);
+                        self.dismiss(w, c);
+                    }
+                    15 => self.show_panel(Panel::Format, w, c),
+                    16 => self.open_command_palette(w, c),
                     _ => {}
                 }
             }
@@ -656,17 +670,22 @@ impl Workbench {
                 let _ = weak.update(c, |s, c| {
                     let is_view = matches!(s.panel, Some(Panel::View));
                     if *hovered {
-                        let want_sub = is_view && idx == 8;
+                        let want_recent = is_view && idx == 4;
+                        let want_export = is_view && idx == 8;
                         if s.panel_highlight != Some(idx)
-                            || (is_view && s.view_export_submenu != want_sub)
+                            || (is_view
+                                && (s.view_recent_submenu != want_recent
+                                    || s.view_export_submenu != want_export))
                         {
                             s.panel_highlight = Some(idx);
                             if is_view {
-                                s.view_export_submenu = want_sub;
+                                s.view_recent_submenu = want_recent;
+                                s.view_export_submenu = want_export;
                             }
                             c.notify();
                         }
-                    } else if !(is_view && idx == 8) && s.panel_highlight == Some(idx) {
+                    } else if !(is_view && (idx == 4 || idx == 8)) && s.panel_highlight == Some(idx)
+                    {
                         s.panel_highlight = None;
                         c.notify();
                     }
@@ -711,219 +730,299 @@ impl Workbench {
                 .compact()
                 .on_key_down(make_menu_keys(true));
 
-                for (index, label, ic, checked) in [
-                    (
-                        0usize,
-                        crate::i18n::t(self.prefs.language).mode_writing,
-                        "edit",
-                        !source && !reading,
-                    ),
-                    (
-                        1,
-                        crate::i18n::t(self.prefs.language).mode_markdown_source,
-                        "code",
-                        source,
-                    ),
-                    (
-                        2,
-                        crate::i18n::t(self.prefs.language).mode_preview,
-                        "read",
-                        reading,
-                    ),
+                let t = crate::i18n::t(self.prefs.language);
+                menu = menu
+                    // Group 1: 新建与打开
+                    .child(
+                        UiMenuRow::new("menu-new-doc", t.menu_new_doc, p)
+                            .compact()
+                            .icon("plus")
+                            .shortcut(platform::shortcut("N"))
+                            .highlighted(highlighted == Some(0))
+                            .on_hover(hover_sync(0))
+                            .on_click(cx.listener(|s, _, w, c| {
+                                s.panel = None;
+                                s.new_document(w, c);
+                            })),
+                    )
+                    .child(
+                        UiMenuRow::new("menu-new-window", t.menu_new_window, p)
+                            .compact()
+                            .icon("window-restore")
+                            .shortcut(platform::shift_shortcut("N"))
+                            .highlighted(highlighted == Some(1))
+                            .on_hover(hover_sync(1))
+                            .on_click(cx.listener(|s, _, w, c| {
+                                s.panel = None;
+                                w.dispatch_action(Box::new(NewWindow), c);
+                            })),
+                    )
+                    .child(
+                        UiMenuRow::new("menu-open", t.open_doc_ellipsis, p)
+                            .compact()
+                            .icon("file")
+                            .shortcut(platform::shortcut("O"))
+                            .highlighted(highlighted == Some(2))
+                            .on_hover(hover_sync(2))
+                            .on_click(cx.listener(|s, _, w, c| s.prompt_open(false, w, c))),
+                    )
+                    .child(
+                        UiMenuRow::new("menu-open-folder", t.menu_open_folder, p)
+                            .compact()
+                            .icon("folder")
+                            .shortcut(platform::shift_shortcut("O"))
+                            .highlighted(highlighted == Some(3))
+                            .on_hover(hover_sync(3))
+                            .on_click(cx.listener(|s, _, w, c| s.prompt_open(true, w, c))),
+                    )
+                    .child(
+                        UiMenuRow::new("menu-recent", t.recent_opened, p)
+                            .compact()
+                            .icon("recovery")
+                            .submenu(true)
+                            .highlighted(highlighted == Some(4) || self.view_recent_submenu)
+                            .on_hover(hover_sync(4))
+                            .on_click(cx.listener(|s, _, _, c| {
+                                s.view_recent_submenu = !s.view_recent_submenu;
+                                s.view_export_submenu = false;
+                                c.notify();
+                            })),
+                    )
+                    // Group 2: 保存与导出
+                    .separator(p)
+                    .child(
+                        UiMenuRow::new("menu-save", t.fmt_save_doc, p)
+                            .compact()
+                            .icon("save")
+                            .shortcut(platform::shortcut("S"))
+                            .highlighted(highlighted == Some(5))
+                            .on_hover(hover_sync(5))
+                            .on_click(cx.listener(|s, _, w, c| {
+                                s.panel = None;
+                                s.save(false, None, w, c);
+                            })),
+                    )
+                    .child(
+                        UiMenuRow::new("menu-save-as", t.save_as_ellipsis, p)
+                            .compact()
+                            .icon("save")
+                            .shortcut(platform::shift_shortcut("S"))
+                            .highlighted(highlighted == Some(6))
+                            .on_hover(hover_sync(6))
+                            .on_click(cx.listener(|s, _, w, c| s.save(true, None, w, c))),
+                    )
+                    .child(
+                        UiMenuRow::new("menu-save-all", t.menu_save_all, p)
+                            .compact()
+                            .icon("save")
+                            .shortcut(platform::alt_shortcut("S"))
+                            .highlighted(highlighted == Some(7))
+                            .on_hover(hover_sync(7))
+                            .on_click(cx.listener(|s, _, w, c| {
+                                s.panel = None;
+                                s.save_all(w, c);
+                            })),
+                    )
+                    .child(
+                        UiMenuRow::new("menu-export", t.menu_export, p)
+                            .compact()
+                            .icon("export")
+                            .submenu(true)
+                            .highlighted(highlighted == Some(8) || self.view_export_submenu)
+                            .on_hover(hover_sync(8))
+                            .on_click(cx.listener(|s, _, _, c| {
+                                s.view_export_submenu = !s.view_export_submenu;
+                                c.notify();
+                            })),
+                    )
+                    // Group 3: 视图与模式
+                    .separator(p);
+
+                for (offset, label, ic, checked) in [
+                    (0usize, t.mode_writing, "edit", !source && !reading),
+                    (1, t.mode_markdown_source, "code", source),
+                    (2, t.mode_preview, "read", reading),
                 ] {
+                    let row_idx = 9 + offset;
                     menu = menu.child(
-                        UiMenuRow::new(("mode", index), label, p)
+                        UiMenuRow::new(("mode", offset), label, p)
                             .compact()
                             .icon(ic)
-                            .shortcut(if index == 1 {
+                            .shortcut(if offset == 1 {
                                 platform::shift_shortcut("M")
                             } else {
                                 String::new()
                             })
                             .checked(checked)
-                            .highlighted(highlighted == Some(index))
-                            .on_hover(hover_sync(index))
+                            .highlighted(highlighted == Some(row_idx))
+                            .on_hover(hover_sync(row_idx))
                             .on_click(cx.listener(move |s, _, w, c| {
-                                s.set_mode(index == 1, index == 2, w, c)
+                                s.set_mode(offset == 1, offset == 2, w, c)
                             })),
                     );
                 }
 
+                // Group 4: 专注模式与效率工具
                 menu = menu
                     .separator(p)
                     .child(
-                        UiMenuRow::new(
-                            "menu-focus-mode",
-                            crate::i18n::t(self.prefs.language).fullscreen_immersive,
-                            p,
-                        )
-                        .compact()
-                        .icon("focus")
-                        .shortcut("F11")
-                        .checked(self.focus_mode)
-                        .highlighted(highlighted == Some(3))
-                        .on_hover(hover_sync(3))
-                        .on_click(cx.listener(|s, _, w, c| {
-                            s.toggle_focus_mode(w, c);
-                            s.dismiss(w, c);
-                        })),
+                        UiMenuRow::new("menu-focus-mode", t.fullscreen_immersive, p)
+                            .compact()
+                            .icon("focus")
+                            .shortcut("F11")
+                            .checked(self.focus_mode)
+                            .highlighted(highlighted == Some(12))
+                            .on_hover(hover_sync(12))
+                            .on_click(cx.listener(|s, _, w, c| {
+                                s.toggle_focus_mode(w, c);
+                                s.dismiss(w, c);
+                            })),
                     )
                     .child(
-                        UiMenuRow::new(
-                            "menu-paragraph-focus",
-                            crate::i18n::t(self.prefs.language).menu_paragraph_focus,
-                            p,
-                        )
-                        .compact()
-                        .icon("focus")
-                        .shortcut("F8")
-                        .checked(self.paragraph_focus)
-                        .highlighted(highlighted == Some(4))
-                        .on_hover(hover_sync(4))
-                        .on_click(cx.listener(|s, _, w, c| {
-                            s.toggle_paragraph_focus(c);
-                            s.dismiss(w, c);
-                        })),
+                        UiMenuRow::new("menu-paragraph-focus", t.menu_paragraph_focus, p)
+                            .compact()
+                            .icon("focus")
+                            .shortcut("F8")
+                            .checked(self.paragraph_focus)
+                            .highlighted(highlighted == Some(13))
+                            .on_hover(hover_sync(13))
+                            .on_click(cx.listener(|s, _, w, c| {
+                                s.toggle_paragraph_focus(c);
+                                s.dismiss(w, c);
+                            })),
                     )
                     .child(
-                        UiMenuRow::new(
-                            "menu-typewriter",
-                            crate::i18n::t(self.prefs.language).typewriter_center_mode,
-                            p,
-                        )
-                        .compact()
-                        .icon("edit")
-                        .shortcut("F9")
-                        .checked(self.typewriter)
-                        .highlighted(highlighted == Some(5))
-                        .on_hover(hover_sync(5))
-                        .on_click(cx.listener(|s, _, w, c| {
-                            s.toggle_typewriter(w, c);
-                            s.dismiss(w, c);
-                        })),
+                        UiMenuRow::new("menu-typewriter", t.typewriter_center_mode, p)
+                            .compact()
+                            .icon("edit")
+                            .shortcut("F9")
+                            .checked(self.typewriter)
+                            .highlighted(highlighted == Some(14))
+                            .on_hover(hover_sync(14))
+                            .on_click(cx.listener(|s, _, w, c| {
+                                s.toggle_typewriter(w, c);
+                                s.dismiss(w, c);
+                            })),
                     )
                     .child(
-                        UiMenuRow::new(
-                            "menu-insert-format",
-                            crate::i18n::t(self.prefs.language).insert_block_ellipsis,
-                            p,
-                        )
-                        .compact()
-                        .icon("plus")
-                        .shortcut("/")
-                        .highlighted(highlighted == Some(6))
-                        .on_hover(hover_sync(6))
-                        .on_click(cx.listener(|s, _, w, c| s.show_panel(Panel::Format, w, c))),
+                        UiMenuRow::new("menu-insert-format", t.insert_block_ellipsis, p)
+                            .compact()
+                            .icon("plus")
+                            .shortcut("/")
+                            .highlighted(highlighted == Some(15))
+                            .on_hover(hover_sync(15))
+                            .on_click(cx.listener(|s, _, w, c| s.show_panel(Panel::Format, w, c))),
                     )
                     .child(
-                        UiMenuRow::new(
-                            "menu-command-palette",
-                            crate::i18n::t(self.prefs.language).menu_command_palette,
-                            p,
-                        )
-                        .compact()
-                        .icon("search")
-                        .shortcut(platform::shortcut("P"))
-                        .highlighted(highlighted == Some(7))
-                        .on_hover(hover_sync(7))
-                        .on_click(cx.listener(|s, _, w, c| s.open_command_palette(w, c))),
-                    )
-                    .separator(p)
-                    .child(
-                        UiMenuRow::new(
-                            "menu-export",
-                            crate::i18n::t(self.prefs.language).menu_export,
-                            p,
-                        )
-                        .compact()
-                        .icon("export")
-                        .submenu(true)
-                        .highlighted(highlighted == Some(8) || self.view_export_submenu)
-                        .on_hover(hover_sync(8))
-                        .on_click(cx.listener(|s, _, _, c| {
-                            s.view_export_submenu = !s.view_export_submenu;
-                            c.notify();
-                        })),
-                    )
-                    .child(
-                        UiMenuRow::new(
-                            "menu-save",
-                            crate::i18n::t(self.prefs.language).fmt_save_doc,
-                            p,
-                        )
-                        .compact()
-                        .icon("save")
-                        .shortcut(platform::shortcut("S"))
-                        .highlighted(highlighted == Some(9))
-                        .on_hover(hover_sync(9))
-                        .on_click(cx.listener(|s, _, w, c| {
-                            s.panel = None;
-                            s.save(false, None, w, c);
-                        })),
-                    )
-                    .child(
-                        UiMenuRow::new(
-                            "menu-save-all",
-                            crate::i18n::t(self.prefs.language).menu_save_all,
-                            p,
-                        )
-                        .compact()
-                        .icon("save")
-                        .shortcut(platform::alt_shortcut("S"))
-                        .highlighted(highlighted == Some(10))
-                        .on_hover(hover_sync(10))
-                        .on_click(cx.listener(|s, _, w, c| {
-                            s.panel = None;
-                            s.save_all(w, c);
-                        })),
-                    )
-                    .child(
-                        UiMenuRow::new(
-                            "menu-open",
-                            crate::i18n::t(self.prefs.language).open_doc_ellipsis,
-                            p,
-                        )
-                        .compact()
-                        .icon("folder")
-                        .shortcut(platform::shortcut("O"))
-                        .highlighted(highlighted == Some(11))
-                        .on_hover(hover_sync(11))
-                        .on_click(cx.listener(|s, _, w, c| s.prompt_open(false, w, c))),
-                    )
-                    .child(
-                        UiMenuRow::new(
-                            "menu-save-as",
-                            crate::i18n::t(self.prefs.language).save_as_ellipsis,
-                            p,
-                        )
-                        .compact()
-                        .icon("save")
-                        .shortcut(platform::shift_shortcut("S"))
-                        .highlighted(highlighted == Some(12))
-                        .on_hover(hover_sync(12))
-                        .on_click(cx.listener(|s, _, w, c| s.save(true, None, w, c))),
-                    )
-                    .child(
-                        UiMenuRow::new(
-                            "menu-recent",
-                            crate::i18n::t(self.prefs.language).recent_ellipsis,
-                            p,
-                        )
-                        .compact()
-                        .icon("recovery")
-                        .highlighted(highlighted == Some(13))
-                        .on_hover(hover_sync(13))
-                        .on_click(cx.listener(|s, _, w, c| s.show_panel(Panel::Recent, w, c))),
+                        UiMenuRow::new("menu-command-palette", t.menu_command_palette, p)
+                            .compact()
+                            .icon("search")
+                            .shortcut(platform::shortcut("P"))
+                            .highlighted(highlighted == Some(16))
+                            .on_hover(hover_sync(16))
+                            .on_click(cx.listener(|s, _, w, c| s.open_command_palette(w, c))),
                     );
 
-                let submenu_el = if self.view_export_submenu {
+                let submenu_el = if self.view_recent_submenu {
+                    let sub_w = 264.0_f32;
+                    let sub_left = (f32::from(anchor.x) + width - 2.0)
+                        .min((f32::from(viewport.width) - sub_w - 8.0).max(8.0));
+                    // 4 compact rows (28px) + 4 gaps (1px) = 116px.
+                    let clamped_y = f32::from(anchor.y).max(48.0);
+                    let sub_top =
+                        (clamped_y + 116.0).min((f32::from(viewport.height) - 120.0).max(8.0));
+                    let t = crate::i18n::t(self.prefs.language);
+                    let mut card = div()
+                        .w(px(sub_w))
+                        .p(px(4.))
+                        .rounded(px(9.))
+                        .bg(rgb(p.paper))
+                        .border_1()
+                        .border_color(Hsla {
+                            a: 0.85,
+                            ..rgb(p.edge).into()
+                        })
+                        .shadow_lg()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.));
+                    if self.recent.is_empty() {
+                        card = card.child(
+                            div()
+                                .px(px(10.))
+                                .py(px(8.))
+                                .text_size(px(12.))
+                                .text_color(rgb(p.muted))
+                                .child(t.recent_empty),
+                        );
+                    } else {
+                        for (r_idx, raw_path) in self.recent.iter().take(10).enumerate() {
+                            let pb = std::path::PathBuf::from(raw_path);
+                            let raw_name = pb
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| raw_path.clone());
+                            let label = if self.prefs.hide_md_ext {
+                                raw_name
+                                    .strip_suffix(".md")
+                                    .or_else(|| raw_name.strip_suffix(".markdown"))
+                                    .unwrap_or(&raw_name)
+                                    .to_owned()
+                            } else {
+                                raw_name
+                            };
+                            card = card.child(
+                                UiMenuRow::new(("submenu-recent-item", r_idx), label, p)
+                                    .compact()
+                                    .icon("file")
+                                    .on_click(cx.listener(move |s, _, w, c| {
+                                        s.panel = None;
+                                        s.view_recent_submenu = false;
+                                        s.open_path(pb.clone(), w, c);
+                                    })),
+                            );
+                        }
+                        card = card.child(div().h(px(1.)).mx(px(6.)).my(px(4.)).bg(rgb(p.edge)));
+                        if self.recent.len() > 10 {
+                            card = card.child(
+                                UiMenuRow::new("submenu-recent-all", t.recent_ellipsis, p)
+                                    .compact()
+                                    .icon("search")
+                                    .on_click(cx.listener(|s, _, w, c| {
+                                        s.show_panel(Panel::Recent, w, c);
+                                    })),
+                            );
+                        }
+                        card = card.child(
+                            UiMenuRow::new("submenu-recent-clear", t.clear_recent_history, p)
+                                .compact()
+                                .icon("trash")
+                                .on_click(cx.listener(|s, _, _, c| {
+                                    s.panel = None;
+                                    s.view_recent_submenu = false;
+                                    s.clear_recent(c);
+                                })),
+                        );
+                    }
+                    Some(
+                        div()
+                            .id("menu-recent-submenu-bridge")
+                            .absolute()
+                            .left(px(sub_left))
+                            .top(px(sub_top))
+                            .pl(px(5.))
+                            .occlude()
+                            .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                            .child(card),
+                    )
+                } else if self.view_export_submenu {
                     let sub_w = 244.0_f32;
                     let sub_left = (f32::from(anchor.x) + width - 2.0)
                         .min((f32::from(viewport.width) - sub_w - 8.0).max(8.0));
-                    // UiPopover clamps top to >= 48px; 8 compact rows (28px) + 2 separators (9px) + 10 gaps (1px) = 252px.
+                    // UiPopover clamps top to >= 48px; 8 compact rows (28px) + 1 separator (9px) + 9 gaps (1px) = 242px.
                     let clamped_y = f32::from(anchor.y).max(48.0);
                     let sub_top =
-                        (clamped_y + 252.0).min((f32::from(viewport.height) - 76.0).max(8.0));
+                        (clamped_y + 242.0).min((f32::from(viewport.height) - 76.0).max(8.0));
                     let t = crate::i18n::t(self.prefs.language);
                     Some(
                         div()

@@ -716,6 +716,22 @@ impl Workbench {
         }
         let t = crate::i18n::t(self.prefs.language);
         let enable = !self.win_folder_menu_enabled;
+        if !enable && markverse_win_jumplist::folder_context_menu_system_managed() {
+            let _ = markverse_win_jumplist::unregister_folder_context_menu();
+            self.win_folder_menu_enabled = markverse_win_jumplist::folder_context_menu_enabled();
+            self.notice = Some(
+                if matches!(
+                    self.prefs.language,
+                    crate::preferences::UiLanguage::ZhCn | crate::preferences::UiLanguage::ZhTw
+                ) {
+                    "该右键菜单由安装程序为所有用户注册，请重新运行安装程序或卸载以移除".into()
+                } else {
+                    "Registered system-wide by the installer; rerun the installer or uninstall to remove it".into()
+                },
+            );
+            c.notify();
+            return;
+        }
         let result = if enable {
             markverse_win_jumplist::register_folder_context_menu(t.win_folder_menu_label())
         } else {

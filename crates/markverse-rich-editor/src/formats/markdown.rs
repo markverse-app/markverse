@@ -1300,6 +1300,19 @@ impl Writer<'_> {
                 })
                 .cloned()
                 .collect();
+            // Emit HTML wrapper marks (`<u>`, `<span style="...">`) outside Markdown
+            // delimiter marks (`**`, `*`, `~~`, `==`) so CommonMark flanking rules never
+            // break when e.g. `这是**<u>一段</u>**文字` appears without spaces around CJK.
+            marks.sort_by_key(|m| {
+                let name = m.ty.name();
+                if name == n.link {
+                    0u8
+                } else if name == n.underline || name == n.text_style {
+                    1u8
+                } else {
+                    2u8
+                }
+            });
             let code = child.marks().iter().any(|m| m.ty.name() == n.code);
             let raw = child.marks().iter().any(|m| m.ty.name() == n.raw);
             // Marks already open stay open: they go first, so `*a **b***`

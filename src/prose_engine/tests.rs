@@ -1028,3 +1028,78 @@ fn paste_plain_text_splits_paragraphs_and_prevents_autolink() {
     assert_eq!(doc.child(2).text_content(), "https://markverse.cc");
     assert!(!eng.is_mark_active("link"));
 }
+
+#[test]
+fn auto_pair_bold_commits_on_end_key_and_space_after_closing_delim() {
+    // Case 1: Type `**重点|**`, then press End + Space
+    let mut eng = ProseEngine::from_markdown("");
+    eng.set_auto_pairs(true);
+    assert!(eng.insert_text("*"));
+    assert!(eng.insert_text("*"));
+    assert_eq!(eng.doc().text_content(), "****");
+    assert!(eng.insert_text("重点"));
+    assert_eq!(eng.doc().text_content(), "**重点**");
+
+    assert!(eng.move_line_edge(true, false));
+    assert_eq!(eng.to_markdown(), "**重点**\n");
+    assert!(eng.insert_text(" 后文"));
+    assert_eq!(eng.to_markdown(), "**重点** 后文\n");
+    assert!(!eng.is_mark_active("bold"));
+
+    // Case 2: Caret moved right after closing `**` (e.g. mouse click) commits immediately,
+    // and Space inserts cleanly outside bold.
+    let mut eng2 = ProseEngine::from_markdown("");
+    eng2.set_auto_pairs(true);
+    assert!(eng2.insert_text("*"));
+    assert!(eng2.insert_text("*"));
+    assert!(eng2.insert_text("加粗"));
+    let end_pos = eng2.doc().content().size().saturating_sub(1);
+    assert!(eng2.set_text_selection(end_pos, end_pos));
+    assert_eq!(eng2.to_markdown(), "**加粗**\n");
+    assert!(eng2.insert_text(" "));
+    assert_eq!(eng2.to_markdown(), "**加粗** \n");
+    assert!(!eng2.is_mark_active("bold"));
+
+    // Case 3: Moving caret *inside* `**重|点**` does NOT commit prematurely,
+    // while clicking onto another paragraph commits and maps target position accurately.
+    let mut eng3 = ProseEngine::from_markdown("第一行\n\n第二行");
+    eng3.set_auto_pairs(true);
+    assert!(eng3.set_text_selection(1, 4));
+    assert!(eng3.delete_backward());
+    assert!(eng3.insert_text("*"));
+    assert!(eng3.insert_text("*"));
+    assert!(eng3.insert_text("重点"));
+    // Move left inside `**重|点**` (still inside inner span -> remains raw)
+    assert!(eng3.set_text_selection(4, 4));
+    assert_eq!(eng3.doc().child(0).text_content(), "**重点**");
+    // Now click onto the second paragraph (after "第二")
+    let second_para_target = eng3.doc().child(0).node_size() + 1 + 2;
+    assert!(eng3.set_text_selection(second_para_target, second_para_target));
+    assert_eq!(eng3.doc().child(0).text_content(), "重点");
+    assert_eq!(eng3.to_markdown(), "**重点**\n\n第二行");
+    // Caret landed right between "第二" and "行"
+    let expected_caret = eng3.doc().child(0).node_size() + 1 + 2;
+    assert_eq!(eng3.selection().head(), expected_caret);
+}
+
+#[test]
+fn underline_and_bold_in_middle_of_cjk_sentence_roundtrips_cleanly() {
+    let mut eng = ProseEngine::from_markdown("这是一段文字");
+    // Select "一段" (positions 3..5)
+    assert!(eng.set_text_selection(3, 5));
+    assert!(eng.run_command("toggleUnderline", serde_json::Value::Null));
+    assert!(eng.run_command("toggleBold", serde_json::Value::Null));
+    let saved = eng.to_markdown();
+
+    let mut reopened = ProseEngine::from_markdown(&saved);
+    assert_eq!(reopened.doc().text_content(), "这是一段文字");
+    assert!(reopened.set_text_selection(3, 5));
+    assert!(
+        reopened.is_mark_active("underline"),
+        "underline lost after reopen; saved={saved:?}"
+    );
+    assert!(
+        reopened.is_mark_active("bold"),
+        "bold lost after reopen; saved={saved:?}"
+    );
+}

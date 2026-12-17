@@ -284,6 +284,23 @@ impl Workbench {
             c.notify();
         }
     }
+    pub(super) fn clear_recent(&mut self, c: &mut Context<Self>) {
+        if self.recent.is_empty() && self.recent_viewed_at.is_empty() {
+            return;
+        }
+        self.recent.clear();
+        self.recent_viewed_at.clear();
+        self.session_changed();
+        if !self.ephemeral {
+            super::sync_os_jump_list(&self.recent, self.prefs.language, c);
+        }
+        self.notice = Some(
+            crate::i18n::t(self.prefs.language)
+                .clear_recent_history_notice
+                .to_owned(),
+        );
+        c.notify();
+    }
     pub(super) fn rename_recent(
         &mut self,
         old_path: &Path,

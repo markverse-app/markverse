@@ -198,6 +198,24 @@ impl Workbench {
         })
         .detach();
     }
+    pub(in crate::desktop) fn close_folder(&mut self, c: &mut Context<Self>) {
+        if self.folder.is_none() && self.files.is_empty() && !self.loading {
+            return;
+        }
+        self.folder_generation += 1;
+        self.loading = false;
+        self.folder = None;
+        self.files.clear();
+        self.collapsed.clear();
+        self.notice = Some(
+            crate::i18n::t(self.prefs.language)
+                .close_folder_notice
+                .to_owned(),
+        );
+        self.session_changed();
+        c.notify();
+    }
+
     pub(in crate::desktop) fn load_folder(
         &mut self,
         path: PathBuf,

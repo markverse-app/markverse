@@ -99,11 +99,11 @@ Root: HKA; Subkey: "Software\MarkVerse\Capabilities\FileAssociations"; ValueType
 Root: HKA; Subkey: "Software\MarkVerse\Capabilities\FileAssociations"; ValueType: string; ValueName: ".mdx"; ValueData: "MarkVerse.md"; Tasks: associate_md
 Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "MarkVerse"; ValueData: "Software\MarkVerse\Capabilities"; Flags: uninsdeletevalue; Tasks: associate_md
 
-; Explorer folder & folder-background context menu ("Open with MarkVerse")
-Root: HKA; Subkey: "Software\Classes\Directory\shell\MarkVerse"; ValueType: string; ValueName: ""; ValueData: "Open with MarkVerse"; Flags: uninsdeletekey; Tasks: folder_context_menu
+; Explorer folder & folder-background context menu (localized via GetFolderMenuLabel)
+Root: HKA; Subkey: "Software\Classes\Directory\shell\MarkVerse"; ValueType: string; ValueName: ""; ValueData: "{code:GetFolderMenuLabel}"; Flags: uninsdeletekey; Tasks: folder_context_menu
 Root: HKA; Subkey: "Software\Classes\Directory\shell\MarkVerse"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\markverse.exe"",0"; Tasks: folder_context_menu
 Root: HKA; Subkey: "Software\Classes\Directory\shell\MarkVerse\command"; ValueType: string; ValueName: ""; ValueData: """{app}\markverse.exe"" ""%1"""; Tasks: folder_context_menu
-Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\MarkVerse"; ValueType: string; ValueName: ""; ValueData: "Open with MarkVerse"; Flags: uninsdeletekey; Tasks: folder_context_menu
+Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\MarkVerse"; ValueType: string; ValueName: ""; ValueData: "{code:GetFolderMenuLabel}"; Flags: uninsdeletekey; Tasks: folder_context_menu
 Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\MarkVerse"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\markverse.exe"",0"; Tasks: folder_context_menu
 Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\MarkVerse\command"; ValueType: string; ValueName: ""; ValueData: """{app}\markverse.exe"" ""%V"""; Tasks: folder_context_menu
 
@@ -112,6 +112,14 @@ Filename: "{app}\markverse.exe"; Description: "{cm:LaunchProgram,MarkVerse}"; Fl
 Filename: "{app}\markverse.exe"; Flags: nowait runasoriginaluser; Check: WizardSilent
 
 [Code]
+function GetFolderMenuLabel(Param: String): String;
+begin
+  if (GetUILanguage and $3FF) = $04 then
+    Result := '使用 MarkVerse 打开'
+  else
+    Result := 'Open with MarkVerse';
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   PubDesktop, UsrDesktop, PubPrograms, UsrPrograms: String;

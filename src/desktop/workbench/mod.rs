@@ -409,6 +409,7 @@ pub struct Workbench {
     pub(in crate::desktop) export_image_title: String,
     pub(in crate::desktop) export_image_dir: Option<PathBuf>,
     pub(in crate::desktop) view_export_submenu: bool,
+    pub(in crate::desktop) view_recent_submenu: bool,
     pub(in crate::desktop) pending_failed_image: Option<crate::media::ImagePayload>,
     _checkpoint: Task<()>,
 }
@@ -1360,6 +1361,7 @@ impl Workbench {
             export_image_title: String::new(),
             export_image_dir: None,
             view_export_submenu: false,
+            view_recent_submenu: false,
             pending_failed_image: None,
             _checkpoint: cx.spawn_in(window, async move |this, c| {
                 loop {

@@ -212,6 +212,29 @@ impl ProseEngine {
             return AutoPairOutcome::Continue;
         }
 
+        // 0. Typing Space right after a closed raw inline-style pair (e.g. `**bold**|`
+        // after mouse-clicking or jumping past the closing delimiter) commits it first.
+        if ch == ' ' && !in_code {
+            let matched = ["**", "~~", "==", "*", "`"].into_iter().find(|&delim| {
+                before.strip_suffix(delim).is_some_and(|prefix| {
+                    has_unclosed_delim(prefix, delim) && !prefix.ends_with(delim)
+                })
+            });
+            if let Some(delim) = matched {
+                let delim_u16 = utf16_len(delim);
+                if from >= delim_u16 && self.delete_right_chars(from - delim_u16, delim_u16) {
+                    let prev_auto = self.auto_pairs;
+                    self.auto_pairs = false;
+                    for dch in delim.chars() {
+                        let mut buf = [0u8; 4];
+                        let _ = self.insert_text(dch.encode_utf8(&mut buf));
+                    }
+                    self.auto_pairs = prev_auto;
+                }
+            }
+            return AutoPairOutcome::Continue;
+        }
+
         // 1. Markdown inline delimiters (prose only, never inside code blocks).
         if !in_code {
             match ch {
@@ -233,7 +256,7 @@ impl ProseEngine {
                         && prev_char.is_some_and(|c| c != '*' && !c.is_whitespace())
                     {
                         // `**bold|**` + 1st `*` -> step over 1st closing `*` to `**bold*|*`
-                        if self.set_text_selection(from + 1, from + 1) {
+                        if self.set_text_selection_raw(from + 1, from + 1) {
                             return AutoPairOutcome::Handled;
                         }
                     } else if after.starts_with('*') && prev_char.is_some() {
@@ -263,7 +286,7 @@ impl ProseEngine {
                             if self.delete_right_chars(from, 1) {
                                 return AutoPairOutcome::Continue;
                             }
-                        } else if self.set_text_selection(from + 1, from + 1) {
+                        } else if self.set_text_selection_raw(from + 1, from + 1) {
                             return AutoPairOutcome::Handled;
                         }
                     } else if can_open_pair(next_char)
@@ -278,7 +301,7 @@ impl ProseEngine {
                     let double = if ch == '~' { "~~" } else { "==" };
                     if after.starts_with(double) && prev_char.is_some_and(|c| c != ch) {
                         // `~~del|~~` + 1st `~` -> `~~del~|~`
-                        if self.set_text_selection(from + 1, from + 1) {
+                        if self.set_text_selection_raw(from + 1, from + 1) {
                             return AutoPairOutcome::Handled;
                         }
                     } else if after.starts_with(ch) {
@@ -287,7 +310,7 @@ impl ProseEngine {
                             if self.delete_right_chars(from, 1) {
                                 return AutoPairOutcome::Continue;
                             }
-                        } else if self.set_text_selection(from + 1, from + 1) {
+                        } else if self.set_text_selection_raw(from + 1, from + 1) {
                             return AutoPairOutcome::Handled;
                         }
                     } else if prev_char == Some(ch)
@@ -310,7 +333,7 @@ impl ProseEngine {
         // Overtype closing delimiter if caret sits directly before it.
         if BRACKET_PAIRS.iter().any(|&(_, close)| close == ch) && next_char == Some(ch) {
             let step = ch.len_utf16();
-            if self.set_text_selection(from + step, from + step) {
+            if self.set_text_selection_raw(from + step, from + step) {
                 return AutoPairOutcome::Handled;
             }
         }
@@ -409,5 +432,160 @@ impl ProseEngine {
         }
         self.auto_pairs = prev_auto;
         ok
+    }
+
+    /// Key-independent commit-on-leave: when the caret is inside a non-empty
+    /// auto-paired inline Markdown span (e.g. `**重点|**` or `**重|点**`) and the
+    /// next selection leaves the inner span (via End, Up/Down, Left/Right, mouse
+    /// click, etc.), commit the span to a real ProseMirror mark and return the
+    /// mapped `(anchor, head)` positions in the updated document.
+    pub(super) fn try_commit_auto_pair_on_leave(
+        &mut self,
+        next_anchor: usize,
+        next_head: usize,
+    ) -> Option<(usize, usize)> {
+        if !self.auto_pairs || self.in_code_block() || !self.state.selection().empty() {
+            return None;
+        }
+        let old_pos = self.state.selection().from();
+        let rpos = self.state.doc().resolve(old_pos).ok()?;
+        if !rpos.parent().inline_content() {
+            return None;
+        }
+        let parent = rpos.parent();
+        let block_start = rpos.start(rpos.depth);
+        let full = parent.text_content();
+        let byte_pos = pm_offset_to_text_byte(parent, rpos.parent_offset).min(full.len());
+
+        let (delim, open_byte, open_end_byte, close_byte, close_end_byte) =
+            find_enclosing_raw_pair(&full, byte_pos)?;
+
+        let span_start = block_start + utf16_len(&full[..open_byte]);
+        let open_end = block_start + utf16_len(&full[..open_end_byte]);
+        let close_start = block_start + utf16_len(&full[..close_byte]);
+        let span_end = block_start + utf16_len(&full[..close_end_byte]);
+
+        // Still editing strictly inside the inner content -> do not commit yet.
+        if next_anchor == next_head && next_head >= open_end && next_head <= close_start {
+            return None;
+        }
+
+        let delim_u16 = utf16_len(delim);
+        let prev_rev = self.committed_revision();
+        // Position caret right before the closing delimiter and commit via InputRule.
+        if !self.set_text_selection_raw(close_start, close_start) {
+            return None;
+        }
+        if !self.delete_right_chars(close_start, delim_u16) {
+            return None;
+        }
+        let prev_auto = self.auto_pairs;
+        self.auto_pairs = false;
+        for ch in delim.chars() {
+            let mut buf = [0u8; 4];
+            let _ = self.insert_text(ch.encode_utf8(&mut buf));
+        }
+        self.auto_pairs = prev_auto;
+
+        // Only remap target positions if the InputRule actually stripped both delimiters.
+        if self.committed_revision() == prev_rev {
+            return None;
+        }
+        let map_pos = |pos: usize| -> usize {
+            if pos >= span_end {
+                pos.saturating_sub(2 * delim_u16)
+            } else if pos > close_start {
+                close_start.saturating_sub(delim_u16)
+            } else if pos >= open_end {
+                pos.saturating_sub(delim_u16)
+            } else if pos > span_start {
+                span_start
+            } else {
+                pos
+            }
+        };
+        Some((map_pos(next_anchor), map_pos(next_head)))
+    }
+}
+
+/// Find a non-empty raw inline Markdown pair (`delim + inner + delim`) whose
+/// inner content `[open_end..=close_start]` contains `byte_pos`.
+fn find_enclosing_raw_pair(
+    full: &str,
+    byte_pos: usize,
+) -> Option<(&'static str, usize, usize, usize, usize)> {
+    let before = &full[..byte_pos];
+    let after = &full[byte_pos..];
+    for delim in ["**", "~~", "==", "*", "`"] {
+        let Some(open_byte) = find_last_matching_delim(before, delim) else {
+            continue;
+        };
+        // Ensure `before` actually has an odd (unclosed) count of `delim`.
+        if !has_unclosed_delim(before, delim) {
+            continue;
+        }
+        let Some(close_rel) = find_first_matching_delim(after, delim) else {
+            continue;
+        };
+        let open_end = open_byte + delim.len();
+        let close_byte = byte_pos + close_rel;
+        let close_end = close_byte + delim.len();
+        if close_byte <= open_end {
+            continue;
+        }
+        let inner = &full[open_end..close_byte];
+        if inner.contains('\n') {
+            continue;
+        }
+        if delim != "`"
+            && (inner.starts_with(char::is_whitespace) || inner.ends_with(char::is_whitespace))
+        {
+            continue;
+        }
+        return Some((delim, open_byte, open_end, close_byte, close_end));
+    }
+    None
+}
+
+fn find_last_matching_delim(s: &str, delim: &str) -> Option<usize> {
+    let mut search_end = s.len();
+    while let Some(idx) = s[..search_end].rfind(delim) {
+        if is_exact_delim_at(s, idx, delim) {
+            return Some(idx);
+        }
+        search_end = idx;
+    }
+    None
+}
+
+fn find_first_matching_delim(s: &str, delim: &str) -> Option<usize> {
+    let mut start = 0;
+    while let Some(rel) = s[start..].find(delim) {
+        let idx = start + rel;
+        if is_exact_delim_at(s, idx, delim) {
+            return Some(idx);
+        }
+        start = idx + delim.len();
+    }
+    None
+}
+
+fn is_exact_delim_at(s: &str, idx: usize, delim: &str) -> bool {
+    let bytes = s.as_bytes();
+    if idx > 0 && bytes[idx - 1] == b'\\' {
+        return false;
+    }
+    match delim {
+        "*" => {
+            let prev_star = idx > 0 && bytes[idx - 1] == b'*';
+            let next_star = bytes.get(idx + 1) == Some(&b'*');
+            !prev_star && !next_star
+        }
+        "`" => {
+            let prev_bt = idx > 0 && bytes[idx - 1] == b'`';
+            let next_bt = bytes.get(idx + 1) == Some(&b'`');
+            !prev_bt && !next_bt
+        }
+        _ => true,
     }
 }

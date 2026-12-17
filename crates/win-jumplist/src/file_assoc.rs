@@ -72,6 +72,11 @@ pub fn folder_context_menu_enabled() -> bool {
 }
 
 #[cfg(not(target_os = "windows"))]
+pub fn folder_context_menu_system_managed() -> bool {
+    false
+}
+
+#[cfg(not(target_os = "windows"))]
 pub fn register_folder_context_menu(_label: &str) -> Result<(), String> {
     Err("Windows folder context menu is only supported on Windows".into())
 }
@@ -107,6 +112,11 @@ pub fn folder_context_menu_enabled() -> bool {
 }
 
 #[cfg(target_os = "windows")]
+pub fn folder_context_menu_system_managed() -> bool {
+    imp::folder_context_menu_system_managed()
+}
+
+#[cfg(target_os = "windows")]
 pub fn register_folder_context_menu(label: &str) -> Result<(), String> {
     imp::register_folder_context_menu(label)
 }
@@ -128,7 +138,7 @@ mod imp {
         Win32::{
             Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR},
             System::Registry::{
-                HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, KEY_WRITE,
+                HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, KEY_WRITE,
                 REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegCreateKeyExW,
                 RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
             },
@@ -220,12 +230,16 @@ mod imp {
     }
 
     fn read_sz_value(subkey: &str, name: Option<&str>) -> Option<String> {
+        read_sz_value_in_root(HKEY_CURRENT_USER, subkey, name)
+    }
+
+    fn read_sz_value_in_root(root: HKEY, subkey: &str, name: Option<&str>) -> Option<String> {
         let wide_subkey = to_wide_null(subkey);
         let mut hkey = HKEY::default();
-        // SAFETY: Standard read-only HKCU key open.
+        // SAFETY: Standard read-only registry key open.
         let status = unsafe {
             RegOpenKeyExW(
-                HKEY_CURRENT_USER,
+                root,
                 PCWSTR(wide_subkey.as_ptr()),
                 None,
                 KEY_READ,
@@ -337,9 +351,25 @@ mod imp {
         }
     }
 
+    pub(super) fn folder_context_menu_system_managed() -> bool {
+        read_sz_value_in_root(
+            HKEY_LOCAL_MACHINE,
+            &format!(r"{DIR_SHELL_KEY}\command"),
+            None,
+        )
+        .is_some()
+            || read_sz_value_in_root(
+                HKEY_LOCAL_MACHINE,
+                &format!(r"{DIR_BG_SHELL_KEY}\command"),
+                None,
+            )
+            .is_some()
+    }
+
     pub(super) fn folder_context_menu_enabled() -> bool {
         read_sz_value(&format!(r"{DIR_SHELL_KEY}\command"), None).is_some()
             || read_sz_value(&format!(r"{DIR_BG_SHELL_KEY}\command"), None).is_some()
+            || folder_context_menu_system_managed()
     }
 
     pub(super) fn register_folder_context_menu(label: &str) -> Result<(), String> {

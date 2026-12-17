@@ -483,12 +483,18 @@ pub fn move_to_trash(path: &Path) -> io::Result<()> {
         return Err(io::Error::new(io::ErrorKind::NotFound, "文件不存在"));
     }
 
-    #[cfg(target_os = "windows")]
+    #[cfg(all(target_os = "windows", feature = "desktop"))]
+    {
+        markverse_win_jumplist::move_to_trash(path).map_err(io::Error::other)
+    }
+
+    #[cfg(all(target_os = "windows", not(feature = "desktop")))]
     {
         use std::os::windows::process::CommandExt;
         use std::process::Command;
 
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let clean_target = display_path(path).replace('/', "\\");
         let script = if path.is_dir() {
             "Add-Type -AssemblyName Microsoft.VisualBasic; \
              [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory(\
@@ -500,11 +506,14 @@ pub fn move_to_trash(path: &Path) -> io::Result<()> {
         };
         let output = Command::new("powershell.exe")
             .args(["-NoProfile", "-NonInteractive", "-Command", script])
-            .env("MV_TRASH_TARGET", display_path(path))
+            .env("MV_TRASH_TARGET", clean_target)
             .creation_flags(CREATE_NO_WINDOW)
             .output()?;
         if !output.status.success() {
-            let err = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            let err = match std::str::from_utf8(&output.stderr) {
+                Ok(s) => s.trim().to_owned(),
+                Err(_) => encoding_rs::GBK.decode(&output.stderr).0.trim().to_owned(),
+            };
             return Err(io::Error::other(if err.is_empty() {
                 "无法移动到回收站".to_owned()
             } else {

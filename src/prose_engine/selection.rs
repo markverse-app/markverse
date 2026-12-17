@@ -9,10 +9,9 @@ use crate::rich_editor::{
 use unicode_segmentation::UnicodeSegmentation;
 
 impl ProseEngine {
-    /// Set a text selection between two ProseMirror document positions.
-    /// Keeps character-level [`TextSelection`] even across table cells so
-    /// dragging across cells highlights exact text rather than whole cell blocks.
-    pub fn set_text_selection(&mut self, anchor: usize, head: usize) -> bool {
+    /// Set a text selection between two ProseMirror document positions without
+    /// triggering leave-commit heuristics (used internally).
+    pub(super) fn set_text_selection_raw(&mut self, anchor: usize, head: usize) -> bool {
         let max = self.state.doc().content().size();
         let a = anchor.min(max);
         let h = head.min(max);
@@ -24,6 +23,18 @@ impl ProseEngine {
         let mut tr = self.state.tr();
         tr.set_selection(sel);
         self.apply(tr)
+    }
+
+    /// Set a text selection between two ProseMirror document positions.
+    /// Keeps character-level [`TextSelection`] even across table cells so
+    /// dragging across cells highlights exact text rather than whole cell blocks.
+    /// Automatically commits any enclosing non-empty auto-paired inline Markdown
+    /// span when the selection leaves it (key- and mouse-independent).
+    pub fn set_text_selection(&mut self, anchor: usize, head: usize) -> bool {
+        let (a, h) = self
+            .try_commit_auto_pair_on_leave(anchor, head)
+            .unwrap_or((anchor, head));
+        self.set_text_selection_raw(a, h)
     }
 
     /// Whether the current selection is a non-empty [`TextSelection`] spanning
