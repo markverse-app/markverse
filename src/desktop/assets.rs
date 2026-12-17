@@ -20,11 +20,6 @@ impl AssetSource for Assets {
                 "../../assets/brand-icon-light.png"
             ))));
         }
-        macro_rules! flags { ($($name:literal),*) => { match path {
-            $(concat!("markverse/flags/",$name,".svg") => return Ok(Some(Cow::Borrowed(include_bytes!(concat!("../../assets/flags/",$name,".svg")))))),*,
-            _=>{}
-        } } }
-        flags!("zh-cn", "en", "ja", "ko");
         // TitleBar requests toolkit paths; supply the same embedded vectors as
         // the rest of MarkVerse instead of relying on a second window icon family.
         let path = match path {
@@ -127,44 +122,4 @@ impl AssetSource for Assets {
 }
 pub fn icon(name: &str) -> Icon {
     Icon::default().path(format!("markverse/{name}.svg"))
-}
-
-pub fn language_flag_asset(lang: crate::preferences::UiLanguage) -> Option<&'static str> {
-    match lang {
-        crate::preferences::UiLanguage::ZhCn | crate::preferences::UiLanguage::ZhTw => {
-            Some("markverse/flags/zh-cn.svg")
-        }
-        crate::preferences::UiLanguage::En => Some("markverse/flags/en.svg"),
-        crate::preferences::UiLanguage::Ja => Some("markverse/flags/ja.svg"),
-        crate::preferences::UiLanguage::Ko => Some("markverse/flags/ko.svg"),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::preferences::UiLanguage;
-
-    #[test]
-    fn language_flag_assets_load_for_all_languages() {
-        assert_eq!(
-            language_flag_asset(UiLanguage::ZhTw),
-            Some("markverse/flags/zh-cn.svg")
-        );
-        for lang in [
-            UiLanguage::ZhCn,
-            UiLanguage::ZhTw,
-            UiLanguage::En,
-            UiLanguage::Ja,
-            UiLanguage::Ko,
-        ] {
-            let path = language_flag_asset(lang).expect("expected flag SVG asset");
-            let bytes = Assets
-                .load(path)
-                .expect("asset load error")
-                .expect("embedded flag SVG missing");
-            let text = std::str::from_utf8(&bytes).expect("valid UTF-8 SVG");
-            assert!(text.contains("<svg"), "{path} should contain <svg root");
-        }
-    }
 }

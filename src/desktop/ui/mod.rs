@@ -26,6 +26,6 @@ pub(crate) use rich_text::{
     UiRichText, paint_wrapped_line_range_highlight, paint_wrapped_line_range_selection,
 };
 pub(crate) use segmented::UiSegmented;
-pub(crate) use select::{SelectEntry, SelectLeading, UiSelectPopover, UiSelectTrigger};
+pub(crate) use select::{SelectEntry, UiSelectPopover, UiSelectTrigger};
 pub(crate) use stepper::UiStepper;
 pub(crate) use switch::UiSwitch;

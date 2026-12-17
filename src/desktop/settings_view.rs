@@ -1,13 +1,12 @@
-use super::assets::{icon, language_flag_asset};
+use super::assets::icon;
 use super::theme::{
     Palette, all_theme_families, curated_code_fonts, curated_prose_fonts, curated_ui_fonts,
     default_mono_font, default_prose_font, default_serif_font, default_ui_font, installed_fonts,
     resolve_code_font, resolve_prose_font, resolve_ui_font,
 };
 use super::ui::{
-    ButtonScale, ButtonTone, FeedbackTone, SelectEntry, SelectLeading, UiButton, UiInlineNotice,
-    UiKbd, UiSegmented, UiSelectPopover, UiSelectTrigger, UiStepper, UiSwitch, UiTextArea,
-    UiTextField,
+    ButtonScale, ButtonTone, FeedbackTone, SelectEntry, UiButton, UiInlineNotice, UiKbd,
+    UiSegmented, UiSelectPopover, UiSelectTrigger, UiStepper, UiSwitch, UiTextArea, UiTextField,
 };
 use super::views::button;
 use super::workbench::{FontPickerTarget, Panel, UpdateDownloadState, Workbench};
@@ -59,13 +58,6 @@ enum FontMenuRow {
     Section(SharedString),
     Item(FontOptionItem),
     Hint(SharedString),
-}
-
-fn language_leading(lang: UiLanguage) -> SelectLeading {
-    match language_flag_asset(lang) {
-        Some(path) => SelectLeading::Image(path.into()),
-        None => SelectLeading::Glyph("繁".into()),
-    }
 }
 
 /// Render a clean, airy Settings row with a primary title, subtle description,
@@ -776,7 +768,6 @@ impl Workbench {
                     self.font_picker_anchors[FontPickerTarget::Language.index()].clone(),
                     fp,
                 )
-                .leading(language_leading(self.prefs.language))
                 .width(184.)
                 .on_click(cx.listener(|s, _, w, c| {
                     s.toggle_font_picker(FontPickerTarget::Language, w, c);
@@ -3716,10 +3707,6 @@ impl Workbench {
                     FontMenuRow::Hint(h) => SelectEntry::Hint(h),
                     FontMenuRow::Item(item) => {
                         let weak_item = weak.clone();
-                        let leading = match &item.action {
-                            FontOptionAction::Language(lang) => Some(language_leading(*lang)),
-                            _ => None,
-                        };
                         let on_hover = match &item.action {
                             FontOptionAction::Language(lang) => {
                                 let lang = *lang;
@@ -3739,7 +3726,6 @@ impl Workbench {
                         SelectEntry::Item {
                             label: item.label,
                             hint: item.hint,
-                            leading,
                             preview_font: item.preview_font,
                             selected: item.selected,
                             on_select: Rc::new(move |w, c| {

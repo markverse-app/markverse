@@ -17,53 +17,17 @@ pub(crate) type SelectCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 pub(crate) type SelectHoverCallback = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 type ToggleCallback = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-#[derive(Clone)]
-pub(crate) enum SelectLeading {
-    Image(SharedString),
-    Glyph(SharedString),
-}
-
 pub(crate) enum SelectEntry {
     Section(SharedString),
     Item {
         label: SharedString,
         hint: Option<SharedString>,
-        leading: Option<SelectLeading>,
         preview_font: Option<SharedString>,
         selected: bool,
         on_select: SelectCallback,
         on_hover: Option<SelectHoverCallback>,
     },
     Hint(SharedString),
-}
-
-fn render_leading(leading: SelectLeading, p: Palette) -> Div {
-    match leading {
-        SelectLeading::Image(path) => div()
-            .w(px(18.))
-            .h(px(14.))
-            .flex_shrink_0()
-            .rounded(px(2.5))
-            .overflow_hidden()
-            .border_1()
-            .border_color(Hsla {
-                a: if p.dark { 0.18 } else { 0.14 },
-                ..rgb(p.ink).into()
-            })
-            .child(img(path).w_full().h_full().object_fit(ObjectFit::Cover)),
-        SelectLeading::Glyph(glyph) => div()
-            .w(px(18.))
-            .h(px(14.))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(px(12.5))
-            .line_height(px(14.))
-            .font_weight(FontWeight::NORMAL)
-            .text_color(rgb(p.ink))
-            .child(glyph),
-    }
 }
 
 /// Anchored trigger button for `UiSelectPopover` backed by GPUI Kit's native
@@ -74,7 +38,6 @@ fn render_leading(leading: SelectLeading, p: Palette) -> Div {
 pub(crate) struct UiSelectTrigger {
     id: ElementId,
     label: SharedString,
-    leading: Option<SelectLeading>,
     preview_font: Option<SharedString>,
     open: bool,
     placeholder: bool,
@@ -95,7 +58,6 @@ impl UiSelectTrigger {
         Self {
             id: id.into(),
             label: label.into(),
-            leading: None,
             preview_font: None,
             open,
             placeholder: false,
@@ -104,11 +66,6 @@ impl UiSelectTrigger {
             anchor_bounds,
             on_toggle: None,
         }
-    }
-
-    pub fn leading(mut self, leading: SelectLeading) -> Self {
-        self.leading = Some(leading);
-        self
     }
 
     pub fn preview_font(mut self, family: SharedString) -> Self {
@@ -178,9 +135,6 @@ impl RenderOnce for UiSelectTrigger {
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .when_some(self.leading, |d, leading| {
-                                d.child(render_leading(leading, p))
-                            })
                             .child(
                                 div()
                                     .flex_1()
@@ -346,7 +300,6 @@ impl RenderOnce for UiSelectPopover {
                 SelectEntry::Item {
                     label,
                     hint,
-                    leading,
                     preview_font,
                     selected,
                     on_select,
@@ -378,9 +331,6 @@ impl RenderOnce for UiSelectPopover {
                                     d.text_color(rgb(p.accent))
                                         .child(icon("check").with_size(px(13.)))
                                 }))
-                                .when_some(leading, |d, leading| {
-                                    d.child(render_leading(leading, p))
-                                })
                                 .child(
                                     div()
                                         .flex_1()
