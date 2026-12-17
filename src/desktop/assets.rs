@@ -131,8 +131,9 @@ pub fn icon(name: &str) -> Icon {
 
 pub fn language_flag_asset(lang: crate::preferences::UiLanguage) -> Option<&'static str> {
     match lang {
-        crate::preferences::UiLanguage::ZhCn => Some("markverse/flags/zh-cn.svg"),
-        crate::preferences::UiLanguage::ZhTw => None,
+        crate::preferences::UiLanguage::ZhCn | crate::preferences::UiLanguage::ZhTw => {
+            Some("markverse/flags/zh-cn.svg")
+        }
         crate::preferences::UiLanguage::En => Some("markverse/flags/en.svg"),
         crate::preferences::UiLanguage::Ja => Some("markverse/flags/ja.svg"),
         crate::preferences::UiLanguage::Ko => Some("markverse/flags/ko.svg"),
@@ -145,10 +146,14 @@ mod tests {
     use crate::preferences::UiLanguage;
 
     #[test]
-    fn language_flag_assets_load_and_zh_tw_uses_glyph() {
-        assert_eq!(language_flag_asset(UiLanguage::ZhTw), None);
+    fn language_flag_assets_load_for_all_languages() {
+        assert_eq!(
+            language_flag_asset(UiLanguage::ZhTw),
+            Some("markverse/flags/zh-cn.svg")
+        );
         for lang in [
             UiLanguage::ZhCn,
+            UiLanguage::ZhTw,
             UiLanguage::En,
             UiLanguage::Ja,
             UiLanguage::Ko,
