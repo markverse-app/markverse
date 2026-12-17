@@ -13,8 +13,8 @@ log = "=0.4.35"
 markdown = "=1.0.0"
 markup5ever_rcdom = "=0.3.0"
 regex = "=1.13.2"
-serde_json = "=1.0.154"
-unicode-segmentation = "=1.13.3"
+serde_json = "=1.0.157"
+unicode-segmentation = "=1.14.0"
 
 [lints.rust]
 unsafe_code = "forbid"
