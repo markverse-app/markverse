@@ -2,20 +2,28 @@
 //! Preview Extension (`MarkVerseQuickLook.appex`).
 //!
 //! Links directly against `markverse` core (`default-features = false`, no GPUI)
-//! plus `syntect` and `mermaid-rs-renderer`, so Quick Look renders the same
-//! typography, syntax highlighting, MathML formulas, and Mermaid SVG diagrams as
-//! the main app while running completely inside macOS's App Sandbox.
+//! plus `syntect` and `merman`, so Quick Look renders the same typography,
+//! syntax highlighting, MathML formulas, and Mermaid ELK SVG diagrams as the
+//! main app while running completely inside macOS's App Sandbox.
 
 use markverse::{
     export::{ExportRenderHooks, ExportTheme, to_html_with_options},
-    mermaid_layout::{polish_graph_layout, preprocess_mermaid_source, refine_mermaid_svg},
+    mermaid_layout::{
+        mask_non_ascii_sankey_labels, preprocess_mermaid_source, refine_mermaid_svg,
+        restore_sankey_labels,
+    },
     preferences::UiLanguage,
 };
-use mermaid_rs_renderer::{
-    DiagramKind, LayoutConfig, Theme as MermaidTheme, compute_layout, parse_mermaid_strict,
-    render_svg,
+use merman::{
+    OperationControl, OutlinedSvgRequest, Renderer as MermanRenderer, SvgRequest,
+    theme::{Appearance, BuiltinPreset, ThemePrecedence, ThemeSelection},
 };
-use std::{path::Path, slice, sync::LazyLock};
+use merman_export::{NativeFontContext, NativeFontLimits, OutlinedSvgOptions};
+use std::{
+    path::Path,
+    slice,
+    sync::{LazyLock, OnceLock},
+};
 use syntect::{
     easy::HighlightLines,
     highlighting::{FontStyle, ThemeSet},
@@ -29,9 +37,48 @@ const MAX_HIGHLIGHT_BYTES: usize = 128 * 1024;
 
 static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
 static THEME_SET: LazyLock<ThemeSet> = LazyLock::new(ThemeSet::load_defaults);
+static MERMAN_FONT_CTX: OnceLock<Option<NativeFontContext>> = OnceLock::new();
 
-fn hex_rgb(rgb: u32) -> String {
-    format!("#{:06x}", rgb & 0xff_ffff)
+fn merman_font_context() -> Option<&'static NativeFontContext> {
+    MERMAN_FONT_CTX
+        .get_or_init(|| {
+            #[cfg(target_os = "macos")]
+            const CANDIDATE_FONTS: &[&str] = &[
+                "/System/Library/Fonts/PingFang.ttc",
+                "/System/Library/Fonts/Hiragino Sans GB.ttc",
+                "/System/Library/Fonts/HelveticaNeue.ttc",
+            ];
+            #[cfg(target_os = "windows")]
+            const CANDIDATE_FONTS: &[&str] = &[
+                r"C:\Windows\Fonts\msyh.ttc",
+                r"C:\Windows\Fonts\segoeui.ttf",
+            ];
+            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+            const CANDIDATE_FONTS: &[&str] = &[
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            ];
+
+            let mut font_bytes: Vec<Vec<u8>> = Vec::new();
+            for path in CANDIDATE_FONTS {
+                if let Ok(bytes) = std::fs::read(path)
+                    && !bytes.is_empty()
+                {
+                    font_bytes.push(bytes);
+                    break;
+                }
+            }
+            if font_bytes.is_empty() {
+                return None;
+            }
+            let limits = NativeFontLimits {
+                max_bytes: 96 * 1024 * 1024,
+                ..NativeFontLimits::default()
+            };
+            NativeFontContext::from_font_bytes(font_bytes, limits, &OperationControl::default())
+                .ok()
+        })
+        .as_ref()
 }
 
 fn escape_html(out: &mut String, text: &str) {
@@ -93,41 +140,55 @@ fn render_mermaid_svg_html(code: &str, dark: bool) -> Option<String> {
     if trimmed.is_empty() || trimmed.len() > 64 * 1024 {
         return None;
     }
-    let normalized = preprocess_mermaid_source(trimmed);
-    let parsed = parse_mermaid_strict(&normalized).ok()?;
-    let mut theme = if dark {
-        MermaidTheme::dark()
+    let sankey_masked = mask_non_ascii_sankey_labels(trimmed);
+    let normalized = sankey_masked
+        .as_ref()
+        .map(|(m, _)| m.clone())
+        .unwrap_or_else(|| preprocess_mermaid_source(trimmed));
+    let appearance = if dark {
+        Appearance::Dark
     } else {
-        MermaidTheme::modern()
+        Appearance::Light
     };
-    theme.font_family =
-        "\"PingFang SC\", \"Hiragino Sans GB\", -apple-system, \"Helvetica Neue\", sans-serif"
-            .to_owned();
-    theme.font_size = 13.5;
-    theme.background = "transparent".to_owned();
-    if dark {
-        theme.primary_color = hex_rgb(0x1b1c20);
-        theme.primary_border_color = hex_rgb(0x30323a);
-        theme.primary_text_color = hex_rgb(0xdcdce0);
-        theme.line_color = hex_rgb(0x9799a3);
-        theme.secondary_color = hex_rgb(0x151619);
-        theme.tertiary_color = hex_rgb(0x26282e);
-        theme.edge_label_background = hex_rgb(0x151619);
+    let theme = ThemeSelection::preset(BuiltinPreset::Paper, Some(appearance))
+        .with_precedence(ThemePrecedence::Source);
+    let make_req = || SvgRequest::default().with_native_theme(theme.clone());
+    let renderer = MermanRenderer::new();
+    let raw_svg = if sankey_masked.is_none()
+        && let Some(font_ctx) = merman_font_context()
+    {
+        let make_outlined = || {
+            let opts = OutlinedSvgOptions::default().with_font_context(font_ctx.clone());
+            OutlinedSvgRequest::default()
+                .with_svg(make_req())
+                .with_options(opts)
+        };
+        renderer
+            .render_outlined_svg_with(&normalized, make_outlined(), OperationControl::default())
+            .or_else(|_| {
+                renderer.render_outlined_svg_with(
+                    trimmed,
+                    make_outlined(),
+                    OperationControl::default(),
+                )
+            })
+            .ok()
+            .map(|out| out.svg().to_owned())
     } else {
-        theme.primary_color = hex_rgb(0xf7f7f8);
-        theme.primary_border_color = hex_rgb(0xe4e4e7);
-        theme.primary_text_color = hex_rgb(0x18181b);
-        theme.line_color = hex_rgb(0x676770);
-        theme.secondary_color = hex_rgb(0xffffff);
-        theme.tertiary_color = hex_rgb(0xededf0);
-        theme.edge_label_background = hex_rgb(0xffffff);
+        None
     }
-    let config = LayoutConfig::default();
-    let mut layout = compute_layout(&parsed.graph, &theme, &config);
-    if matches!(layout.kind, DiagramKind::Flowchart | DiagramKind::State) {
-        polish_graph_layout(&mut layout, parsed.graph.direction);
-    }
-    Some(refine_mermaid_svg(render_svg(&layout, &theme, &config)))
+    .or_else(|| {
+        renderer
+            .render_svg_with(&normalized, make_req(), OperationControl::default())
+            .or_else(|_| renderer.render_svg_with(trimmed, make_req(), OperationControl::default()))
+            .ok()
+            .map(|out| out.svg().to_owned())
+    })?;
+    let svg = match &sankey_masked {
+        Some((_, map)) => restore_sankey_labels(raw_svg, map),
+        None => raw_svg,
+    };
+    Some(refine_mermaid_svg(svg))
 }
 
 fn export_theme_for_appearance(dark: bool, language: UiLanguage) -> ExportTheme {

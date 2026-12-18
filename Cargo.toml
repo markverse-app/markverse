@@ -17,7 +17,7 @@ categories = ["text-editors", "gui"]
 
 [features]
 default = ["desktop"]
-mermaid = ["dep:mermaid-rs-renderer"]
+mermaid = ["dep:merman"]
 desktop = [
     "dep:gpui-kit",
     "dep:anyhow",
@@ -29,6 +29,7 @@ desktop = [
     "dep:image",
     "dep:getrandom",
     "mermaid",
+    "dep:merman-export",
 ]
 render-check = ["desktop", "gpui-kit/test-support"]
 
@@ -48,7 +49,7 @@ html5ever = "=0.27.0"
 markup5ever_rcdom = "=0.3.0"
 log = "=0.4.35"
 rust-i18n = "=4.2.4"
-unicode-segmentation = "=1.13.3"
+unicode-segmentation = "=1.14.0"
 encoding_rs = "=0.8.44"
 gpui-kit = { version = "=1.0.0", optional = true, features = ["speech"] }
 syntect = { version = "=5.3.0", optional = true, default-features = false, features = [
@@ -56,7 +57,7 @@ syntect = { version = "=5.3.0", optional = true, default-features = false, featu
 ] }
 anyhow = { version = "=1.0.105", optional = true }
 serde = { version = "=1.0.230", features = ["derive"] }
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 regex = "=1.13.2"
 url = { version = "=2.5.9", optional = true }
 sha2 = "=0.10.9"
@@ -77,7 +78,20 @@ image = { version = "=0.25.10", optional = true, default-features = false, featu
     "webp",
     "gif",
 ] }
-mermaid-rs-renderer = { version = "=0.3.1", optional = true, default-features = false }
+merman = { version = "=0.12.5", optional = true, default-features = false, features = [
+    "all-diagrams",
+    "svg",
+    "directive-config",
+    "layout-mermaid-legacy",
+    "png",
+    "outlined-svg",
+    "native-fonts",
+] }
+merman-export = { version = "=0.12.5", optional = true, default-features = false, features = [
+    "png",
+    "outlined-svg",
+    "native-fonts",
+] }
 markverse-rich-editor = { path = "crates/markverse-rich-editor" }
 markverse-win-jumplist = { path = "crates/win-jumplist", optional = true }
 

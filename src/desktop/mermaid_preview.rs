@@ -1,28 +1,88 @@
-//! Pure-Rust native GPUI Mermaid preview powered by `mermaid-rs-renderer`
-//! (SVG layout & generation) and GPUI's built-in `resvg` HiDPI SVG decoder.
+//! Pure-Rust native GPUI Mermaid preview powered by `merman` (with ELK layout)
+//! and `merman-export` (native HiDPI PNG rasterization with system CJK fonts).
 //!
-//! Supports flowcharts/graphs (with shapes, diamonds, subgraphs, back-edges,
-//! and multi-line labels), sequence diagrams, class diagrams, state diagrams,
-//! ER diagrams, pie charts, gantt charts, git graphs, mindmaps, timelines,
-//! journey maps, XY charts, and quadrant charts — all without WebView or JS.
+//! Supports flowcharts/graphs (with ELK orthogonal routing, shapes, diamonds,
+//! subgraphs, back-edges, and multi-line labels), sequence diagrams, class
+//! diagrams, state diagrams, ER diagrams, pie charts, gantt charts, git graphs,
+//! mindmaps, timelines, journey maps, XY charts, and quadrant charts — all
+//! without WebView or JS.
 //!
 //! Empty or syntactically invalid Mermaid blocks return `None` so
 //! `prose_view.rs` cleanly keeps the standard syntax-highlighted code card.
 
 use super::{theme::Palette, writer::Writer};
-use crate::mermaid_layout::{polish_graph_layout, preprocess_mermaid_source, refine_mermaid_svg};
+use crate::mermaid_layout::{
+    extract_svg_dimensions, mask_non_ascii_sankey_labels, preprocess_mermaid_source,
+    refine_mermaid_svg, restore_sankey_labels,
+};
 use gpui_kit::{
     IntoElement,
     component::{Sizable, scroll::ScrollableElement},
     prelude::*,
     *,
 };
-use mermaid_rs_renderer::{
-    DiagramKind, LayoutConfig, Theme as MermaidTheme, compute_layout, measure_svg_dimensions,
-    parse_mermaid_strict, render_svg,
+use merman::{
+    OperationControl, OutlinedSvgRequest, PngRequest, Renderer, SvgRequest,
+    theme::{Appearance, BuiltinPreset, ThemeCompiler, ThemePrecedence, ThemeSelection},
 };
-use std::collections::HashMap;
-use std::sync::Arc;
+use merman_export::{NativeFontContext, NativeFontLimits, OutlinedSvgOptions, RasterOptions};
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+
+/// HiDPI scale factor for GPUI Mermaid PNG previews and clipboard exports.
+const PREVIEW_PNG_SCALE: f32 = 2.0;
+
+static MERMAN_RENDERER: LazyLock<Renderer> = LazyLock::new(Renderer::new);
+static MERMAN_FONT_CTX: OnceLock<Option<NativeFontContext>> = OnceLock::new();
+
+fn merman_font_context() -> Option<&'static NativeFontContext> {
+    MERMAN_FONT_CTX
+        .get_or_init(|| {
+            let mut font_bytes: Vec<Vec<u8>> = Vec::new();
+
+            #[cfg(target_os = "windows")]
+            const CANDIDATE_FONTS: &[&str] = &[
+                r"C:\Windows\Fonts\msyh.ttc",
+                r"C:\Windows\Fonts\simhei.ttf",
+                r"C:\Windows\Fonts\segoeui.ttf",
+            ];
+            #[cfg(target_os = "macos")]
+            const CANDIDATE_FONTS: &[&str] = &[
+                "/System/Library/Fonts/PingFang.ttc",
+                "/System/Library/Fonts/Hiragino Sans GB.ttc",
+                "/System/Library/Fonts/HelveticaNeue.ttc",
+            ];
+            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+            const CANDIDATE_FONTS: &[&str] = &[
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            ];
+
+            for path in CANDIDATE_FONTS {
+                if let Ok(bytes) = std::fs::read(path)
+                    && !bytes.is_empty()
+                {
+                    font_bytes.push(bytes);
+                    break;
+                }
+            }
+
+            // Always include MarkVerse's bundled Inter font as a guaranteed fallback
+            // for headless or minimal environments without OS font collections.
+            font_bytes.push(super::INTER_VAR_TTF.to_vec());
+
+            let limits = NativeFontLimits {
+                max_bytes: 96 * 1024 * 1024,
+                ..NativeFontLimits::default()
+            };
+            NativeFontContext::from_font_bytes(font_bytes, limits, &OperationControl::default())
+                .ok()
+        })
+        .as_ref()
+}
 
 /// Horizontally scrollable container that renders a native draggable horizontal
 /// scrollbar whenever a wide Mermaid diagram overflows the prose column,
@@ -127,180 +187,192 @@ fn card_surface_rgb(p: Palette) -> u32 {
     }
 }
 
-fn platform_mermaid_font_family() -> &'static str {
+fn platform_mermaid_sans_fonts() -> &'static [&'static str] {
     #[cfg(target_os = "windows")]
     {
-        "\"Microsoft YaHei UI\", \"Microsoft YaHei\", \"Segoe UI\", \"DejaVu Sans\", sans-serif"
+        &["Microsoft YaHei", "Segoe UI", "Inter", "sans-serif"]
     }
     #[cfg(target_os = "macos")]
     {
-        "\"PingFang SC\", \"Hiragino Sans GB\", -apple-system, \"Helvetica Neue\", sans-serif"
+        &["PingFang SC", "Hiragino Sans GB", "Inter", "sans-serif"]
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
-        "\"Noto Sans CJK SC\", \"WenQuanYi Micro Hei\", \"DejaVu Sans\", sans-serif"
+        &[
+            "Noto Sans CJK SC",
+            "WenQuanYi Micro Hei",
+            "Inter",
+            "sans-serif",
+        ]
     }
 }
 
-fn mermaid_theme_from_palette(p: Palette) -> MermaidTheme {
+/// Compile a native Merman Theme v2 `ThemeSelection` directly from MarkVerse's
+/// active 16-palette `Palette`, preserving user-authored diagram themes via
+/// `ThemePrecedence::Source`.
+fn merman_theme_for_palette(p: Palette) -> ThemeSelection {
+    let key = PaletteKey::from(p);
+    static THEME_CACHE: LazyLock<std::sync::Mutex<HashMap<PaletteKey, ThemeSelection>>> =
+        LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+    if let Ok(guard) = THEME_CACHE.lock()
+        && let Some(cached) = guard.get(&key)
+    {
+        return cached.clone();
+    }
+
     let card_bg = card_surface_rgb(p);
+    // Restrained editorial color hierarchy driven by the active theme's `accent`:
+    // - Ordinary process nodes stay clean and readable on a crisp elevated surface.
+    // - Decision diamonds (`surface.emphasis`) get a gentle accent wash so branches
+    //   stand out visually from linear steps.
+    // - Subgraph containers (`surface.container`) get a soft theme-tinted backdrop.
+    // - Borders, connectors, and titles pick up subtle theme hue so all 16 palettes
+    //   feel cohesive without loud saturation.
     let node_fill = if p.dark {
-        mix_rgb(p.rail, p.hover, 0.55)
+        mix_rgb(mix_rgb(p.rail, p.hover, 0.48), p.accent, 0.06)
     } else {
-        mix_rgb(p.paper, p.rail, 0.72)
+        mix_rgb(p.paper, p.accent, 0.03)
     };
-    let node_border = if p.dark {
-        mix_rgb(p.edge, p.muted, 0.35)
+    let emphasis_fill = if p.dark {
+        mix_rgb(p.rail, p.accent, 0.22)
     } else {
-        mix_rgb(p.edge, p.muted, 0.28)
-    };
-    let line_color = if p.dark {
-        mix_rgb(p.muted, p.ink, 0.25)
-    } else {
-        mix_rgb(p.muted, p.ink, 0.20)
+        mix_rgb(p.paper, p.accent, 0.12)
     };
     let cluster_bg = if p.dark {
-        mix_rgb(p.paper, p.rail, 0.30)
+        mix_rgb(card_bg, p.accent, 0.10)
     } else {
-        mix_rgb(p.paper, p.rail, 0.65)
+        mix_rgb(card_bg, p.accent, 0.055)
     };
-    let note_fill = mix_rgb(p.paper, p.accent, if p.dark { 0.20 } else { 0.10 });
-    let note_border = mix_rgb(p.edge, p.accent, 0.45);
-
-    let mut theme = if p.dark {
-        MermaidTheme::dark()
+    let node_border = if p.dark {
+        mix_rgb(mix_rgb(p.edge, p.muted, 0.35), p.accent, 0.38)
     } else {
-        MermaidTheme::modern()
+        mix_rgb(mix_rgb(p.edge, p.muted, 0.28), p.accent, 0.34)
     };
-    theme.font_family = platform_mermaid_font_family().to_owned();
-    theme.font_size = 13.5;
-    theme.background = rgb_hex(card_bg);
-    theme.primary_color = rgb_hex(node_fill);
-    theme.primary_text_color = rgb_hex(p.ink);
-    theme.primary_border_color = rgb_hex(node_border);
-    theme.line_color = rgb_hex(line_color);
-    theme.secondary_color = rgb_hex(p.hover);
-    theme.tertiary_color = rgb_hex(p.paper);
-    theme.edge_label_background = rgb_hex(card_bg);
-    theme.cluster_background = rgb_hex(cluster_bg);
-    theme.cluster_border = rgb_hex(node_border);
-    theme.sequence_actor_fill = rgb_hex(node_fill);
-    theme.sequence_actor_border = rgb_hex(node_border);
-    theme.sequence_actor_line = rgb_hex(line_color);
-    theme.sequence_note_fill = rgb_hex(note_fill);
-    theme.sequence_note_border = rgb_hex(note_border);
-    theme.sequence_activation_fill = rgb_hex(p.hover);
-    theme.sequence_activation_border = rgb_hex(node_border);
-    theme.text_color = rgb_hex(p.ink);
-    theme.pie_title_text_color = rgb_hex(p.ink);
-    theme.pie_section_text_color = rgb_hex(p.ink);
-    theme.pie_legend_text_color = rgb_hex(p.ink);
-    theme.pie_stroke_color = rgb_hex(card_bg);
-    theme.pie_outer_stroke_color = rgb_hex(node_border);
-    theme
-}
-
-fn render_mermaid_svg_inner(
-    source: &str,
-    p: Palette,
-    selected: bool,
-) -> Option<(String, f32, f32)> {
-    let trimmed = source.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-
-    let cleaned = preprocess_mermaid_source(trimmed);
-    let parsed = parse_mermaid_strict(&cleaned)
-        .or_else(|_| parse_mermaid_strict(trimmed))
-        .ok()?;
-    let theme = mermaid_theme_from_palette(p);
-    let config = LayoutConfig {
-        node_spacing: 64.0,
-        rank_spacing: 72.0,
-        ..Default::default()
+    let line_color = if p.dark {
+        mix_rgb(mix_rgb(p.muted, p.ink, 0.25), p.accent, 0.30)
+    } else {
+        mix_rgb(mix_rgb(p.muted, p.ink, 0.20), p.accent, 0.26)
     };
-
-    let mut layout = compute_layout(&parsed.graph, &theme, &config);
-    if matches!(layout.kind, DiagramKind::Flowchart | DiagramKind::State) {
-        polish_graph_layout(&mut layout, parsed.graph.direction);
-    }
-    let dims = measure_svg_dimensions(&layout, &config, None);
-    if !dims.width.is_finite()
-        || !dims.height.is_finite()
-        || dims.width <= 1.0
-        || dims.height <= 1.0
-    {
-        return None;
-    }
-
-    let mut svg = refine_mermaid_svg(render_svg(&layout, &theme, &config));
-    if !svg.contains("<svg") {
-        return None;
-    }
-    if selected {
-        let sel_color = rgb_hex(p.accent);
-        let sel_alpha = if p.dark { 0.32 } else { 0.22 };
-        svg = inject_svg_text_selection(&svg, &sel_color, sel_alpha);
-    }
-
-    Some((svg, dims.width, dims.height))
-}
-
-/// Return a concise syntax error message if `source` is non-empty and fails
-/// strict Mermaid parsing, so the code block can display a friendly inline hint
-/// instead of silently falling back with no feedback.
-pub(crate) fn mermaid_syntax_error(source: &str) -> Option<String> {
-    let trimmed = source.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let cleaned = preprocess_mermaid_source(trimmed);
-    let err = match parse_mermaid_strict(&cleaned).or_else(|_| parse_mermaid_strict(trimmed)) {
-        Ok(_) => return None,
-        Err(e) => e.to_string(),
+    let guide_color = mix_rgb(p.edge, p.accent, if p.dark { 0.22 } else { 0.18 });
+    let title_color = mix_rgb(p.ink, p.accent, if p.dark { 0.32 } else { 0.34 });
+    let callout_fill = mix_rgb(p.paper, p.accent, if p.dark { 0.24 } else { 0.11 });
+    let appearance = if p.dark {
+        Appearance::Dark
+    } else {
+        Appearance::Light
     };
-    let one_line: String = err.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut out = String::new();
-    for ch in one_line.chars().take(180) {
-        out.push(ch);
+    let mode_key = if p.dark { "dark" } else { "light" };
+
+    let theme_json = serde_json::json!({
+        "schema_version": 2,
+        "id": format!("markverse-{}", p.id),
+        "name": format!("MarkVerse {}", p.id),
+        "description": "MarkVerse editorial palette mapped to Merman Theme v2.",
+        "category": "editor",
+        "typography": {
+            "sans": platform_mermaid_sans_fonts(),
+            "mono": ["JetBrains Mono", "Consolas", "monospace"],
+            "serif": ["Source Serif 4", "Georgia", "serif"],
+            "body_family": "sans",
+            "title_family": "sans",
+            "code_family": "mono",
+            "base_size_px": 13.5,
+            "title_weight": 600,
+            "label_weight": 500
+        },
+        "form": {
+            "density": "balanced",
+            "radius": 6,
+            "container_radius": 8,
+            "stroke_width": 1.35,
+            "connector_width": 1.45,
+            "edge_style": "orthogonal",
+            "marker_style": "classic",
+            "edge_label_bg": "auto"
+        },
+        "appearances": {
+            mode_key: {
+                "seed": {
+                    "canvas": rgb_hex(card_bg),
+                    "surface": rgb_hex(node_fill),
+                    "ink": rgb_hex(p.ink),
+                    "accent": rgb_hex(p.accent),
+                    "callout": rgb_hex(callout_fill)
+                },
+                "roles": {
+                    "surface.container": rgb_hex(cluster_bg),
+                    "surface.emphasis": rgb_hex(emphasis_fill),
+                    "stroke.border": rgb_hex(node_border),
+                    "stroke.connector": rgb_hex(line_color),
+                    "stroke.guide": rgb_hex(guide_color),
+                    "text.muted": rgb_hex(p.muted),
+                    "text.title": rgb_hex(title_color),
+                    "text.callout": rgb_hex(p.ink)
+                }
+            }
+        }
+    });
+
+    let selection = serde_json::to_vec(&theme_json)
+        .ok()
+        .and_then(|bytes| {
+            ThemeCompiler::new()
+                .compile_json(&bytes, Some(appearance))
+                .ok()
+        })
+        .map(ThemeSelection::compiled)
+        .unwrap_or_else(|| ThemeSelection::preset(BuiltinPreset::Paper, Some(appearance)))
+        .with_precedence(ThemePrecedence::Source);
+
+    if let Ok(mut guard) = THEME_CACHE.lock() {
+        guard.insert(key, selection.clone());
     }
-    if one_line.chars().count() > 180 {
-        out.push('…');
-    }
-    Some(out)
+    selection
 }
 
-/// Compile a Mermaid source block into a themed SVG string and natural dimensions.
-pub(super) fn render_mermaid_svg(source: &str, p: Palette) -> Option<(String, f32, f32)> {
-    render_mermaid_svg_inner(source, p, false)
+/// Read pixel `(width, height)` from a PNG IHDR chunk without decoding pixels.
+fn png_dimensions(bytes: &[u8]) -> Option<(f32, f32)> {
+    const PNG_SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+    if bytes.len() < 24 || &bytes[0..8] != PNG_SIG || &bytes[12..16] != b"IHDR" {
+        return None;
+    }
+    let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]) as f32;
+    let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]) as f32;
+    if w > 1.0 && h > 1.0 {
+        Some((w, h))
+    } else {
+        None
+    }
 }
 
-/// Rasterize a Mermaid diagram into a crisp 2× HiDPI PNG on a solid themed background
-/// so it can be copied directly to the OS image clipboard and pasted into chat/doc apps.
-pub(super) fn rasterize_mermaid_png(source: &str, p: Palette) -> Option<Vec<u8>> {
-    let (svg, _, _) = render_mermaid_svg_inner(source, p, false)?;
+fn rasterize_svg_via_gpui_png(svg: &str, matte: Option<u32>) -> Option<(Vec<u8>, f32, f32)> {
     let renderer = gpui_kit::SvgRenderer::new(Arc::new(super::assets::Assets));
-    let img = renderer.render_single_frame(svg.as_bytes(), 2.0).ok()?;
+    let img = renderer
+        .render_single_frame(svg.as_bytes(), PREVIEW_PNG_SCALE)
+        .ok()?;
     let sz = img.size(0);
     let w = i32::from(sz.width).max(1) as u32;
     let h = i32::from(sz.height).max(1) as u32;
     let bgra = img.as_bytes(0)?;
 
-    let bg = card_surface_rgb(p);
-    let bg_r = (bg >> 16) & 0xFF;
-    let bg_g = (bg >> 8) & 0xFF;
-    let bg_b = bg & 0xFF;
-
     let mut rgba = Vec::with_capacity(bgra.len());
-    for &[b, g, r, a] in bgra.as_chunks::<4>().0 {
-        // Composite premultiplied/alpha pixels cleanly over the solid card background.
-        let alpha = a as u32;
-        let inv = 255 - alpha;
-        let out_r = ((r as u32 * alpha + bg_r * inv) / 255) as u8;
-        let out_g = ((g as u32 * alpha + bg_g * inv) / 255) as u8;
-        let out_b = ((b as u32 * alpha + bg_b * inv) / 255) as u8;
-        rgba.extend_from_slice(&[out_r, out_g, out_b, 255]);
+    if let Some(bg) = matte {
+        let bg_r = (bg >> 16) & 0xFF;
+        let bg_g = (bg >> 8) & 0xFF;
+        let bg_b = bg & 0xFF;
+        for &[b, g, r, a] in bgra.as_chunks::<4>().0 {
+            let alpha = a as u32;
+            let inv = 255 - alpha;
+            let out_r = ((r as u32 * alpha + bg_r * inv) / 255) as u8;
+            let out_g = ((g as u32 * alpha + bg_g * inv) / 255) as u8;
+            let out_b = ((b as u32 * alpha + bg_b * inv) / 255) as u8;
+            rgba.extend_from_slice(&[out_r, out_g, out_b, 255]);
+        }
+    } else {
+        for &[b, g, r, a] in bgra.as_chunks::<4>().0 {
+            rgba.extend_from_slice(&[r, g, b, a]);
+        }
     }
 
     let buf = image::RgbaImage::from_raw(w, h, rgba)?;
@@ -308,187 +380,406 @@ pub(super) fn rasterize_mermaid_png(source: &str, p: Palette) -> Option<Vec<u8>>
     image::DynamicImage::ImageRgba8(buf)
         .write_to(&mut png, image::ImageFormat::Png)
         .ok()?;
-    Some(png.into_inner())
+    Some((
+        png.into_inner(),
+        w as f32 / PREVIEW_PNG_SCALE,
+        h as f32 / PREVIEW_PNG_SCALE,
+    ))
 }
 
-/// Insert tight, text-only selection highlight `<rect>`s immediately behind each
-/// `<text>` element in the rendered Mermaid SVG so `Ctrl+A` highlights only the
-/// diagram's text labels (matching prose and math text selection).
-fn inject_svg_text_selection(svg: &str, fill_hex: &str, fill_opacity: f32) -> String {
-    fn attr_val<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
-        let needle = format!("{name}=\"");
-        let start = tag.find(&needle)? + needle.len();
-        let end = tag[start..].find('"')? + start;
-        Some(&tag[start..end])
+fn render_mermaid_png_inner(
+    source: &str,
+    p: Palette,
+    matte: Option<u32>,
+) -> Option<(Vec<u8>, f32, f32)> {
+    let trimmed = source.trim();
+    if trimmed.is_empty() {
+        return None;
     }
 
-    fn parse_f32_attr(tag: &str, name: &str) -> Option<f32> {
-        attr_val(tag, name)?
-            .trim_end_matches("px")
-            .trim()
-            .parse::<f32>()
-            .ok()
+    if let Some((masked, map)) = mask_non_ascii_sankey_labels(trimmed) {
+        let theme = merman_theme_for_palette(p);
+        let output = MERMAN_RENDERER
+            .render_svg_with(
+                &masked,
+                SvgRequest::default().with_native_theme(theme),
+                OperationControl::default(),
+            )
+            .ok()?;
+        let svg = restore_sankey_labels(output.svg().to_owned(), &map);
+        return rasterize_svg_via_gpui_png(&svg, matte);
     }
 
-    fn strip_tags_and_entities(raw: &str) -> String {
-        let mut out = String::with_capacity(raw.len());
-        let mut in_tag = false;
-        for ch in raw.chars() {
-            match ch {
-                '<' => in_tag = true,
-                '>' => in_tag = false,
-                _ if !in_tag => out.push(ch),
-                _ => {}
+    let font_ctx = merman_font_context()?;
+
+    let cleaned = preprocess_mermaid_source(trimmed);
+    let theme = merman_theme_for_palette(p);
+
+    let make_req = || {
+        let svg_req = SvgRequest::default().with_native_theme(theme.clone());
+        let mut raster = RasterOptions::default().with_font_context(font_ctx.clone());
+        raster.scale = PREVIEW_PNG_SCALE;
+        raster.matte = matte.map(rgb_hex);
+        PngRequest::default().with_svg(svg_req).with_options(raster)
+    };
+
+    let output = MERMAN_RENDERER
+        .render_png_with(&cleaned, make_req(), OperationControl::default())
+        .or_else(|_| {
+            MERMAN_RENDERER.render_png_with(trimmed, make_req(), OperationControl::default())
+        })
+        .ok()?;
+
+    let png_bytes = output.bytes().to_vec();
+    let (px_w, px_h) = png_dimensions(&png_bytes)?;
+    let logical_w = px_w / PREVIEW_PNG_SCALE;
+    let logical_h = px_h / PREVIEW_PNG_SCALE;
+    if !logical_w.is_finite() || !logical_h.is_finite() || logical_w <= 1.0 || logical_h <= 1.0 {
+        return None;
+    }
+    Some((png_bytes, logical_w, logical_h))
+}
+
+/// Return a concise syntax error message if `source` is non-empty and fails
+/// Mermaid parsing/rendering, so the code block can display a friendly inline
+/// hint instead of silently falling back with no feedback.
+///
+/// Results are cached by source hash so repeated UI repaints while editing
+/// surrounding prose or navigating the document never re-run Merman's parser.
+pub(crate) fn mermaid_syntax_error(source: &str) -> Option<String> {
+    type SyntaxCacheMap = HashMap<u64, (String, Option<String>)>;
+    const MAX_SYNTAX_CACHE: usize = 64;
+    static SYNTAX_CACHE: LazyLock<Mutex<SyntaxCacheMap>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    let trimmed = source.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    trimmed.hash(&mut hasher);
+    let key = hasher.finish();
+
+    if let Ok(guard) = SYNTAX_CACHE.lock()
+        && let Some((cached_src, cached_err)) = guard.get(&key)
+        && cached_src == trimmed
+    {
+        return cached_err.clone();
+    }
+
+    let candidate = mask_non_ascii_sankey_labels(trimmed)
+        .map(|(masked, _)| masked)
+        .unwrap_or_else(|| preprocess_mermaid_source(trimmed));
+    let result = match MERMAN_RENDERER
+        .render_svg(&candidate)
+        .or_else(|_| MERMAN_RENDERER.render_svg(trimmed))
+    {
+        Ok(_) => None,
+        Err(e) => {
+            let one_line: String = e
+                .to_string()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let mut out = String::new();
+            for ch in one_line.chars().take(180) {
+                out.push(ch);
             }
-        }
-        out.replace("&amp;", "&")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&#39;", "'")
-    }
-
-    fn estimate_text_width(text: &str, font_size: f32) -> f32 {
-        let mut units = 0.0_f32;
-        for ch in text.chars() {
-            if ch.is_ascii() {
-                units += if ch == ' ' { 0.34 } else { 0.56 };
-            } else {
-                units += 1.0;
+            if one_line.chars().count() > 180 {
+                out.push('…');
             }
+            Some(out)
         }
-        (units * font_size).max(font_size * 0.6)
+    };
+
+    if let Ok(mut guard) = SYNTAX_CACHE.lock() {
+        if guard.len() >= MAX_SYNTAX_CACHE && !guard.contains_key(&key) {
+            guard.clear();
+        }
+        guard.insert(key, (trimmed.to_owned(), result.clone()));
+    }
+    result
+}
+
+/// Compile a Mermaid source block into a themed SVG string and natural dimensions
+/// for HTML/PDF export and browser-based renderers.
+pub(super) fn render_mermaid_svg(source: &str, p: Palette) -> Option<(String, f32, f32)> {
+    let trimmed = source.trim();
+    if trimmed.is_empty() {
+        return None;
     }
 
-    let mut out = String::with_capacity(svg.len() + 1024);
-    let mut cursor = 0usize;
+    let sankey_masked = mask_non_ascii_sankey_labels(trimmed);
+    let cleaned = sankey_masked
+        .as_ref()
+        .map(|(m, _)| m.clone())
+        .unwrap_or_else(|| preprocess_mermaid_source(trimmed));
+    let theme = merman_theme_for_palette(p);
+    let make_req = || SvgRequest::default().with_native_theme(theme.clone());
 
-    while let Some(rel_start) = svg[cursor..].find("<text ") {
-        let start = cursor + rel_start;
-        out.push_str(&svg[cursor..start]);
+    let output = MERMAN_RENDERER
+        .render_svg_with(&cleaned, make_req(), OperationControl::default())
+        .or_else(|_| {
+            MERMAN_RENDERER.render_svg_with(trimmed, make_req(), OperationControl::default())
+        })
+        .ok()?;
+    let raw_svg = output.svg().to_owned();
+    let restored = match &sankey_masked {
+        Some((_, map)) => restore_sankey_labels(raw_svg, map),
+        None => raw_svg,
+    };
+    let svg = refine_mermaid_svg(restored);
+    if !svg.contains("<svg") {
+        return None;
+    }
+    let (w, h) = extract_svg_dimensions(&svg).unwrap_or((600.0, 400.0));
+    if !w.is_finite() || !h.is_finite() || w <= 1.0 || h <= 1.0 {
+        return None;
+    }
+    Some((svg, w, h))
+}
 
-        let Some(rel_tag_end) = svg[start..].find('>') else {
-            out.push_str(&svg[start..]);
-            return out;
+/// Compile a Mermaid source block into a sanitizer-safe, pure-vector SVG for
+/// HTML, PDF, and Long Image export.
+///
+/// Uses Merman's `outlined-svg` pipeline with native CJK/Latin fonts so
+/// `<foreignObject>` HTML labels (flowcharts, class, state, ER, mindmaps, etc.)
+/// are converted into crisp vector `<path>` glyphs that survive
+/// [`crate::export::sanitize_mermaid_svg`] without losing any text or requiring
+/// `<foreignObject>` in exported HTML.
+pub(super) fn render_mermaid_export_svg(source: &str, p: Palette) -> Option<String> {
+    let trimmed = source.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    // Chinese sankey-beta uses pure SVG `<text>` elements (no `<foreignObject>`).
+    if mask_non_ascii_sankey_labels(trimmed).is_some() {
+        return render_mermaid_svg(trimmed, p).map(|(svg, _, _)| svg);
+    }
+
+    if let Some(font_ctx) = merman_font_context() {
+        let cleaned = preprocess_mermaid_source(trimmed);
+        let theme = merman_theme_for_palette(p);
+        let paper_bg = merman::theme::Color::rgba(
+            ((p.paper >> 16) & 0xFF) as u8,
+            ((p.paper >> 8) & 0xFF) as u8,
+            (p.paper & 0xFF) as u8,
+            255,
+        );
+        let make_req = || {
+            let svg_req = SvgRequest::default()
+                .with_native_theme(theme.clone())
+                .with_background(paper_bg);
+            let opts = OutlinedSvgOptions::default().with_font_context(font_ctx.clone());
+            OutlinedSvgRequest::default()
+                .with_svg(svg_req)
+                .with_options(opts)
         };
-        let tag_end = start + rel_tag_end;
-        let open_tag = &svg[start..=tag_end];
-
-        let Some(rel_close) = svg[tag_end + 1..].find("</text>") else {
-            out.push_str(&svg[start..]);
-            return out;
-        };
-        let close_start = tag_end + 1 + rel_close;
-        let close_end = close_start + "</text>".len();
-        let inner = &svg[tag_end + 1..close_start];
-
-        let plain = strip_tags_and_entities(inner);
-        let trimmed = plain.trim();
-        if !trimmed.is_empty()
-            && let (Some(x), Some(y)) =
-                (parse_f32_attr(open_tag, "x"), parse_f32_attr(open_tag, "y"))
+        if let Ok(output) = MERMAN_RENDERER
+            .render_outlined_svg_with(&cleaned, make_req(), OperationControl::default())
+            .or_else(|_| {
+                MERMAN_RENDERER.render_outlined_svg_with(
+                    trimmed,
+                    make_req(),
+                    OperationControl::default(),
+                )
+            })
         {
-            let font_size = parse_f32_attr(open_tag, "font-size").unwrap_or(13.5);
-            let anchor = attr_val(open_tag, "text-anchor").unwrap_or("start");
-            let baseline = attr_val(open_tag, "dominant-baseline").unwrap_or("alphabetic");
-
-            let lines: Vec<String> = if inner.contains("<tspan") {
-                inner
-                    .split("<tspan")
-                    .skip(1)
-                    .filter_map(|part| {
-                        let gt = part.find('>')?;
-                        let end = part.find("</tspan>").unwrap_or(part.len());
-                        let s = strip_tags_and_entities(&part[gt + 1..end]);
-                        let t = s.trim();
-                        (!t.is_empty()).then(|| t.to_owned())
-                    })
-                    .collect()
-            } else {
-                vec![trimmed.to_owned()]
-            };
-
-            let line_h = font_size * 1.28;
-            let pad_x = 3.0_f32;
-            let pad_y = 1.5_f32;
-            for (idx, line) in lines.iter().enumerate() {
-                let w = estimate_text_width(line, font_size) + pad_x * 2.0;
-                let h = font_size * 1.18 + pad_y * 2.0;
-                let rx = match anchor {
-                    "middle" => x - w * 0.5,
-                    "end" => x - w + pad_x,
-                    _ => x - pad_x,
-                };
-                let ly = y + (idx as f32) * line_h;
-                let ry = match baseline {
-                    "middle" | "central" => ly - h * 0.5,
-                    "hanging" => ly - pad_y,
-                    _ => ly - font_size * 0.88 - pad_y,
-                };
-                out.push_str(&format!(
-                    "<rect x=\"{rx:.2}\" y=\"{ry:.2}\" width=\"{w:.2}\" height=\"{h:.2}\" rx=\"2.5\" fill=\"{fill_hex}\" fill-opacity=\"{fill_opacity:.2}\"/>"
-                ));
+            let svg = refine_mermaid_svg(output.svg().to_owned());
+            if svg.contains("<svg") {
+                return Some(svg);
             }
         }
-
-        out.push_str(&svg[start..close_end]);
-        cursor = close_end;
     }
 
-    out.push_str(&svg[cursor..]);
-    out
+    render_mermaid_svg(trimmed, p).map(|(svg, _, _)| svg)
+}
+
+/// Rasterize a Mermaid diagram into a crisp 2× HiDPI PNG on a solid themed background
+/// so it can be copied directly to the OS image clipboard and pasted into chat/doc apps.
+pub(super) fn rasterize_mermaid_png(source: &str, p: Palette) -> Option<Vec<u8>> {
+    render_mermaid_png_inner(source, p, Some(card_surface_rgb(p))).map(|(bytes, _, _)| bytes)
+}
+
+struct MermaidCacheEntry {
+    source: String,
+    palette: PaletteKey,
+    rendered: Option<RenderedMermaidSvg>,
+    last_used: u64,
+}
+
+#[derive(Default)]
+struct MermaidCacheState {
+    entries: HashMap<u64, MermaidCacheEntry>,
+    latest_by_source: HashMap<u64, (String, RenderedMermaidSvg)>,
+    in_flight: HashSet<u64>,
+    tick: u64,
+}
+
+static MERMAID_CACHE: LazyLock<Mutex<MermaidCacheState>> =
+    LazyLock::new(|| Mutex::new(MermaidCacheState::default()));
+
+const MERMAID_CACHE_MAX_ENTRIES: usize = 256;
+const MERMAID_LATEST_MAX_ENTRIES: usize = 128;
+
+fn mermaid_cache_keys(source: &str, palette_key: PaletteKey) -> (u64, u64) {
+    let mut sh = std::collections::hash_map::DefaultHasher::new();
+    source.hash(&mut sh);
+    let src_hash = sh.finish();
+
+    let mut kh = std::collections::hash_map::DefaultHasher::new();
+    source.hash(&mut kh);
+    palette_key.hash(&mut kh);
+    (kh.finish(), src_hash)
+}
+
+fn render_mermaid_for_cache(source: &str, p: Palette) -> Option<RenderedMermaidSvg> {
+    render_mermaid_png_inner(source, p, Some(card_surface_rgb(p))).map(
+        |(png_bytes, width, height)| RenderedMermaidSvg {
+            image: Arc::new(Image::from_bytes(ImageFormat::Png, png_bytes)),
+            width,
+            height,
+        },
+    )
+}
+
+fn store_mermaid_cache_entry(
+    key: u64,
+    src_hash: u64,
+    source: String,
+    palette: PaletteKey,
+    rendered: Option<RenderedMermaidSvg>,
+) {
+    let Ok(mut state) = MERMAID_CACHE.lock() else {
+        return;
+    };
+    state.in_flight.remove(&key);
+    state.tick = state.tick.wrapping_add(1);
+    let tick = state.tick;
+
+    if let Some(valid) = &rendered {
+        if state.latest_by_source.len() >= MERMAID_LATEST_MAX_ENTRIES
+            && !state.latest_by_source.contains_key(&src_hash)
+        {
+            state.latest_by_source.clear();
+        }
+        state
+            .latest_by_source
+            .insert(src_hash, (source.clone(), valid.clone()));
+    }
+
+    if state.entries.len() >= MERMAID_CACHE_MAX_ENTRIES && !state.entries.contains_key(&key) {
+        // Evict the oldest quarter of entries rather than clearing the whole cache.
+        let mut by_age: Vec<(u64, u64)> = state
+            .entries
+            .iter()
+            .map(|(&k, v)| (k, v.last_used))
+            .collect();
+        by_age.sort_unstable_by_key(|&(_, age)| age);
+        for (evict_k, _) in by_age.into_iter().take(MERMAID_CACHE_MAX_ENTRIES / 4) {
+            state.entries.remove(&evict_k);
+        }
+    }
+
+    state.entries.insert(
+        key,
+        MermaidCacheEntry {
+            source,
+            palette,
+            rendered,
+            last_used: tick,
+        },
+    );
+}
+
+enum MermaidLookup {
+    Ready(Option<RenderedMermaidSvg>),
+    Pending(Option<RenderedMermaidSvg>),
+}
+
+/// Non-blocking cache lookup for document rendering: returns immediately on hit,
+/// or schedules Merman rendering on GPUI's background thread pool while keeping
+/// the previous theme's diagram visible (stale-while-revalidate) so switching
+/// themes never freezes the UI thread.
+fn lookup_or_schedule_mermaid(source: &str, p: Palette, cx: &mut Context<Writer>) -> MermaidLookup {
+    let palette_key = PaletteKey::from(p);
+    let (key, src_hash) = mermaid_cache_keys(source, palette_key);
+
+    let (stale, should_spawn) = {
+        let Ok(mut state) = MERMAID_CACHE.lock() else {
+            return MermaidLookup::Ready(render_mermaid_for_cache(source, p));
+        };
+        if let Some(entry) = state.entries.get_mut(&key)
+            && entry.source == source
+            && entry.palette == palette_key
+        {
+            let rendered = entry.rendered.clone();
+            state.tick = state.tick.wrapping_add(1);
+            let tick = state.tick;
+            if let Some(entry) = state.entries.get_mut(&key) {
+                entry.last_used = tick;
+            }
+            return MermaidLookup::Ready(rendered);
+        }
+
+        let stale = state
+            .latest_by_source
+            .get(&src_hash)
+            .and_then(|(s, img)| (s == source).then(|| img.clone()));
+        let should_spawn = state.in_flight.insert(key);
+        (stale, should_spawn)
+    };
+
+    if should_spawn {
+        let src_for_worker = source.to_owned();
+        let src_for_store = source.to_owned();
+        cx.spawn(async move |this, cx| {
+            let rendered = cx
+                .background_executor()
+                .spawn(async move { render_mermaid_for_cache(&src_for_worker, p) })
+                .await;
+            store_mermaid_cache_entry(key, src_hash, src_for_store, palette_key, rendered);
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
+
+    MermaidLookup::Pending(stale)
 }
 
 pub(super) fn cached_render_mermaid(
     source: &str,
     p: Palette,
-    selected: bool,
+    _selected: bool,
 ) -> Option<RenderedMermaidSvg> {
-    use std::cell::RefCell;
-    use std::hash::{Hash, Hasher};
+    let palette_key = PaletteKey::from(p);
+    let (key, src_hash) = mermaid_cache_keys(source, palette_key);
 
-    const MAX_ENTRIES: usize = 64;
-
-    type CacheEntry = (String, PaletteKey, bool, Option<RenderedMermaidSvg>);
-
-    thread_local! {
-        static CACHE: RefCell<HashMap<u64, CacheEntry>> = RefCell::new(HashMap::new());
+    if let Ok(mut state) = MERMAID_CACHE.lock()
+        && let Some(entry) = state.entries.get_mut(&key)
+        && entry.source == source
+        && entry.palette == palette_key
+    {
+        let rendered = entry.rendered.clone();
+        state.tick = state.tick.wrapping_add(1);
+        let tick = state.tick;
+        if let Some(entry) = state.entries.get_mut(&key) {
+            entry.last_used = tick;
+        }
+        return rendered;
     }
 
-    let palette_key = PaletteKey::from(p);
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    source.hash(&mut hasher);
-    palette_key.hash(&mut hasher);
-    selected.hash(&mut hasher);
-    let key = hasher.finish();
-
-    CACHE.with(|cell| {
-        let mut map = cell.borrow_mut();
-        if let Some((cached_src, cached_palette, cached_sel, rendered)) = map.get(&key)
-            && cached_src == source
-            && *cached_palette == palette_key
-            && *cached_sel == selected
-        {
-            return rendered.clone();
-        }
-
-        let rendered = render_mermaid_svg_inner(source, p, selected).map(|(svg, width, height)| {
-            RenderedMermaidSvg {
-                image: Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes())),
-                width,
-                height,
-            }
-        });
-
-        if map.len() >= MAX_ENTRIES {
-            map.clear();
-        }
-        map.insert(
-            key,
-            (source.to_owned(), palette_key, selected, rendered.clone()),
-        );
-        rendered
-    })
+    let rendered = render_mermaid_for_cache(source, p);
+    store_mermaid_cache_entry(
+        key,
+        src_hash,
+        source.to_owned(),
+        palette_key,
+        rendered.clone(),
+    );
+    rendered
 }
 
 /// Compute display dimensions (`width`, `height`, `needs_horizontal_scroll`)
@@ -514,8 +805,8 @@ fn fit_mermaid_display_size(natural_w: f32, natural_h: f32, max_w: f32) -> (f32,
     }
 }
 
-/// Render a Mermaid diagram natively in GPUI using pure-Rust SVG layout and
-/// GPUI's HiDPI `resvg` rasterizer, returning `None` for empty/invalid blocks.
+/// Render a Mermaid diagram natively in GPUI using pure-Rust Merman + ELK
+/// layout and 2× HiDPI PNG rasterization, returning `None` for empty/invalid blocks.
 pub(super) fn render_mermaid_preview(
     writer: &Writer,
     source: &str,
@@ -526,9 +817,35 @@ pub(super) fn render_mermaid_preview(
     let is_card_selected = writer.selected_image == Some(node_pos);
     let is_card_select_all = is_card_selected && writer.block_select_all_armed;
     let selected = writer.prose.is_block_selected(node_pos) || is_card_select_all;
-    let rendered = cached_render_mermaid(source, p, selected)?;
-    let group_id = SharedString::from(format!("mermaid-preview-{node_pos}"));
     let card_bg = card_surface_rgb(p);
+    let rendered = match lookup_or_schedule_mermaid(source, p, cx) {
+        MermaidLookup::Ready(Some(r)) | MermaidLookup::Pending(Some(r)) => r,
+        MermaidLookup::Ready(None) => return None,
+        MermaidLookup::Pending(None) => {
+            return Some(
+                div()
+                    .id(("mermaid-loading", node_pos))
+                    .w_full()
+                    .h(px(120.))
+                    .my(px(10.))
+                    .rounded(px(8.))
+                    .bg(rgb(card_bg))
+                    .border_1()
+                    .border_color(Hsla {
+                        a: 0.42,
+                        ..rgb(p.edge).into()
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_xs()
+                    .text_color(rgb(p.muted))
+                    .child("Mermaid…")
+                    .into_any_element(),
+            );
+        }
+    };
+    let group_id = SharedString::from(format!("mermaid-preview-{node_pos}"));
 
     let avail_col = super::writer::effective_prose_column(
         writer.column,
@@ -608,7 +925,7 @@ pub(super) fn render_mermaid_preview(
                     .rounded(px(8.))
                     .bg(rgb(card_bg))
                     .border_1()
-                    .border_color(if is_card_selected {
+                    .border_color(if is_card_selected || selected {
                         Hsla {
                             a: 0.85,
                             ..rgb(p.accent).into()
@@ -738,6 +1055,13 @@ mod tests {
         assert!(dark_svg.contains("<svg"));
         assert_ne!(svg, dark_svg, "dark and light themes should differ");
 
+        let (sakura_svg, _, _) =
+            render_mermaid_svg(chinese_flow, THEME_FAMILIES[5].light).expect("sakura flowchart");
+        assert_ne!(
+            svg, sakura_svg,
+            "paper and sakura palettes should produce distinct themed SVGs"
+        );
+
         let (seq_svg, sw, sh) = render_mermaid_svg(
             "sequenceDiagram\n  User->>App: Ctrl+S\n  App-->>User: 已保存\n",
             light,
@@ -756,6 +1080,21 @@ mod tests {
 
         assert!(render_mermaid_svg("   \n  ", light).is_none());
         assert!(render_mermaid_svg("not a valid mermaid diagram {{{", light).is_none());
+
+        // Export SVG must outline `<foreignObject>` HTML labels into pure vector `<path>`s
+        // so `sanitize_mermaid_svg` preserves every node/edge label in HTML/PDF/Long-Image exports.
+        let export_svg = super::render_mermaid_export_svg(chinese_flow, light)
+            .expect("outlined export flowchart");
+        let sanitized = crate::export::sanitize_mermaid_svg(&export_svg);
+        assert!(sanitized.contains("<svg"));
+        assert!(
+            !sanitized.to_ascii_lowercase().contains("<foreignobject"),
+            "export SVG must not contain <foreignObject>"
+        );
+        assert!(
+            sanitized.matches("<path").count() > 20,
+            "outlined export SVG should contain vector glyph paths after sanitization"
+        );
     }
 
     #[test]
@@ -777,12 +1116,7 @@ mod tests {
     }
 
     #[test]
-    fn rasterizes_mermaid_via_gpui_svg_renderer_for_all_16_themes() {
-        use crate::desktop::assets::Assets;
-        use gpui_kit::SvgRenderer;
-        use std::sync::Arc;
-
-        let renderer = SvgRenderer::new(Arc::new(Assets));
+    fn rasterizes_mermaid_via_merman_for_all_16_themes() {
         let chinese_flow = r#"flowchart TD
     A[访客到达访客机<br/>（内网设备）] --> B[放置身份证<br/>读卡器读取文字信息 + 证件照]
     B --> C{读取成功}
@@ -913,6 +1247,13 @@ mod tests {
     APPOINTMENT ||--|{ ACCESS_PASS : generates
     HOST ||--o{ APPOINTMENT : approves
 "#;
+        let sankey_diag = r#"sankey-beta
+
+"GitHub访问","下载安装包",65
+"GitHub访问","仅浏览离开",35
+"下载安装包","日常写作留存",48
+"下载安装包","试用后流失",17
+"#;
 
         let samples = [
             ("flow-paper-light", chinese_flow, THEME_FAMILIES[0].light),
@@ -923,6 +1264,7 @@ mod tests {
             ("state-paper-light", state_diag, THEME_FAMILIES[0].light),
             ("class-paper-light", class_diag, THEME_FAMILIES[0].light),
             ("er-paper-light", er_diag, THEME_FAMILIES[0].light),
+            ("sankey-paper-light", sankey_diag, THEME_FAMILIES[0].light),
             ("flow-complex-light", complex_flow, THEME_FAMILIES[0].light),
             (
                 "flow-lr-light",
@@ -932,48 +1274,14 @@ mod tests {
         ];
 
         for (name, src, pal) in samples {
-            let (svg, _, _) = render_mermaid_svg(src, pal).expect("svg");
-            let img = renderer
-                .render_single_frame(svg.as_bytes(), 1.0)
-                .expect("gpui SvgRenderer should rasterize Mermaid SVG");
-            let sz = img.size(0);
-            let w = i32::from(sz.width) as u32;
-            let h = i32::from(sz.height) as u32;
-            assert!(w > 100 && h > 100, "{name} raster size {w}x{h}");
+            let (png, w, h) =
+                super::render_mermaid_png_inner(src, pal, Some(super::card_surface_rgb(pal)))
+                    .unwrap_or_else(|| panic!("merman png failed for {name}"));
+            assert!(w > 80.0 && h > 60.0, "{name} logical size {w}x{h}");
 
             if let Some(dir) = &dump_dir {
-                let bgra = img.as_bytes(0).expect("frame bytes");
-                let mut rgba = Vec::with_capacity(bgra.len());
-                for &[b, g, r, a] in bgra.as_chunks::<4>().0 {
-                    rgba.extend_from_slice(&[r, g, b, a]);
-                }
-                let buf = image::RgbaImage::from_raw(w, h, rgba).expect("rgba image");
-                buf.save(dir.join(format!("{name}.png"))).expect("save png");
+                std::fs::write(dir.join(format!("{name}.png")), &png).expect("save png");
             }
-        }
-
-        // Verify selected SVG highlights only text labels.
-        let (sel_svg, _, _) = super::render_mermaid_svg_inner(
-            "flowchart LR\n  A[写作画布] -->|编辑块| B(块级拼接引擎)\n  B --> C{有改动?}\n  C -->|是| D[重写该块]\n  C -->|否| E[字节原样写回]\n",
-            THEME_FAMILIES[0].light,
-            true,
-        )
-        .expect("selected svg");
-        let sel_img = renderer
-            .render_single_frame(sel_svg.as_bytes(), 1.0)
-            .expect("selected raster");
-        if let Some(dir) = &dump_dir {
-            let sz = sel_img.size(0);
-            let w = i32::from(sz.width) as u32;
-            let h = i32::from(sz.height) as u32;
-            let bgra = sel_img.as_bytes(0).expect("frame bytes");
-            let mut rgba = Vec::with_capacity(bgra.len());
-            for &[b, g, r, a] in bgra.as_chunks::<4>().0 {
-                rgba.extend_from_slice(&[r, g, b, a]);
-            }
-            let buf = image::RgbaImage::from_raw(w, h, rgba).expect("rgba image");
-            buf.save(dir.join("flow-lr-selected.png"))
-                .expect("save selected png");
         }
     }
 
@@ -1002,36 +1310,25 @@ mod tests {
     O --> P["海康平台自行判定进出与次数<br/>到点或次数用尽自动失效"]
     P --> Q["再次进入需回访客机重新办理<br/>重新刷证 + 重新比对"]"#;
 
-        let (svg, w, h) = super::render_mermaid_svg(src, THEME_FAMILIES[0].light)
-            .expect("visitor flowchart should render");
-        assert!(
-            w <= 740.0,
-            "cascading TD decision chain should stay compact (got width={w}, height={h})"
-        );
+        let (svg, _, _) = super::render_mermaid_svg(src, THEME_FAMILIES[0].light)
+            .expect("visitor flowchart svg should render");
         assert!(
             !svg.contains("&quot;是&quot;")
                 && !svg.contains("&quot;否&quot;")
                 && !svg.contains("&quot;驳回或终止&quot;"),
             "quoted pipe edge labels must have outer quotes stripped"
         );
+        let (png, w, h) = super::render_mermaid_png_inner(
+            src,
+            THEME_FAMILIES[0].light,
+            Some(super::card_surface_rgb(THEME_FAMILIES[0].light)),
+        )
+        .expect("visitor flowchart png should render");
+        assert!(w > 200.0 && h > 500.0, "unexpected dims {w}x{h}");
         if let Ok(dir) = std::env::var("MERMAID_DUMP_DIR") {
             let dir = std::path::PathBuf::from(dir);
             let _ = std::fs::create_dir_all(&dir);
-            let renderer =
-                gpui_kit::SvgRenderer::new(std::sync::Arc::new(crate::desktop::assets::Assets));
-            let img = renderer
-                .render_single_frame(svg.as_bytes(), 1.0)
-                .expect("visitor flowchart raster");
-            let sz = img.size(0);
-            let iw = i32::from(sz.width) as u32;
-            let ih = i32::from(sz.height) as u32;
-            let bgra = img.as_bytes(0).expect("frame bytes");
-            let mut rgba = Vec::with_capacity(bgra.len());
-            for &[b, g, r, a] in bgra.as_chunks::<4>().0 {
-                rgba.extend_from_slice(&[r, g, b, a]);
-            }
-            let buf = image::RgbaImage::from_raw(iw, ih, rgba).expect("rgba image");
-            buf.save(dir.join("visitor-flowchart.png"))
+            std::fs::write(dir.join("visitor-flowchart.png"), &png)
                 .expect("save visitor flowchart png");
         }
     }

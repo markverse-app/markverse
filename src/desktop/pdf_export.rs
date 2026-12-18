@@ -54,9 +54,7 @@ pub(super) fn build_export_html(
     };
 
     let hl = |lang: &str, code: &str| highlight::highlight_html(lang, code, effective_dark);
-    let mermaid = |code: &str| {
-        mermaid_preview::render_mermaid_svg(code, mermaid_palette).map(|(svg, _, _)| svg)
-    };
+    let mermaid = |code: &str| mermaid_preview::render_mermaid_export_svg(code, mermaid_palette);
 
     to_html_with_options(
         title,
