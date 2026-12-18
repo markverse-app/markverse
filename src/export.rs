@@ -273,6 +273,7 @@ pub fn to_html_with_options(
     let mut in_metadata_block = false;
     let mut in_code_block: Option<String> = None;
     let mut code_buf = String::new();
+    let mut mermaid_idx: usize = 0;
     let mut in_image: Option<(String, String, String)> = None;
     let mut alignments: Vec<Alignment> = Vec::new();
     let mut in_table_head = false;
@@ -301,8 +302,10 @@ pub fn to_html_with_options(
                         && let Some(render_svg) = hooks.render_mermaid
                         && let Some(svg) = render_svg(&code_buf)
                     {
+                        let prefix = format!("mv-m{mermaid_idx}-");
+                        mermaid_idx += 1;
                         body.push_str("<div class=\"mermaid-card\">");
-                        body.push_str(&sanitize_mermaid_svg(&svg));
+                        body.push_str(&sanitize_mermaid_svg_with_prefix(&svg, Some(&prefix)));
                         body.push_str("</div>\n");
                     } else {
                         let lang_label = if lang_token.is_empty() {
@@ -1309,8 +1312,52 @@ pub fn append_csp_script_hash(html: String, script_hash: &str) -> String {
 /// elements and safe attributes (stripping `<script>`, `<foreignObject>`,
 /// `<animate>`/`<set>`, `on*` event handlers, and non-allowlisted `href` URLs).
 pub fn sanitize_mermaid_svg(svg: &str) -> String {
+    sanitize_mermaid_svg_with_prefix(svg, None)
+}
+
+/// Same as [`sanitize_mermaid_svg`], optionally prefixing all internal `id`
+/// definitions and `#id` / `url(#id)` references so multiple inline SVGs in the
+/// same HTML/PDF/Long-Image document never collide on `<clipPath id="clip1">`
+/// or `<linearGradient>` IDs.
+fn sanitize_mermaid_svg_with_prefix(svg: &str, id_prefix: Option<&str>) -> String {
     use html5ever::{ParseOpts, parse_document, tendril::TendrilSink};
     use markup5ever_rcdom::{Handle, NodeData, RcDom};
+
+    fn prefix_url_fragments(val: &str, prefix: &str) -> String {
+        let mut out = String::with_capacity(val.len() + 16);
+        let mut rest = val;
+        while let Some(idx) = rest.to_ascii_lowercase().find("url(") {
+            out.push_str(&rest[..idx + 4]);
+            rest = &rest[idx + 4..];
+            let trimmed_start = rest.trim_start();
+            let ws_len = rest.len() - trimmed_start.len();
+            out.push_str(&rest[..ws_len]);
+            rest = trimmed_start;
+            if let Some(after_quote) = rest.strip_prefix('"') {
+                out.push('"');
+                rest = after_quote;
+                if let Some(after_hash) = rest.strip_prefix('#') {
+                    out.push('#');
+                    out.push_str(prefix);
+                    rest = after_hash;
+                }
+            } else if let Some(after_quote) = rest.strip_prefix('\'') {
+                out.push('\'');
+                rest = after_quote;
+                if let Some(after_hash) = rest.strip_prefix('#') {
+                    out.push('#');
+                    out.push_str(prefix);
+                    rest = after_hash;
+                }
+            } else if let Some(after_hash) = rest.strip_prefix('#') {
+                out.push('#');
+                out.push_str(prefix);
+                rest = after_hash;
+            }
+        }
+        out.push_str(rest);
+        out
+    }
 
     fn is_allowed_svg_tag(lower: &str) -> bool {
         matches!(
@@ -1439,12 +1486,23 @@ pub fn sanitize_mermaid_svg(svg: &str) -> String {
         escape_html(&no_ext_urls)
     }
 
-    fn serialize_svg_node(handle: &Handle, out: &mut String, in_style: bool) {
+    fn serialize_svg_node(
+        handle: &Handle,
+        out: &mut String,
+        in_style: bool,
+        id_prefix: Option<&str>,
+    ) {
         match &handle.data {
             NodeData::Text { contents } => {
                 let text = contents.borrow();
                 if in_style {
-                    out.push_str(&sanitize_style_text(&text));
+                    let mut css = sanitize_style_text(&text);
+                    if let Some(prefix) = id_prefix {
+                        css = prefix_url_fragments(&css, prefix);
+                        // Also scope `#merman` root ID selectors if present.
+                        css = css.replace("#merman", &format!("#{prefix}merman"));
+                    }
+                    out.push_str(&css);
                 } else {
                     out.push_str(&escape_html(&text));
                 }
@@ -1487,6 +1545,21 @@ pub fn sanitize_mermaid_svg(svg: &str) -> String {
                     } else if attr_lower == "style" && !is_safe_svg_style_attr(val) {
                         continue;
                     }
+                    let scoped_val: std::borrow::Cow<'_, str> = if let Some(prefix) = id_prefix {
+                        if attr_lower == "id" && !val.is_empty() {
+                            std::borrow::Cow::Owned(format!("{prefix}{val}"))
+                        } else if (attr_lower == "href" || attr_lower == "xlink:href")
+                            && let Some(frag) = val.trim().strip_prefix('#')
+                        {
+                            std::borrow::Cow::Owned(format!("#{prefix}{frag}"))
+                        } else if val.contains("url(") || val.contains("URL(") {
+                            std::borrow::Cow::Owned(prefix_url_fragments(val, prefix))
+                        } else {
+                            std::borrow::Cow::Borrowed(val)
+                        }
+                    } else {
+                        std::borrow::Cow::Borrowed(val)
+                    };
                     out.push(' ');
                     if is_xlink_href {
                         out.push_str("xlink:href");
@@ -1500,7 +1573,7 @@ pub fn sanitize_mermaid_svg(svg: &str) -> String {
                         out.push_str(attr_local);
                     }
                     out.push_str("=\"");
-                    out.push_str(&escape_html(val));
+                    out.push_str(&escape_html(&scoped_val));
                     out.push('"');
                 }
                 let children = handle.children.borrow();
@@ -1510,7 +1583,7 @@ pub fn sanitize_mermaid_svg(svg: &str) -> String {
                     out.push('>');
                     let child_in_style = lower == "style";
                     for child in children.iter() {
-                        serialize_svg_node(child, out, child_in_style);
+                        serialize_svg_node(child, out, child_in_style, id_prefix);
                     }
                     out.push_str("</");
                     out.push_str(tag);
@@ -1521,15 +1594,15 @@ pub fn sanitize_mermaid_svg(svg: &str) -> String {
         }
     }
 
-    fn collect_svgs(handle: &Handle, out: &mut String) {
+    fn collect_svgs(handle: &Handle, out: &mut String, id_prefix: Option<&str>) {
         if let NodeData::Element { name, .. } = &handle.data
             && name.local.as_ref().eq_ignore_ascii_case("svg")
         {
-            serialize_svg_node(handle, out, false);
+            serialize_svg_node(handle, out, false, id_prefix);
             return;
         }
         for child in handle.children.borrow().iter() {
-            collect_svgs(child, out);
+            collect_svgs(child, out, id_prefix);
         }
     }
 
@@ -1540,7 +1613,7 @@ pub fn sanitize_mermaid_svg(svg: &str) -> String {
         return String::new();
     };
     let mut out = String::with_capacity(svg.len());
-    collect_svgs(&dom.document, &mut out);
+    collect_svgs(&dom.document, &mut out, id_prefix);
     out
 }
 
@@ -2155,5 +2228,34 @@ mod tests {
         let combined = append_csp_script_hash(with_toc, "'sha256-EXTRA='");
         assert_eq!(combined.matches("script-src ").count(), 1);
         assert!(combined.contains("script-src 'sha256-EXTRA=' 'sha256-"));
+    }
+
+    #[test]
+    fn scopes_svg_ids_per_mermaid_diagram_to_prevent_clippath_collisions() {
+        let md = "```mermaid\ngraph TD\nA-->B\n```\n\n```mermaid\nerDiagram\nUSER ||--o{ DOC : writes\n```\n";
+        let mock_svg = r##"<svg xmlns="http://www.w3.org/2000/svg"><defs><clipPath id="clip1"><rect width="50" height="50"/></clipPath></defs><g clip-path="url(#clip1)"><path d="M0 0h10"/></g></svg>"##;
+        let html = to_html_with_options(
+            "multi.md",
+            md,
+            ExportTheme::default(),
+            ExportRenderHooks {
+                render_mermaid: Some(&|_| Some(mock_svg.to_owned())),
+                ..ExportRenderHooks::default()
+            },
+        );
+        assert!(
+            html.contains(r#"id="mv-m0-clip1""#)
+                && html.contains(r#"clip-path="url(#mv-m0-clip1)""#),
+            "first diagram should get mv-m0- scoped IDs"
+        );
+        assert!(
+            html.contains(r#"id="mv-m1-clip1""#)
+                && html.contains(r#"clip-path="url(#mv-m1-clip1)""#),
+            "second diagram should get mv-m1- scoped IDs"
+        );
+        assert!(
+            !html.contains(r#"id="clip1""#),
+            "unscoped clip1 ID must not leak into multi-diagram HTML"
+        );
     }
 }
