@@ -205,6 +205,7 @@ impl Workbench {
         self.folder_generation += 1;
         self.loading = false;
         self.folder = None;
+        self.sync_graph_folder(c);
         self.files.clear();
         self.collapsed.clear();
         self.notice = Some(
@@ -279,6 +280,7 @@ impl Workbench {
                         s.files = files;
                         s.remember_folder(&path, reveal);
                         s.folder = Some(path);
+                        s.sync_graph_folder(c);
                         if reveal {
                             s.sidebar = true;
                             s.outline = false;

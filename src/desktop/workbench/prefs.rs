@@ -91,6 +91,9 @@ impl Workbench {
                 c.notify();
             });
         }
+        if let Some(gv) = &self.graph_view {
+            gv.update(c, |g, c| g.set_palette(p, c));
+        }
         c.notify();
     }
     pub(in crate::desktop) fn sync_writers_preferences(&mut self, c: &mut Context<Self>) {

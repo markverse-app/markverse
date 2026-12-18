@@ -196,6 +196,7 @@ impl Workbench {
             _subscription: sub,
         });
         self.active = self.tabs.len() - 1;
+        self.sync_graph_active_doc(c);
         self.tab_scroll.scroll_to_item(self.active);
         self.focus_writer(w, c);
         self.session_changed();
@@ -247,6 +248,7 @@ impl Workbench {
         self.cancel_input(w, c);
         self.toc_collapsed.clear();
         self.active = index;
+        self.sync_graph_active_doc(c);
         if let Some(path) = self.tabs.get(index).and_then(|t| t.path.clone()) {
             self.remember(&path, c);
         }
@@ -477,6 +479,7 @@ impl Workbench {
             self.active = self.active.min(self.tabs.len() - 1);
             self.focus_writer(w, c);
         }
+        self.sync_graph_active_doc(c);
         c.notify();
     }
     pub(in crate::desktop) fn discard_close(

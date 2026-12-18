@@ -3,6 +3,7 @@ mod ai_drawer;
 mod ai_history;
 pub mod assets;
 mod controls;
+mod graph_view;
 mod highlight;
 mod html_preview;
 mod math_preview;

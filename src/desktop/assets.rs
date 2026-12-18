@@ -91,6 +91,7 @@ impl AssetSource for Assets {
             "align-right",
             "copy",
             "outline",
+            "graph",
             "grip",
             "highlight",
             "history",

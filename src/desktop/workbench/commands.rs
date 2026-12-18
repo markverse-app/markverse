@@ -305,6 +305,17 @@ impl Workbench {
                 action,
             });
         }
+        if self.prefs.experimental_graph_view {
+            items.push(CommandItem {
+                icon: "graph",
+                category: t.set_sec_experimental,
+                scope: CommandScope::Command,
+                title: t.set_exp_graph_view.into(),
+                hint: String::new(),
+                is_shortcut: false,
+                action: CommandAction::ToggleGraphView,
+            });
+        }
         if self
             .active_tab()
             .is_some_and(|tab| tab.path.is_some() && !tab.saving)
@@ -479,6 +490,9 @@ impl Workbench {
                     self.set_mode(next, false, w, c);
                 }
             }
+            CommandAction::ToggleGraphView => {
+                self.toggle_graph_view(w, c);
+            }
             CommandAction::OpenAppearance => {
                 self.settings_tab = 0;
                 self.show_panel(Panel::Appearance, w, c);
@@ -523,6 +537,7 @@ pub(in crate::desktop) enum CommandAction {
     OpenFolderSearch,
     JumpHeading(usize),
     TogglePreview,
+    ToggleGraphView,
     NewDoc,
     RenameCurrentFile,
     OpenFolder,

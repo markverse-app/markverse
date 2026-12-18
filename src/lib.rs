@@ -7,6 +7,7 @@ pub mod ai;
 pub mod document;
 pub mod editing;
 pub mod export;
+pub mod graph;
 pub mod i18n;
 pub mod markdown;
 pub mod media;

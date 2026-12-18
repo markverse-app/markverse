@@ -72,6 +72,8 @@ impl Workbench {
         }
         self.ai_drawer_open = !self.ai_drawer_open;
         if self.ai_drawer_open {
+            // Mutually exclusive with the right-side Graph drawer.
+            self.close_graph_view(c);
             // Narrow-window space discipline: keep at least ~460 DIP for prose.
             let vw = f32::from(w.viewport_size().width);
             if self.sidebar && vw - self.sidebar_width - self.ai_drawer_width < 460.0 {

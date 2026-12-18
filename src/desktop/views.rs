@@ -410,9 +410,10 @@ impl Workbench {
                                     )
                                     .compact()
                                     .quiet()
+                                    .active(self.sidebar)
                                     .on_click(cx.listener(
                                         |s, _, _, c| {
-                                            s.sidebar = true;
+                                            s.sidebar = !s.sidebar;
                                             c.notify();
                                         },
                                     )),
@@ -687,6 +688,21 @@ impl Workbench {
                                 },
                             )
                             .when(has_tab, |d| d.child(mode_button))
+                            .when(self.prefs.experimental_graph_view, |d| {
+                                d.child(
+                                    button(
+                                        "titlebar-graph-toggle",
+                                        "graph",
+                                        crate::i18n::t(self.prefs.language).graph_title,
+                                        p,
+                                        cx,
+                                    )
+                                    .compact()
+                                    .quiet()
+                                    .active(self.graph_open)
+                                    .on_click(cx.listener(|s, _, w, c| s.toggle_graph_view(w, c))),
+                                )
+                            })
                             .when(self.prefs.ai.enabled, |d| {
                                 d.child(
                                     button(
@@ -1284,6 +1300,28 @@ impl Workbench {
                         surface.muted
                     })
                     .into();
+                    let font_px = if level == min_level {
+                        f32::from(self.prefs.ui_scale) - 0.5
+                    } else {
+                        f32::from(self.prefs.ui_scale) - 1.0
+                    };
+                    let panel_w = if close_overlay {
+                        248.0_f32
+                    } else {
+                        self.toc_width
+                    };
+                    let avail_text_w = (panel_w - 52.0 - indent).max(60.0);
+                    let est_text_w: f32 = title
+                        .chars()
+                        .map(|ch| {
+                            if ch.is_ascii() {
+                                font_px * 0.56
+                            } else {
+                                font_px * 1.02
+                            }
+                        })
+                        .sum();
+                    let tip_title = (est_text_w > avail_text_w - 6.0).then(|| title.clone());
                     Button::new(("heading", pos))
                         .ghost()
                         .cursor_pointer()
@@ -1295,17 +1333,14 @@ impl Workbench {
                         .justify_start()
                         .text_color(toc_fg)
                         .when(is_current, |b| b.bg(rgb(surface.nav_selected_bg(false))))
+                        .when_some(tip_title, |b, full| b.tooltip(full))
                         .accessibility_label(title.clone())
                         .child(
                             div()
                                 .w_full()
                                 .min_w_0()
                                 .text_ellipsis()
-                                .text_size(px(if level == min_level {
-                                    f32::from(self.prefs.ui_scale) - 0.5
-                                } else {
-                                    f32::from(self.prefs.ui_scale) - 1.0
-                                }))
+                                .text_size(px(font_px))
                                 .font_weight(FontWeight::NORMAL)
                                 .child(title),
                         )
@@ -1962,6 +1997,9 @@ impl Workbench {
             let has_folder = self.folder.is_some();
             let is_loading = self.loading;
             let new_note_tip = hdr_t.new_note_here;
+            let graph_enabled = self.prefs.experimental_graph_view;
+            let graph_tip = hdr_t.graph_title;
+            let graph_open = self.graph_open;
             let refresh_tip = hdr_t.refresh_folder;
             let close_folder_tip = hdr_t.close_folder;
             entries = entries.child(
@@ -2027,6 +2065,40 @@ impl Workbench {
                                     .gap(px(1.))
                                     .opacity(0.)
                                     .group_hover("sec-folder-hdr", |s| s.opacity(1.))
+                                    .when(graph_enabled, |bar| {
+                                        bar.child(
+                                            div()
+                                                .id("open-folder-graph")
+                                                .size(px(20.))
+                                                .rounded(px(5.))
+                                                .cursor_pointer()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_color(if graph_open {
+                                                    rgb(p.accent)
+                                                } else {
+                                                    rgb(p.muted)
+                                                })
+                                                .hover(move |s| {
+                                                    s.bg(rgb(p.pressed)).text_color(rgb(p.ink))
+                                                })
+                                                .tooltip(move |w, c| {
+                                                    gpui_kit::component::tooltip::Tooltip::new(
+                                                        graph_tip,
+                                                    )
+                                                    .build(w, c)
+                                                })
+                                                .on_mouse_down(MouseButton::Left, |_, _, c| {
+                                                    c.stop_propagation()
+                                                })
+                                                .on_click(cx.listener(|s, _, w, c| {
+                                                    c.stop_propagation();
+                                                    s.toggle_graph_view(w, c);
+                                                }))
+                                                .child(icon("graph").with_size(px(12.5))),
+                                        )
+                                    })
                                     .child(
                                         div()
                                             .id("new-folder-file")
@@ -3565,22 +3637,71 @@ impl Render for Workbench {
             None
         };
         let viewport = window.viewport_size();
+        let viewport_w = f32::from(viewport.width);
         let sidebar_min_w = f32::from(crate::preferences::SIDEBAR_WIDTH_MIN);
-        let sidebar_max_w = (f32::from(viewport.width) - 420.0)
+        let sidebar_max_w = (viewport_w - 420.0)
             .min(f32::from(crate::preferences::SIDEBAR_WIDTH_MAX))
             .max(sidebar_min_w);
         let sidebar_inner_w = self.sidebar_width.clamp(sidebar_min_w, sidebar_max_w);
-        let sidebar_target = if self.sidebar && !self.focus_mode {
+
+        // Estimate right-side docked drawer footprint first so we can decide whether
+        // the left file sidebar should float as an overlay instead of crushing the prose.
+        let right_drawer_est = if self.focus_mode {
+            0.0_f32
+        } else if self.ai_drawer_open && self.prefs.ai.enabled {
+            let ai_w = self.ai_drawer_width.clamp(
+                super::ai_drawer::AI_DRAWER_WIDTH_MIN,
+                super::ai_drawer::AI_DRAWER_WIDTH_MAX,
+            );
+            let rev_w = if self.ai_review_pane.is_some() {
+                super::ai_drawer::AI_REVIEW_WIDTH_DEFAULT
+            } else {
+                0.0
+            };
+            ai_w + rev_w
+        } else if self.graph_open && !self.graph_expanded {
+            self.graph_drawer_width
+                .clamp(320.0, (viewport_w * 0.46).clamp(320.0, 820.0))
+        } else {
+            0.0
+        };
+
+        // Prose-first responsive rule: guarantee >= 600px for the document column.
+        // Whenever docking the sidebar would squeeze the prose below 600px (or on narrow
+        // windows < 860px), automatically float the sidebar as a clean overlay drawer.
+        const MIN_PROSE_W: f32 = 600.0;
+        let sidebar_floating = viewport_w < 860.0
+            || (right_drawer_est > 0.5
+                && (viewport_w - sidebar_inner_w - right_drawer_est) < MIN_PROSE_W);
+
+        let sidebar_dock_target = if self.sidebar && !self.focus_mode && !sidebar_floating {
+            sidebar_inner_w
+        } else {
+            0.0_f32
+        };
+        let sidebar_float_target = if self.sidebar && !self.focus_mode && sidebar_floating {
             sidebar_inner_w
         } else {
             0.0_f32
         };
         let sidebar_w = if cx.reduce_motion() || self.sidebar_resizing {
-            sidebar_target
+            sidebar_dock_target
         } else {
             gpui_kit::base::spring(
                 ElementId::from("sidebar-slide-w"),
-                sidebar_target,
+                sidebar_dock_target,
+                cx.theme().motion_tokens().spring_move,
+                window,
+                cx,
+            )
+            .max(0.0)
+        };
+        let sidebar_float_w = if cx.reduce_motion() {
+            sidebar_float_target
+        } else {
+            gpui_kit::base::spring(
+                ElementId::from("sidebar-float-w"),
+                sidebar_float_target,
                 cx.theme().motion_tokens().spring_move,
                 window,
                 cx,
@@ -3590,7 +3711,7 @@ impl Render for Workbench {
         let is_preview = writer.as_ref().is_some_and(|w| w.read(cx).read_only);
         let (toc_headings, active_heading) = self.toc_headings(cx);
         let has_headings = !toc_headings.is_empty();
-        let ai_drawer_max_w = (f32::from(viewport.width) - sidebar_w - 420.0).clamp(
+        let ai_drawer_max_w = (viewport_w - sidebar_w - 520.0).clamp(
             super::ai_drawer::AI_DRAWER_WIDTH_MIN,
             super::ai_drawer::AI_DRAWER_WIDTH_MAX,
         );
@@ -3613,6 +3734,40 @@ impl Render for Workbench {
                 cx,
             )
             .max(0.0)
+        };
+        let graph_min_w = 320.0_f32;
+        let avail_main_w = (viewport_w - sidebar_w).max(graph_min_w);
+        let graph_full_w = avail_main_w;
+        // Protect prose width: docked graph drawer leaves at least 520px (and >= 54%)
+        // for the editor on compact screens; below 700px total main width it expands cleanly.
+        let graph_max_w = (avail_main_w - 520.0)
+            .min(avail_main_w * 0.46)
+            .min(820.0)
+            .max(graph_min_w);
+        let graph_dock_w = if avail_main_w < 700.0 {
+            graph_full_w
+        } else {
+            self.graph_drawer_width.clamp(graph_min_w, graph_max_w)
+        };
+        let graph_drawer_target = if !self.graph_open || self.focus_mode {
+            0.0_f32
+        } else if self.graph_expanded {
+            graph_full_w
+        } else {
+            graph_dock_w
+        };
+        let graph_drawer_w = if cx.reduce_motion() || self.graph_drawer_resizing {
+            graph_drawer_target
+        } else {
+            gpui_kit::base::spring(
+                ElementId::from("graph-drawer-slide-w"),
+                graph_drawer_target,
+                cx.theme().motion_tokens().spring_move,
+                window,
+                cx,
+            )
+            .clamp(0.0, graph_full_w)
+            .round()
         };
         let ai_review_inner_w = (f32::from(viewport.width) - sidebar_w - ai_drawer_inner_w - 300.0)
             .clamp(320.0, super::ai_drawer::AI_REVIEW_WIDTH_DEFAULT);
@@ -3637,11 +3792,17 @@ impl Render for Workbench {
             )
             .max(0.0)
         };
-        let canvas_w = f32::from(viewport.width) - sidebar_w - ai_drawer_w - ai_review_w;
+        // Use target widths for TOC dock eligibility so TOC slides in lockstep on frame 0
+        // with right-side drawers instead of causing a delayed mid-animation double bounce.
+        let target_canvas_w = viewport_w
+            - sidebar_dock_target
+            - ai_drawer_target
+            - ai_review_target
+            - graph_drawer_target;
         let toc_min_w = f32::from(crate::preferences::TOC_WIDTH_MIN);
         let toc_max_w = f32::from(crate::preferences::TOC_WIDTH_MAX);
         let toc_inner_w = self.toc_width.clamp(toc_min_w, toc_max_w);
-        let wide_canvas = canvas_w >= toc_inner_w + 620.0;
+        let wide_canvas = target_canvas_w >= toc_inner_w + 620.0;
         let wide_toc_open = has_headings && !self.focus_mode && wide_canvas && self.toc_pinned;
         let toc_dock_target = if wide_toc_open { toc_inner_w } else { 0.0_f32 };
         let toc_dock_w = if cx.reduce_motion() || self.toc_resizing {
@@ -3713,7 +3874,10 @@ impl Render for Workbench {
             .text_size(px(f32::from(self.prefs.ui_scale)))
             .font_family(cx.theme().font_family.clone())
             .when(
-                self.sidebar_resizing || self.ai_drawer_resizing || self.toc_resizing,
+                self.sidebar_resizing
+                    || self.ai_drawer_resizing
+                    || self.graph_drawer_resizing
+                    || self.toc_resizing,
                 |d| d.cursor_col_resize(),
             )
             .on_mouse_move(cx.listener(|s, event: &MouseMoveEvent, w, c| {
@@ -3755,6 +3919,27 @@ impl Render for Workbench {
                     }
                     return;
                 }
+                if s.graph_drawer_resizing {
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        s.graph_drawer_resizing = false;
+                        s.graph_drawer_resize_anchor = None;
+                        c.notify();
+                        return;
+                    }
+                    if let Some((start_x, start_w)) = s.graph_drawer_resize_anchor {
+                        let vw = f32::from(w.viewport_size().width);
+                        let min_w = 320.0_f32;
+                        let max_w = (vw - 520.0).min(vw * 0.46).min(820.0).max(min_w);
+                        let next = (start_w - (f32::from(event.position.x) - start_x))
+                            .clamp(min_w, max_w)
+                            .round();
+                        if (next - s.graph_drawer_width).abs() >= 0.5 {
+                            s.graph_drawer_width = next;
+                            c.notify();
+                        }
+                    }
+                    return;
+                }
                 if s.ai_drawer_resizing {
                     if event.pressed_button != Some(MouseButton::Left) {
                         s.finish_ai_drawer_resize(c);
@@ -3762,7 +3947,7 @@ impl Render for Workbench {
                     }
                     if let Some((start_x, start_w)) = s.ai_drawer_resize_anchor {
                         let min_w = super::ai_drawer::AI_DRAWER_WIDTH_MIN;
-                        let max_w = (f32::from(w.viewport_size().width) - 420.0)
+                        let max_w = (f32::from(w.viewport_size().width) - 520.0)
                             .min(super::ai_drawer::AI_DRAWER_WIDTH_MAX)
                             .max(min_w);
                         // Dragging left widens the right-side drawer.
@@ -4035,15 +4220,31 @@ impl Render for Workbench {
                                 .child(self.sidebar_view(sidebar_inner_w, cx)),
                         )
                     })
-                    .child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .flex()
-                            .flex_col()
-                            .bg(rgb(p.paper))
+                    .when(graph_drawer_w < graph_full_w - 1.0, |d| {
+                        // While the Graph drawer is expanding to fullscreen or docking back,
+                        // keep the editor's inner layout width frozen inside an overflow-hidden
+                        // clip so DirectWrite/CoreText never re-shapes the entire document into
+                        // 1-char-wide lines at 60fps as the editor shrinks toward 0px.
+                        let freeze_editor_for_expand =
+                            self.graph_expanded || graph_drawer_w > graph_dock_w + 1.0;
+                        let frozen_editor_w = (avail_main_w - graph_dock_w).max(520.0);
+                        d.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .relative()
+                                        .when(freeze_editor_for_expand, |d| {
+                                            d.w(px(frozen_editor_w))
+                                        })
+                                        .when(!freeze_editor_for_expand, |d| d.w_full())
+                                        .h_full()
+                                        .flex()
+                                        .flex_col()
+                                        .bg(rgb(p.paper))
                             .when(self.show_toolbar && !self.focus_mode, |d| {
                                 d.child(self.toolbar(cx))
                             })
@@ -4318,7 +4519,96 @@ impl Render for Workbench {
                             .when(!self.focus_mode, |d| {
                                 d.child(self.footer(chrome_opacity, wide_canvas, has_headings, cx))
                             }),
-                    )
+                                ),
+                        )
+                    })
+                    .when(graph_drawer_w > 0.5, |d| {
+                        let use_full_inner = self.graph_open && graph_drawer_w >= graph_min_w;
+                        d.when_some(self.graph_view.clone(), |d, gv| {
+                            d.child(
+                                div()
+                                    .id("graph-drawer-pane")
+                                    .relative()
+                                    .w(px(graph_drawer_w))
+                                    .h_full()
+                                    .overflow_hidden()
+                                    .flex_shrink_0()
+                                    .bg(rgb(p.paper))
+                                    .border_l_1()
+                                    .border_color(if self.graph_drawer_resizing {
+                                        rgb(p.accent).into()
+                                    } else if self.graph_drawer_resize_hover {
+                                        Hsla {
+                                            a: 0.65,
+                                            ..rgb(p.muted).into()
+                                        }
+                                    } else {
+                                        rgb(p.edge).into()
+                                    })
+                                    .child(
+                                        div()
+                                            .when(use_full_inner, |d| d.w_full())
+                                            .when(!use_full_inner, |d| {
+                                                d.w(px((graph_dock_w - 1.0).max(0.0)))
+                                            })
+                                            .h_full()
+                                            .child(gv),
+                                    )
+                                    .when(!self.graph_expanded, |pane| {
+                                        pane.child(
+                                            div()
+                                                .absolute()
+                                                .top_0()
+                                                .bottom_0()
+                                                .left_0()
+                                                .w(px(6.))
+                                                .cursor_col_resize()
+                                                .child(
+                                                    resize_handle::<(), ResizeDragPlaceholder>(
+                                                        "graph-drawer-resize-handle",
+                                                        Axis::Horizontal,
+                                                    )
+                                                    .on_hover(cx.listener(
+                                                        |s, hovered: &bool, _, c| {
+                                                            if s.graph_drawer_resize_hover
+                                                                != *hovered
+                                                            {
+                                                                s.graph_drawer_resize_hover =
+                                                                    *hovered;
+                                                                c.notify();
+                                                            }
+                                                        },
+                                                    ))
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        cx.listener(
+                                                            |s, ev: &MouseDownEvent, _, c| {
+                                                                c.stop_propagation();
+                                                                if ev.click_count >= 2 {
+                                                                    s.graph_drawer_resizing = false;
+                                                                    s.graph_drawer_resize_anchor =
+                                                                        None;
+                                                                    s.graph_drawer_width = 520.0;
+                                                                } else {
+                                                                    s.graph_drawer_resizing = true;
+                                                                    s.graph_drawer_resize_anchor =
+                                                                        Some((
+                                                                            f32::from(
+                                                                                ev.position.x,
+                                                                            ),
+                                                                            s.graph_drawer_width,
+                                                                        ));
+                                                                }
+                                                                c.notify();
+                                                            },
+                                                        ),
+                                                    ),
+                                                ),
+                                        )
+                                    }),
+                            )
+                        })
+                    })
                     .when(ai_drawer_w > 0.5, |d| {
                         d.child(
                             div()
@@ -4345,6 +4635,43 @@ impl Render for Workbench {
                                 .border_l_1()
                                 .border_color(rgb(p.edge))
                                 .child(self.ai_review_drawer_view(ai_review_inner_w, cx)),
+                        )
+                    })
+                    .when(sidebar_float_w > 0.5, |d| {
+                        let scrim_a = (sidebar_float_w / sidebar_inner_w.max(1.0)).clamp(0.0, 1.0)
+                            * if p.dark { 0.28 } else { 0.12 };
+                        d.child(
+                            div()
+                                .id("sidebar-float-scrim")
+                                .absolute()
+                                .inset_0()
+                                .bg(Hsla {
+                                    a: scrim_a,
+                                    ..rgb(0x000000).into()
+                                })
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|s, _, _, c| {
+                                        s.sidebar = false;
+                                        c.notify();
+                                    }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("sidebar-float-pane")
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .left_0()
+                                .w(px(sidebar_float_w))
+                                .overflow_hidden()
+                                .bg(rgb(p.rail))
+                                .border_r_1()
+                                .border_color(rgb(p.edge))
+                                .shadow_xl()
+                                .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                                .child(self.sidebar_view(sidebar_inner_w, cx)),
                         )
                     }),
             )

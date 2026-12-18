@@ -1190,6 +1190,8 @@ pub struct Preferences {
     pub toc_width: u16,
     /// Whether MarkVerse records and displays recently opened documents.
     pub show_recent_docs: bool,
+    /// Experimental opt-in interactive knowledge graph view (default `false`).
+    pub experimental_graph_view: bool,
 
     // ── Reading & Preview ───────────────────────────────────────────────────
     pub open_in_preview: bool,
@@ -1265,6 +1267,7 @@ impl Default for Preferences {
             sidebar_width: SIDEBAR_WIDTH_DEFAULT,
             toc_width: TOC_WIDTH_DEFAULT,
             show_recent_docs: true,
+            experimental_graph_view: false,
             open_in_preview: false,
             reading_ribbon: true,
             toc_auto_open: true,
@@ -1460,6 +1463,9 @@ impl Preferences {
                 }
                 "show_recent_docs" => {
                     result.show_recent_docs = value.parse().map_err(io::Error::other)?;
+                }
+                "experimental_graph_view" => {
+                    result.experimental_graph_view = value.parse().map_err(io::Error::other)?;
                 }
                 "open_in_preview" => {
                     result.open_in_preview = value.parse().map_err(io::Error::other)?
@@ -1760,6 +1766,7 @@ table_auto_width={}\n\
 sidebar_width={}\n\
 toc_width={}\n\
 show_recent_docs={}\n\
+experimental_graph_view={}\n\
 open_in_preview={}\n\
 reading_ribbon={}\n\
 toc_auto_open={}\n\
@@ -1829,6 +1836,7 @@ update_auto_check={}\n",
                 .clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX),
             self.toc_width.clamp(TOC_WIDTH_MIN, TOC_WIDTH_MAX),
             self.show_recent_docs,
+            self.experimental_graph_view,
             self.open_in_preview,
             self.reading_ribbon,
             self.toc_auto_open,
@@ -2256,6 +2264,7 @@ mod tests {
             sidebar_width: 320,
             toc_width: 260,
             show_recent_docs: false,
+            experimental_graph_view: true,
             open_in_preview: false,
             reading_ribbon: false,
             toc_auto_open: false,

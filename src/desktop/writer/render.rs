@@ -524,19 +524,20 @@ impl Render for Writer {
         let (max_box_w, pad_left, pad_right) =
             resolve_column_layout(self.column, is_prose_canvas, avail_w);
         // Optical window-compensated centering: gently pull the prose column toward the
-        // true window center when asymmetric side chrome (sidebar/TOC on left, or future
-        // AI drawer on right) is open, while keeping comfortable clearance and a flush
-        // right-edge scrollbar.
+        // true window center when left-side chrome exceeds right-side chrome, while never
+        // pulling prose rightward into a right-side split drawer (AI / Knowledge Graph).
+        // Because the pull factor (0.45) is strictly less than the centering half-rate (0.50),
+        // the prose position moves monotonically during drawer open/close with zero snap-back.
         let optical_shift = if let Some(box_w) = max_box_w
             && avail_w > 1.0
             && viewport_w > 1.0
         {
             let left_chrome = f32::from(scroll_bounds.left()).max(0.0);
             let right_chrome = (viewport_w - f32::from(scroll_bounds.right())).max(0.0);
-            let imbalance = left_chrome - right_chrome;
+            let imbalance = (left_chrome - right_chrome).max(0.0);
             let free_half = ((avail_w - box_w) * 0.5).max(0.0);
             let max_pull = (free_half - 16.0).max(0.0);
-            (imbalance * 0.45).clamp(-max_pull, max_pull)
+            (imbalance * 0.45).clamp(0.0, max_pull)
         } else {
             0.0
         };

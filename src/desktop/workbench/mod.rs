@@ -367,6 +367,14 @@ pub struct Workbench {
     pub(in crate::desktop) lightbox_zoom: f32,
     pub(in crate::desktop) lightbox_pan: (f32, f32),
     pub(in crate::desktop) lightbox_drag: Option<(Point<Pixels>, (f32, f32))>,
+    pub(in crate::desktop) graph_view: Option<Entity<crate::desktop::graph_view::GraphView>>,
+    pub(in crate::desktop) graph_open: bool,
+    pub(in crate::desktop) graph_expanded: bool,
+    pub(in crate::desktop) graph_drawer_width: f32,
+    pub(in crate::desktop) graph_drawer_resizing: bool,
+    pub(in crate::desktop) graph_drawer_resize_hover: bool,
+    pub(in crate::desktop) graph_drawer_resize_anchor: Option<(f32, f32)>,
+    _graph_sub: Option<Subscription>,
     pub(in crate::desktop) ai_chat: crate::ai::ChatConversation,
     pub(in crate::desktop) ai_chat_input: Entity<TextareaState>,
     pub(in crate::desktop) ai_speech: Entity<gpui_kit::component::speech::SpeechState>,
@@ -714,6 +722,105 @@ impl Workbench {
         })
         .detach();
     }
+    pub(in crate::desktop) fn toggle_graph_view(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        if !self.prefs.experimental_graph_view {
+            self.close_graph_view(c);
+            return;
+        }
+        if self.graph_open {
+            self.close_graph_view(c);
+            return;
+        }
+        // Right-side drawers are mutually exclusive so the writing canvas never gets crushed.
+        self.ai_drawer_open = false;
+        let vw = f32::from(w.viewport_size().width);
+        if self.sidebar && vw - self.sidebar_width - self.graph_drawer_width < 600.0 {
+            self.sidebar = false;
+        }
+        let folder_root = self.folder.clone();
+        let active_path = self.active_tab().and_then(|t| t.path.clone());
+        if let Some(gv) = &self.graph_view {
+            let p = self.p();
+            gv.update(c, |g, c| {
+                g.set_palette(p, c);
+                g.set_expanded(false, c);
+                g.sync_folder(folder_root, c);
+                g.sync_active_document(active_path, c);
+            });
+        } else {
+            let p = self.p();
+            let entity = c.new(|cx| {
+                crate::desktop::graph_view::GraphView::new(folder_root, active_path, p, w, cx)
+            });
+            let sub = c.subscribe_in(&entity, w, |this, _, ev, w, c| match ev {
+                crate::desktop::graph_view::GraphEvent::OpenFile(path) => {
+                    let path = path.clone();
+                    if this.graph_expanded {
+                        this.graph_expanded = false;
+                        if let Some(gv) = &this.graph_view {
+                            gv.update(c, |g, c| g.set_expanded(false, c));
+                        }
+                    }
+                    this.open_path_from_sidebar(path, w, c);
+                }
+                crate::desktop::graph_view::GraphEvent::OpenFolder => {
+                    this.prompt_open(true, w, c);
+                }
+                crate::desktop::graph_view::GraphEvent::ToggleExpand => {
+                    this.graph_expanded = !this.graph_expanded;
+                    let expanded = this.graph_expanded;
+                    if let Some(gv) = &this.graph_view {
+                        gv.update(c, |g, c| g.set_expanded(expanded, c));
+                    }
+                    c.notify();
+                }
+                crate::desktop::graph_view::GraphEvent::Close => {
+                    this.close_graph_view(c);
+                }
+            });
+            self.graph_view = Some(entity);
+            self._graph_sub = Some(sub);
+        }
+        self.panel = None;
+        self.graph_open = true;
+        self.graph_expanded = false;
+        c.notify();
+    }
+
+    pub(in crate::desktop) fn sync_graph_active_doc(&mut self, c: &mut Context<Self>) {
+        if !self.graph_open && self.graph_view.is_none() {
+            return;
+        }
+        if self.graph_expanded {
+            self.graph_expanded = false;
+        }
+        let path = self.active_tab().and_then(|t| t.path.clone());
+        if let Some(gv) = &self.graph_view {
+            gv.update(c, |g, c| {
+                g.set_expanded(false, c);
+                g.sync_active_document(path, c);
+            });
+        }
+    }
+
+    pub(in crate::desktop) fn sync_graph_folder(&mut self, c: &mut Context<Self>) {
+        let folder = self.folder.clone();
+        if let Some(gv) = &self.graph_view {
+            gv.update(c, |g, c| g.sync_folder(folder, c));
+        }
+    }
+
+    pub(in crate::desktop) fn close_graph_view(&mut self, c: &mut Context<Self>) {
+        if self.graph_open || self.graph_expanded {
+            self.graph_open = false;
+            self.graph_expanded = false;
+            if let Some(gv) = &self.graph_view {
+                gv.update(c, |g, c| g.set_expanded(false, c));
+            }
+            c.notify();
+        }
+    }
+
     pub(super) fn flush_window_bounds_before_close(&mut self, w: &Window) {
         if self.ephemeral {
             return;
@@ -1322,6 +1429,14 @@ impl Workbench {
             lightbox_zoom: 1.0,
             lightbox_pan: (0.0, 0.0),
             lightbox_drag: None,
+            graph_view: None,
+            graph_open: false,
+            graph_expanded: false,
+            graph_drawer_width: 520.0,
+            graph_drawer_resizing: false,
+            graph_drawer_resize_hover: false,
+            graph_drawer_resize_anchor: None,
+            _graph_sub: None,
             ai_chat: crate::ai::ChatConversation::new(),
             ai_chat_input,
             ai_speech,

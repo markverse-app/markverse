@@ -615,13 +615,14 @@ impl Workbench {
             (1. - progress) * if interactive { -5. } else { -2. }
         };
 
-        let tabs: [(&str, &str, &str); 7] = [
+        let tabs: [(&str, &str, &str); 8] = [
             ("settings", t.set_tab_general, t.set_tab_general_sub),
             ("appearance", t.set_tab_appearance, t.set_tab_appearance_sub),
             ("edit", t.set_tab_editor, t.set_tab_editor_sub),
             ("image", t.set_tab_media, t.set_tab_media_sub),
             ("sparkles", t.set_tab_ai, t.set_tab_ai_sub),
             ("code", t.set_tab_shortcuts, t.set_tab_shortcuts_sub),
+            ("graph", t.set_sec_experimental, t.set_tab_experimental_sub),
             ("refresh", t.set_tab_updates, t.set_tab_updates_sub),
         ];
 
@@ -709,7 +710,21 @@ impl Workbench {
                                     .text_ellipsis()
                                     .text_color(rgb(if selected { base.ink } else { base.muted }))
                                     .child(*label),
-                            ),
+                            )
+                            .when(idx == 6, |row| {
+                                row.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px(px(5.))
+                                        .py(px(1.))
+                                        .rounded(px(4.))
+                                        .bg(base.accent_soft(if base.dark { 0.24 } else { 0.14 }))
+                                        .text_size(px(9.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(base.accent))
+                                        .child("BETA"),
+                                )
+                            }),
                     )
                     .on_click(cx.listener(move |s, _, w, c| {
                         s.settings_tab = idx;
@@ -718,7 +733,7 @@ impl Workbench {
                         s.recording_shortcut = None;
                         s.shortcut_conflict = None;
                         s.settings_scroll.set_offset(point(px(0.), px(0.)));
-                        if idx == 6
+                        if idx == 7
                             && s.update.fetched_source.is_none()
                             && !s.update.checking
                             && !s.ephemeral
@@ -3029,6 +3044,106 @@ impl Workbench {
                     );
                 }
                 body = body.child(sc_group);
+            }
+            6 => {
+                // ── Tab 6: 实验性功能（独立实验室模块）────────────────────────────
+                body = body.child(
+                    div()
+                        .id("set-grp-experimental")
+                        .w_full()
+                        .rounded(px(12.))
+                        .bg(fp.accent_soft(if fp.dark { 0.10 } else { 0.055 }))
+                        .border_1()
+                        .border_color(fp.accent_soft(if fp.dark { 0.42 } else { 0.30 }))
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .w_full()
+                                .px(px(14.))
+                                .py(px(10.))
+                                .bg(fp.accent_soft(if fp.dark { 0.14 } else { 0.08 }))
+                                .border_b_1()
+                                .border_color(fp.accent_soft(if fp.dark { 0.30 } else { 0.20 }))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .child(
+                                            div()
+                                                .size(px(24.))
+                                                .rounded(px(7.))
+                                                .bg(fp.accent_soft(if fp.dark {
+                                                    0.26
+                                                } else {
+                                                    0.16
+                                                }))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_color(rgb(fp.accent))
+                                                .child(icon("graph").with_size(px(13.5))),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(13.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(fp.ink))
+                                                .child(t.set_sec_experimental),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(7.))
+                                        .py(px(2.))
+                                        .rounded(px(5.))
+                                        .bg(fp.accent_soft(if fp.dark { 0.28 } else { 0.16 }))
+                                        .border_1()
+                                        .border_color(fp.accent_soft(if fp.dark {
+                                            0.45
+                                        } else {
+                                            0.32
+                                        }))
+                                        .text_size(px(10.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(fp.accent))
+                                        .child("BETA"),
+                                ),
+                        )
+                        .child(
+                            div().px(px(14.)).child(
+                                setting_row(
+                                    t.set_exp_graph_view,
+                                    t.set_exp_graph_view_desc,
+                                    fp,
+                                    UiSwitch::new(
+                                        "pref-exp-graph-view",
+                                        self.prefs.experimental_graph_view,
+                                        t.set_exp_graph_view,
+                                        fp,
+                                    )
+                                    .on_click(cx.listener(
+                                        |s, _, _, c| {
+                                            s.prefs.experimental_graph_view =
+                                                !s.prefs.experimental_graph_view;
+                                            if !s.prefs.experimental_graph_view {
+                                                s.close_graph_view(c);
+                                            }
+                                            s.persist_preferences(c);
+                                            c.notify();
+                                        },
+                                    )),
+                                )
+                                .border_b_0(),
+                            ),
+                        ),
+                );
             }
             _ => {
                 // ── Tab 7: 软件更新（更新源切换、下载校验与版本更新日志）────────
