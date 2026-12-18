@@ -15,12 +15,7 @@ use crate::mermaid_layout::{
     extract_svg_dimensions, mask_non_ascii_sankey_labels, preprocess_mermaid_source,
     refine_mermaid_svg, restore_sankey_labels,
 };
-use gpui_kit::{
-    IntoElement,
-    component::{Sizable, scroll::ScrollableElement},
-    prelude::*,
-    *,
-};
+use gpui_kit::{IntoElement, component::Sizable, prelude::*, *};
 use merman::{
     OperationControl, OutlinedSvgRequest, PngRequest, Renderer, SvgRequest,
     theme::{Appearance, BuiltinPreset, ThemeCompiler, ThemePrecedence, ThemeSelection},
@@ -82,48 +77,6 @@ fn merman_font_context() -> Option<&'static NativeFontContext> {
                 .ok()
         })
         .as_ref()
-}
-
-/// Horizontally scrollable container that renders a native draggable horizontal
-/// scrollbar whenever a wide Mermaid diagram overflows the prose column,
-/// while forwarding vertical mouse wheel events directly to the parent document
-/// scroll handle so scrolling down never jitters the diagram sideways.
-#[derive(IntoElement)]
-struct MermaidHorizontalScroll {
-    id: ElementId,
-    content: Div,
-    parent_scroll: ScrollHandle,
-}
-
-impl RenderOnce for MermaidHorizontalScroll {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let handle = window
-            .use_keyed_state(self.id.clone(), cx, |_, _| ScrollHandle::new())
-            .read(cx)
-            .clone();
-        let parent_scroll = self.parent_scroll;
-        div()
-            .relative()
-            .w_full()
-            .child(
-                self.content
-                    .id(self.id)
-                    .w_full()
-                    .overflow_x_scroll()
-                    .track_scroll(&handle)
-                    .on_scroll(move |ev: &ScrollEvent, _w, cx| {
-                        let delta = ev.delta.pixel_delta(px(24.));
-                        if !ev.modifiers.shift && delta.y.abs() > delta.x.abs() {
-                            let mut off = parent_scroll.offset();
-                            let min_y = -parent_scroll.max_offset().y;
-                            off.y = (off.y + delta.y).clamp(min_y, px(0.));
-                            parent_scroll.set_offset(off);
-                            cx.stop_propagation();
-                        }
-                    }),
-            )
-            .horizontal_scrollbar(&handle)
-    }
 }
 
 #[derive(Clone)]
@@ -287,7 +240,7 @@ fn merman_theme_for_palette(p: Palette) -> ThemeSelection {
             "container_radius": 8,
             "stroke_width": 1.35,
             "connector_width": 1.45,
-            "edge_style": "orthogonal",
+            "edge_style": "curved",
             "marker_style": "classic",
             "edge_label_bg": "auto"
         },
@@ -782,27 +735,22 @@ pub(super) fn cached_render_mermaid(
     rendered
 }
 
-/// Compute display dimensions (`width`, `height`, `needs_horizontal_scroll`)
-/// for a Mermaid diagram inside a prose column of `max_w` DIPs.
+/// Compute display dimensions (`width`, `height`) for a Mermaid diagram inside
+/// a prose column of `max_w` DIPs.
 ///
-/// Slightly wide diagrams (within ~18% of the column) gently scale to fit so
-/// no tiny scrollbar appears; genuinely wide diagrams (such as large `LR`
-/// flowcharts or multi-participant sequence diagrams) stay at full readable
-/// 1:1 size inside a native draggable horizontal scroll container.
-fn fit_mermaid_display_size(natural_w: f32, natural_h: f32, max_w: f32) -> (f32, f32, bool) {
-    const GENTLE_FIT_MIN_SCALE: f32 = 0.85;
-
+/// Diagrams narrower than the column stay at their natural 1:1 size; wider
+/// diagrams proportionally scale to fit the full diagram inside the card with
+/// zero clipping (matching standard Markdown images, GitHub, and Typora). Users
+/// can click the zoom button to inspect fine details at up to 300% in the
+/// lightbox.
+fn fit_mermaid_display_size(natural_w: f32, natural_h: f32, max_w: f32) -> (f32, f32) {
     let max_w = max_w.max(200.0);
     if natural_w <= max_w {
-        return (natural_w, natural_h, false);
+        return (natural_w, natural_h);
     }
 
     let fit_scale = max_w / natural_w;
-    if fit_scale >= GENTLE_FIT_MIN_SCALE {
-        (max_w, (natural_h * fit_scale).max(40.0), false)
-    } else {
-        (natural_w, natural_h, true)
-    }
+    (max_w, (natural_h * fit_scale).max(40.0))
 }
 
 /// Render a Mermaid diagram natively in GPUI using pure-Rust Merman + ELK
@@ -852,31 +800,18 @@ pub(super) fn render_mermaid_preview(
         f32::from(writer.scroll.bounds().size.width),
     );
     let inner_max_w = (avail_col - 36.0).max(200.0);
-    let (disp_w, disp_h, needs_h_scroll) =
-        fit_mermaid_display_size(rendered.width, rendered.height, inner_max_w);
+    let (disp_w, disp_h) = fit_mermaid_display_size(rendered.width, rendered.height, inner_max_w);
 
     let diagram_img = img(ImageSource::Image(rendered.image))
         .w(px(disp_w))
         .h(px(disp_h))
         .object_fit(ObjectFit::Contain);
 
-    let diagram_box = div().w(px(disp_w)).h(px(disp_h)).child(diagram_img);
-
-    let inner = if needs_h_scroll {
-        MermaidHorizontalScroll {
-            id: ("mermaid-scroll", node_pos).into(),
-            content: div().pb(px(12.)).child(diagram_box),
-            parent_scroll: writer.scroll.clone(),
-        }
-        .into_any_element()
-    } else {
-        div()
-            .w_full()
-            .flex()
-            .justify_center()
-            .child(diagram_box)
-            .into_any_element()
-    };
+    let inner = div()
+        .w_full()
+        .flex()
+        .justify_center()
+        .child(div().w(px(disp_w)).h(px(disp_h)).child(diagram_img));
 
     let lb_source_card = source.to_owned();
     let lb_source_btn = source.to_owned();
@@ -1098,21 +1033,19 @@ mod tests {
     }
 
     #[test]
-    fn fits_diagram_dimensions_within_column_or_scrolls_wide_charts() {
+    fn fits_diagram_dimensions_within_column() {
         assert_eq!(
             fit_mermaid_display_size(400.0, 600.0, 680.0),
-            (400.0, 600.0, false)
+            (400.0, 600.0)
         );
 
-        let (w, h, scroll) = fit_mermaid_display_size(760.0, 380.0, 680.0);
-        assert!(!scroll);
+        let (w, h) = fit_mermaid_display_size(760.0, 380.0, 680.0);
         assert!((w - 680.0).abs() < 0.01);
         assert!((h - 340.0).abs() < 0.01);
 
-        let (w, h, scroll) = fit_mermaid_display_size(2000.0, 500.0, 680.0);
-        assert!(scroll);
-        assert!((w - 2000.0).abs() < 0.01);
-        assert!((h - 500.0).abs() < 0.01);
+        let (w, h) = fit_mermaid_display_size(2000.0, 500.0, 680.0);
+        assert!((w - 680.0).abs() < 0.01);
+        assert!((h - 170.0).abs() < 0.01);
     }
 
     #[test]

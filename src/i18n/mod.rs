@@ -410,6 +410,8 @@ define_strings!(
     table_col_right,
     table_col_delete,
     table_delete,
+    table_row_drag,
+    table_col_drag,
     table_align_left,
     table_align_center,
     table_align_right,

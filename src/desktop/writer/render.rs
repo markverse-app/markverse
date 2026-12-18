@@ -438,6 +438,7 @@ impl Render for Writer {
                 let had_transient = had_table_picker
                     | s.slash.take().is_some()
                     | s.block_drag.take().is_some()
+                    | s.table_drag.take().is_some()
                     | s.selected_image.take().is_some()
                     | s.editor.cancel_composition();
                 let exited_raw = if s.caret_placed && s.prose.in_raw_block() {
@@ -584,8 +585,13 @@ impl Render for Writer {
                         }
                     }))
                     .on_hover(cx.listener(|s, hovered: &bool, _, c| {
-                        if !*hovered && s.block_drag.is_none() && s.hovered_block.is_some() {
+                        if !*hovered
+                            && s.block_drag.is_none()
+                            && s.table_drag.is_none()
+                            && (s.hovered_block.is_some() || s.hovered_table.is_some())
+                        {
                             s.hovered_block = None;
+                            s.hovered_table = None;
                             c.notify();
                         }
                     }))
@@ -630,17 +636,23 @@ impl Render for Writer {
                                     .pr(px(pad_right))
                                     .pt(pad_top)
                                     .pb(pad_bottom)
-                                    .when(self.block_drag.is_some(), |d| {
-                                        #[cfg(target_os = "windows")]
-                                        {
-                                            d.cursor_pointer()
-                                        }
-                                        #[cfg(not(target_os = "windows"))]
-                                        {
-                                            d.cursor_grabbing()
-                                        }
-                                    })
-                                    .when(self.block_drag.is_none(), |d| d.cursor_text())
+                                    .when(
+                                        self.block_drag.is_some() || self.table_drag.is_some(),
+                                        |d| {
+                                            #[cfg(target_os = "windows")]
+                                            {
+                                                d.cursor_pointer()
+                                            }
+                                            #[cfg(not(target_os = "windows"))]
+                                            {
+                                                d.cursor_grabbing()
+                                            }
+                                        },
+                                    )
+                                    .when(
+                                        self.block_drag.is_none() && self.table_drag.is_none(),
+                                        |d| d.cursor_text(),
+                                    )
                                     .child(canvas_body)
                                     .when(
                                         canvas_empty && !self.read_only && self.slash.is_none(),
@@ -733,6 +745,12 @@ impl Render for Writer {
             if is_prose
                 && let Some(ghost) =
                     crate::desktop::prose_view::render_block_drag_ghost(self, viewport)
+            {
+                root = root.child(ghost);
+            }
+            if is_prose
+                && let Some(ghost) =
+                    crate::desktop::prose_view::render_table_drag_ghost(self, viewport)
             {
                 root = root.child(ghost);
             }

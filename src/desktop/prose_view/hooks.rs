@@ -160,6 +160,128 @@ impl Element for TableBoundsHook {
     }
 }
 
+/// Zero-paint probe recording a single table row's visual bounding box for row drag reordering.
+pub(super) struct TableRowBoundsProbe {
+    pub(super) table_pos: usize,
+    pub(super) row_idx: usize,
+    pub(super) layout: Rc<RefCell<ProseLayout>>,
+}
+
+impl Element for TableRowBoundsProbe {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let style = Style {
+            position: Position::Absolute,
+            inset: Edges::all(px(0.).into()),
+            ..Default::default()
+        };
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut Window,
+        _: &mut App,
+    ) {
+        self.layout
+            .borrow_mut()
+            .push_table_row_bounds(self.table_pos, self.row_idx, bounds);
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        _: &mut Window,
+        _: &mut App,
+    ) {
+    }
+}
+
+/// Zero-paint probe recording a table header column's visual bounding box for column drag reordering.
+pub(super) struct TableColBoundsProbe {
+    pub(super) table_pos: usize,
+    pub(super) col_idx: usize,
+    pub(super) layout: Rc<RefCell<ProseLayout>>,
+}
+
+impl Element for TableColBoundsProbe {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let style = Style {
+            position: Position::Absolute,
+            inset: Edges::all(px(0.).into()),
+            ..Default::default()
+        };
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut Window,
+        _: &mut App,
+    ) {
+        self.layout
+            .borrow_mut()
+            .push_table_col_bounds(self.table_pos, self.col_idx, bounds);
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        _: &mut Window,
+        _: &mut App,
+    ) {
+    }
+}
+
 /// Transparent wrapper that clears `ProseLayout` before children prepaint and
 /// hooks GPUI's native `ElementInputHandler` for IME & OS text services.
 pub(super) struct ProseRootHook {

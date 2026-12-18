@@ -1103,3 +1103,75 @@ fn underline_and_bold_in_middle_of_cjk_sentence_roundtrips_cleanly() {
         "bold lost after reopen; saved={saved:?}"
     );
 }
+
+#[test]
+fn table_drag_reorder_rows_and_columns_preserves_alignment_and_undoes_cleanly() {
+    let md = "\
+| 名称 | 数量 | 价格 |
+| :--- | :---: | ---: |
+| 苹果 | 3 | 12 |
+| 香蕉 | 5 | 8 |
+| 樱桃 | 2 | 30 |
+";
+    let mut eng = ProseEngine::from_markdown(md);
+    let table_pos = 0usize;
+
+    // Header row (0) cannot be moved and nothing can drop before row 0.
+    assert!(!eng.move_table_row_to(table_pos, 0, 2));
+    assert!(!eng.move_table_row_to(table_pos, 2, 0));
+    // Dropping onto itself or right after itself is a no-op.
+    assert!(!eng.move_table_row_to(table_pos, 1, 1));
+    assert!(!eng.move_table_row_to(table_pos, 1, 2));
+
+    // Move body row 3 ("樱桃") before body row 1 ("苹果").
+    assert_eq!(eng.table_row_preview(table_pos, 3), "樱桃 · 2 · 30");
+    assert!(eng.move_table_row_to(table_pos, 3, 1));
+    let after_row = eng.to_markdown();
+    assert!(
+        after_row.find("樱桃").unwrap() < after_row.find("苹果").unwrap(),
+        "expected 樱桃 before 苹果, got:\n{after_row}"
+    );
+    assert!(
+        after_row.find("苹果").unwrap() < after_row.find("香蕉").unwrap(),
+        "expected 苹果 before 香蕉, got:\n{after_row}"
+    );
+    // Single undo restores the original row order.
+    assert!(eng.undo());
+    let undone_row = eng.to_markdown();
+    assert!(undone_row.find("苹果").unwrap() < undone_row.find("香蕉").unwrap());
+    assert!(undone_row.find("香蕉").unwrap() < undone_row.find("樱桃").unwrap());
+
+    // Move column 2 ("价格", right-aligned) before column 0 ("名称", left-aligned).
+    assert_eq!(eng.table_col_preview(table_pos, 2), "价格");
+    assert!(!eng.move_table_column_to(table_pos, 2, 2));
+    assert!(!eng.move_table_column_to(table_pos, 2, 3));
+    assert!(eng.move_table_column_to(table_pos, 2, 0));
+    let after_col = eng.to_markdown();
+    let lines: Vec<&str> = after_col.lines().collect();
+    assert!(
+        lines[0].find("价格").unwrap() < lines[0].find("名称").unwrap(),
+        "header column did not move:\n{after_col}"
+    );
+    assert!(
+        lines[1].trim_start_matches('|').trim_start().ends_with(':')
+            || lines[1]
+                .split('|')
+                .nth(1)
+                .unwrap_or("")
+                .trim()
+                .ends_with(':'),
+        "right alignment should move with 价格 column:\n{after_col}"
+    );
+    assert!(
+        lines[2].find("12").unwrap() < lines[2].find("苹果").unwrap(),
+        "body cells did not move with column:\n{after_col}"
+    );
+
+    // Single undo restores the original column order.
+    assert!(eng.undo());
+    let undone_col = eng.to_markdown();
+    assert!(
+        undone_col.lines().next().unwrap().find("名称").unwrap()
+            < undone_col.lines().next().unwrap().find("价格").unwrap()
+    );
+}

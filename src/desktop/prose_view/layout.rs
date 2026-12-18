@@ -53,6 +53,26 @@ pub(in crate::desktop) struct BlockDrag {
     pub drop_before: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::desktop) enum TableDragAxis {
+    Row,
+    Column,
+}
+
+/// Active drag-and-drop state for reordering a table row or column via its edge grip.
+#[derive(Clone, Debug)]
+pub(in crate::desktop) struct TableDrag {
+    pub table_pos: usize,
+    pub axis: TableDragAxis,
+    pub from_index: usize,
+    pub total: usize,
+    pub start_pos: Point<Pixels>,
+    pub current_pos: Point<Pixels>,
+    pub dragging: bool,
+    pub preview: String,
+    pub drop_before: usize,
+}
+
 /// Above this top-level block count, `render_prose_canvas` activates viewport virtualization
 /// (rendering only the visible window + generous overscan with measured/estimated spacers).
 pub(in crate::desktop) const VIRTUALIZE_THRESHOLD: usize = 140;
@@ -65,6 +85,10 @@ pub(in crate::desktop) struct ProseLayout {
     pub top_blocks: Vec<(usize, Bounds<Pixels>)>,
     /// Exact visual bounding boxes `(table_node_pos, bounds)` of rendered tables.
     pub table_bounds: Vec<(usize, Bounds<Pixels>)>,
+    /// Measured bounding boxes `(table_node_pos, row_idx, bounds)` of rendered table rows.
+    pub table_rows: Vec<(usize, usize, Bounds<Pixels>)>,
+    /// Measured bounding boxes `(table_node_pos, col_idx, bounds)` of rendered table header columns.
+    pub table_cols: Vec<(usize, usize, Bounds<Pixels>)>,
     /// Persistent per-top-level-block height cache (in px) for large-document virtualization.
     pub measured_heights: Vec<f32>,
     /// Frame-local `(block_index, min_top, max_bottom)` spans so multi-unit lists accumulate cleanly.
@@ -79,6 +103,8 @@ impl ProseLayout {
         self.blocks.clear();
         self.top_blocks.clear();
         self.table_bounds.clear();
+        self.table_rows.clear();
+        self.table_cols.clear();
         self.frame_block_spans.clear();
     }
 
@@ -178,6 +204,75 @@ impl ProseLayout {
     /// Record a rendered table's exact visual border box.
     pub fn push_table_bounds(&mut self, table_pos: usize, bounds: Bounds<Pixels>) {
         self.table_bounds.push((table_pos, bounds));
+    }
+
+    /// Record a rendered table row's visual bounding box.
+    pub fn push_table_row_bounds(
+        &mut self,
+        table_pos: usize,
+        row_idx: usize,
+        bounds: Bounds<Pixels>,
+    ) {
+        self.table_rows.push((table_pos, row_idx, bounds));
+    }
+
+    /// Record a rendered table header column's visual bounding box.
+    pub fn push_table_col_bounds(
+        &mut self,
+        table_pos: usize,
+        col_idx: usize,
+        bounds: Bounds<Pixels>,
+    ) {
+        self.table_cols.push((table_pos, col_idx, bounds));
+    }
+
+    /// Compute the body-row insertion slot (`1..=total_rows`) for pointer `y` during table row drag.
+    pub fn table_row_drop_before(&self, table_pos: usize, y: Pixels, total_rows: usize) -> usize {
+        for &(tpos, row_idx, bounds) in &self.table_rows {
+            if tpos == table_pos && row_idx >= 1 && y < bounds.origin.y + bounds.size.height / 2. {
+                return row_idx;
+            }
+        }
+        total_rows
+    }
+
+    /// Compute the column insertion slot (`0..=total_cols`) for pointer `x` during table column drag.
+    pub fn table_col_drop_before(&self, table_pos: usize, x: Pixels, total_cols: usize) -> usize {
+        for &(tpos, col_idx, bounds) in &self.table_cols {
+            if tpos == table_pos && x < bounds.origin.x + bounds.size.width / 2. {
+                return col_idx;
+            }
+        }
+        total_cols
+    }
+
+    /// Track which table row / column the pointer is hovering over (including a small
+    /// left/top gutter margin for the drag handles so moving onto a handle never flickers).
+    pub fn hovered_table_target(
+        &self,
+        pt: Point<Pixels>,
+    ) -> Option<(usize, Option<usize>, Option<usize>)> {
+        let &(table_pos, tbounds) = self.table_bounds.iter().rev().find(|(_, b)| {
+            pt.x >= b.left() - px(24.)
+                && pt.x <= b.right()
+                && pt.y >= b.top() - px(14.)
+                && pt.y <= b.bottom()
+        })?;
+        let hovered_row = self
+            .table_rows
+            .iter()
+            .find(|(t, _, b)| *t == table_pos && pt.y >= b.top() && pt.y <= b.bottom())
+            .map(|(_, r, _)| *r);
+        let hovered_col = self
+            .table_cols
+            .iter()
+            .find(|(t, _, b)| *t == table_pos && pt.x >= b.left() && pt.x <= b.right())
+            .map(|(_, c, _)| *c);
+        // If pointer is in the top column-handle strip above row 0, keep col active.
+        if hovered_row.is_none() && hovered_col.is_none() && !tbounds.contains(&pt) {
+            return None;
+        }
+        Some((table_pos, hovered_row, hovered_col))
     }
 
     /// Return the document position of the table whose visual box directly

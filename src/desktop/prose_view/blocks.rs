@@ -1,12 +1,15 @@
 //! Recursive ProseMirror block node rendering (headings, paragraphs, lists, code, tables, diagrams, HTML).
 
 use super::bubble_menu::floating_palette;
-use super::hooks::{CodeHorizontalScroll, TableBoundsHook};
+use super::hooks::{
+    CodeHorizontalScroll, TableBoundsHook, TableColBoundsProbe, TableRowBoundsProbe,
+};
 use super::images::{parse_frontmatter_entries, render_image_card, render_inline_badge_image};
 use super::inline::{
     collect_code_spans, collect_inline_spans, detect_callout, is_standalone_math_paragraph,
     render_inline_math_paragraph, render_math_editor_card, trim_leading_spans,
 };
+use super::layout::{TableDrag, TableDragAxis};
 use super::preview::compute_table_col_shares;
 use super::text_element::TextBlockElement;
 use crate::desktop::assets::icon;
@@ -1121,41 +1124,133 @@ pub(super) fn render_block_node(
                 .as_custom::<crate::rich_editor::tables::CellSelection>()
                 .map(|cs| cs.cell_positions())
                 .unwrap_or_default();
+            let row_count = node.child_count();
+            let header_col_count = if row_count > 0 {
+                node.child(0).child_count()
+            } else {
+                0
+            };
+            let mut has_rowspan = false;
+            let mut has_colspan = false;
+            let mut is_regular_grid = header_col_count > 0;
+            for r in 0..row_count {
+                let row = node.child(r);
+                if row.child_count() != header_col_count {
+                    is_regular_grid = false;
+                }
+                for c in 0..row.child_count() {
+                    let attrs = row.child(c).attrs();
+                    if attrs.get("rowspan").and_then(Value::as_u64).unwrap_or(1) > 1 {
+                        has_rowspan = true;
+                    }
+                    if attrs.get("colspan").and_then(Value::as_u64).unwrap_or(1) > 1 {
+                        has_colspan = true;
+                    }
+                }
+            }
+            let can_reorder_rows = !writer.read_only
+                && writer.slash.is_none()
+                && writer.block_drag.is_none()
+                && row_count >= 3
+                && !has_rowspan;
+            let can_reorder_cols = !writer.read_only
+                && writer.slash.is_none()
+                && writer.block_drag.is_none()
+                && header_col_count >= 2
+                && is_regular_grid
+                && !has_colspan
+                && !has_rowspan;
+            let active_drag = writer
+                .table_drag
+                .as_ref()
+                .filter(|d| d.table_pos == node_pos)
+                .cloned();
+            let hovered_this_table = writer
+                .hovered_table
+                .filter(|(tpos, _, _)| *tpos == node_pos);
+            let surface = floating_palette(p);
+
+            let table_border_color = if is_active || active_drag.is_some() {
+                Hsla {
+                    a: 0.42,
+                    ..rgb(p.accent).into()
+                }
+            } else {
+                Hsla {
+                    a: 0.68,
+                    ..rgb(p.edge).into()
+                }
+            };
             let mut table_box = div()
                 .id(("pm-table", my_table_id))
                 .relative()
                 .w_full()
                 .bg(rgb(p.paper))
-                .border_1()
-                .border_color(if is_active {
-                    Hsla {
-                        a: 0.42,
-                        ..rgb(p.accent).into()
-                    }
-                } else {
-                    Hsla {
-                        a: 0.68,
-                        ..rgb(p.edge).into()
-                    }
-                })
                 .rounded(px(9.))
-                .overflow_hidden()
+                .p(px(1.))
                 .flex()
                 .flex_col()
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(px(9.))
+                        .border_1()
+                        .border_color(table_border_color),
+                )
                 .child(TableBoundsHook {
                     table_pos: node_pos,
                     layout: writer.prose_layout.clone(),
                 });
 
             let mut rpos = node_pos + 1;
-            for r_idx in 0..node.child_count() {
+            for r_idx in 0..row_count {
                 let row = node.child(r_idx).clone();
                 let r_sz = row.node_size();
+                let is_grabbed_row = active_drag
+                    .as_ref()
+                    .is_some_and(|d| d.axis == TableDragAxis::Row && d.from_index == r_idx);
+                let is_dragged_row = active_drag.as_ref().is_some_and(|d| {
+                    d.dragging && d.axis == TableDragAxis::Row && d.from_index == r_idx
+                });
+                let show_row_drop_before = active_drag.as_ref().is_some_and(|d| {
+                    d.dragging
+                        && d.axis == TableDragAxis::Row
+                        && d.drop_before == r_idx
+                        && d.drop_before != d.from_index
+                        && d.drop_before != d.from_index + 1
+                });
+                let show_row_drop_after_last = r_idx + 1 == row_count
+                    && active_drag.as_ref().is_some_and(|d| {
+                        d.dragging
+                            && d.axis == TableDragAxis::Row
+                            && d.drop_before == row_count
+                            && d.from_index + 1 != row_count
+                    });
+                let show_row_handle = can_reorder_rows
+                    && r_idx >= 1
+                    && if active_drag.is_some() {
+                        is_grabbed_row
+                    } else {
+                        hovered_this_table.is_some_and(|(_, hr, _)| hr == Some(r_idx))
+                    };
+
                 let mut row_div = div()
+                    .relative()
                     .w_full()
                     .flex()
                     .items_stretch()
-                    .when(r_idx > 0, |d| d.border_t_1().border_color(rgb(p.edge)));
+                    .when(r_idx > 0, |d| d.border_t_1().border_color(rgb(p.edge)))
+                    .when(is_dragged_row, |d| {
+                        d.opacity(0.45)
+                            .bg(p.accent_soft(if p.dark { 0.14 } else { 0.08 }))
+                            .when(r_idx + 1 == row_count, |d| d.rounded_b(px(8.)))
+                    })
+                    .child(TableRowBoundsProbe {
+                        table_pos: node_pos,
+                        row_idx: r_idx,
+                        layout: writer.prose_layout.clone(),
+                    });
 
                 let mut cpos = rpos + 1;
                 let col_count = row.child_count();
@@ -1177,6 +1272,34 @@ pub(super) fn render_block_node(
                     };
                     col_cursor += colspan;
                     let is_header = cell.ty().name() == "tableHeader";
+                    let is_grabbed_col = active_drag
+                        .as_ref()
+                        .is_some_and(|d| d.axis == TableDragAxis::Column && d.from_index == c_idx);
+                    let is_dragged_col = active_drag.as_ref().is_some_and(|d| {
+                        d.dragging && d.axis == TableDragAxis::Column && d.from_index == c_idx
+                    });
+                    let show_col_drop_before = active_drag.as_ref().is_some_and(|d| {
+                        d.dragging
+                            && d.axis == TableDragAxis::Column
+                            && d.drop_before == c_idx
+                            && d.drop_before != d.from_index
+                            && d.drop_before != d.from_index + 1
+                    });
+                    let show_col_drop_after_last = c_idx + 1 == col_count
+                        && active_drag.as_ref().is_some_and(|d| {
+                            d.dragging
+                                && d.axis == TableDragAxis::Column
+                                && d.drop_before == col_count
+                                && d.from_index + 1 != col_count
+                        });
+                    let show_col_handle = can_reorder_cols
+                        && r_idx == 0
+                        && if active_drag.is_some() {
+                            is_grabbed_col
+                        } else {
+                            hovered_this_table.is_some_and(|(_, _, hc)| hc == Some(c_idx))
+                        };
+
                     let cell_ctx = BlockCtx {
                         in_table: true,
                         in_table_header: is_header,
@@ -1194,40 +1317,341 @@ pub(super) fn render_block_node(
                         ipos += ssz;
                     }
                     let cell_selected = selected_cells.contains(&cpos);
-                    row_div = row_div.child(
-                        div()
-                            .w(relative(share))
-                            .flex_shrink_0()
-                            .min_w_0()
-                            .px(px(11.))
-                            .py(px(6.))
-                            .when(is_header && !cell_selected, |d| {
-                                d.bg(Hsla {
-                                    a: 0.72,
-                                    ..rgb(p.rail).into()
-                                })
+                    let mut cell_div = div()
+                        .relative()
+                        .w(relative(share))
+                        .flex_shrink_0()
+                        .min_w_0()
+                        .px(px(11.))
+                        .py(px(6.))
+                        .when(r_idx == 0, |d| {
+                            d.child(TableColBoundsProbe {
+                                table_pos: node_pos,
+                                col_idx: c_idx,
+                                layout: writer.prose_layout.clone(),
+                            })
+                        })
+                        .when(is_header && !cell_selected && !is_dragged_col, |d| {
+                            d.bg(Hsla {
+                                a: 0.72,
+                                ..rgb(p.rail).into()
+                            })
+                            .when(r_idx == 0 && c_idx == 0, |d| d.rounded_tl(px(8.)))
+                            .when(r_idx == 0 && c_idx + 1 == col_count, |d| {
+                                d.rounded_tr(px(8.))
+                            })
+                        })
+                        .when(cell_selected, |d| {
+                            d.bg(p.selection_bg())
                                 .when(r_idx == 0 && c_idx == 0, |d| d.rounded_tl(px(8.)))
                                 .when(r_idx == 0 && c_idx + 1 == col_count, |d| {
                                     d.rounded_tr(px(8.))
                                 })
+                                .when(r_idx + 1 == row_count && c_idx == 0, |d| {
+                                    d.rounded_bl(px(8.))
+                                })
+                                .when(r_idx + 1 == row_count && c_idx + 1 == col_count, |d| {
+                                    d.rounded_br(px(8.))
+                                })
+                        })
+                        .when(is_dragged_col, |d| {
+                            d.opacity(0.45)
+                                .bg(p.accent_soft(if p.dark { 0.14 } else { 0.08 }))
+                                .when(r_idx == 0 && c_idx == 0, |d| d.rounded_tl(px(8.)))
+                                .when(r_idx == 0 && c_idx + 1 == col_count, |d| {
+                                    d.rounded_tr(px(8.))
+                                })
+                                .when(r_idx + 1 == row_count && c_idx == 0, |d| {
+                                    d.rounded_bl(px(8.))
+                                })
+                                .when(r_idx + 1 == row_count && c_idx + 1 == col_count, |d| {
+                                    d.rounded_br(px(8.))
+                                })
+                        })
+                        .when(c_idx > 0, |d| d.border_l_1().border_color(rgb(p.edge)))
+                        .child(cell_content);
+
+                    // Column drag handle (centered on top edge of header cell).
+                    if show_col_handle {
+                        let dot_color = if is_grabbed_col {
+                            rgb(surface.accent)
+                        } else {
+                            rgb(surface.muted)
+                        };
+                        let col_dot = || div().size(px(2.)).rounded_full().bg(dot_color);
+                        let col_dots = div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(2.5))
+                                    .child(col_dot())
+                                    .child(col_dot())
+                                    .child(col_dot()),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(2.5))
+                                    .child(col_dot())
+                                    .child(col_dot())
+                                    .child(col_dot()),
+                            );
+                        let mut handle = div()
+                            .id(("pm-col-grip", my_table_id * 1024 + c_idx))
+                            .role(Role::Button)
+                            .aria_label(crate::i18n::current().table_col_drag)
+                            .w(px(24.))
+                            .h(px(14.))
+                            .rounded(px(5.))
+                            .border_1()
+                            .shadow_xs()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(is_grabbed_col, |b| {
+                                #[cfg(target_os = "windows")]
+                                let b = b.cursor_pointer();
+                                #[cfg(not(target_os = "windows"))]
+                                let b = b.cursor_grabbing();
+                                b.bg(p.accent_soft(if p.dark { 0.28 } else { 0.16 }))
+                                    .border_color(rgb(surface.accent))
                             })
-                            .when(cell_selected, |d| {
-                                d.bg(p.selection_bg())
-                                    .when(r_idx == 0 && c_idx == 0, |d| d.rounded_tl(px(8.)))
-                                    .when(r_idx == 0 && c_idx + 1 == col_count, |d| {
-                                        d.rounded_tr(px(8.))
+                            .when(!is_grabbed_col, |b| {
+                                #[cfg(target_os = "windows")]
+                                let b = b.cursor_pointer();
+                                #[cfg(not(target_os = "windows"))]
+                                let b = b.cursor_grab();
+                                b.bg(rgb(surface.paper))
+                                    .border_color(rgb(surface.edge))
+                                    .hover(|s| {
+                                        s.bg(rgb(surface.hover)).border_color(rgb(surface.accent))
                                     })
                             })
-                            .when(c_idx > 0, |d| d.border_l_1().border_color(rgb(p.edge)))
-                            .child(cell_content),
-                    );
+                            .tooltip(move |w, c| {
+                                gpui_kit::component::tooltip::Tooltip::new(
+                                    crate::i18n::current().table_col_drag,
+                                )
+                                .build(w, c)
+                            })
+                            .child(col_dots);
+                        handle = handle.on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |s, event: &MouseDownEvent, _, c| {
+                                c.stop_propagation();
+                                s.slash = None;
+                                s.block_drag = None;
+                                s.table_drag = Some(TableDrag {
+                                    table_pos: node_pos,
+                                    axis: TableDragAxis::Column,
+                                    from_index: c_idx,
+                                    total: header_col_count,
+                                    start_pos: event.position,
+                                    current_pos: event.position,
+                                    dragging: false,
+                                    preview: s.prose.table_col_preview(node_pos, c_idx),
+                                    drop_before: c_idx,
+                                });
+                                c.notify();
+                            }),
+                        );
+                        cell_div = cell_div.child(
+                            div()
+                                .absolute()
+                                .top(px(-8.))
+                                .left_0()
+                                .right_0()
+                                .flex()
+                                .justify_center()
+                                .child(handle),
+                        );
+                    }
+
+                    // Column drop indicator line (vertical accent bar spanning every row).
+                    if show_col_drop_before {
+                        cell_div = cell_div.child(
+                            div()
+                                .absolute()
+                                .left(px(-1.))
+                                .top_0()
+                                .bottom_0()
+                                .w(px(2.))
+                                .bg(rgb(p.accent))
+                                .when(r_idx == 0, |d| {
+                                    d.child(
+                                        div()
+                                            .absolute()
+                                            .top(px(-3.))
+                                            .left(px(-2.))
+                                            .size(px(6.))
+                                            .rounded_full()
+                                            .bg(rgb(p.accent)),
+                                    )
+                                }),
+                        );
+                    }
+                    if show_col_drop_after_last {
+                        cell_div = cell_div.child(
+                            div()
+                                .absolute()
+                                .right(px(-1.))
+                                .top_0()
+                                .bottom_0()
+                                .w(px(2.))
+                                .bg(rgb(p.accent))
+                                .when(r_idx == 0, |d| {
+                                    d.child(
+                                        div()
+                                            .absolute()
+                                            .top(px(-3.))
+                                            .left(px(-2.))
+                                            .size(px(6.))
+                                            .rounded_full()
+                                            .bg(rgb(p.accent)),
+                                    )
+                                }),
+                        );
+                    }
+
+                    row_div = row_div.child(cell_div);
                     cpos += c_sz;
                 }
+
+                // Row drag handle (centered on left edge of body rows `r_idx >= 1`).
+                if show_row_handle {
+                    let dot_color = if is_grabbed_row {
+                        rgb(surface.accent)
+                    } else {
+                        rgb(surface.muted)
+                    };
+                    let row_dot = || div().size(px(2.)).rounded_full().bg(dot_color);
+                    let row_dots = div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.5))
+                        .child(div().flex().gap(px(2.)).child(row_dot()).child(row_dot()))
+                        .child(div().flex().gap(px(2.)).child(row_dot()).child(row_dot()))
+                        .child(div().flex().gap(px(2.)).child(row_dot()).child(row_dot()));
+                    let handle = div()
+                        .id(("pm-row-grip", my_table_id * 1024 + r_idx))
+                        .role(Role::Button)
+                        .aria_label(crate::i18n::current().table_row_drag)
+                        .w(px(14.))
+                        .h(px(22.))
+                        .rounded(px(5.))
+                        .border_1()
+                        .shadow_xs()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(is_grabbed_row, |b| {
+                            #[cfg(target_os = "windows")]
+                            let b = b.cursor_pointer();
+                            #[cfg(not(target_os = "windows"))]
+                            let b = b.cursor_grabbing();
+                            b.bg(p.accent_soft(if p.dark { 0.28 } else { 0.16 }))
+                                .border_color(rgb(surface.accent))
+                        })
+                        .when(!is_grabbed_row, |b| {
+                            #[cfg(target_os = "windows")]
+                            let b = b.cursor_pointer();
+                            #[cfg(not(target_os = "windows"))]
+                            let b = b.cursor_grab();
+                            b.bg(rgb(surface.paper))
+                                .border_color(rgb(surface.edge))
+                                .hover(|s| {
+                                    s.bg(rgb(surface.hover)).border_color(rgb(surface.accent))
+                                })
+                        })
+                        .tooltip(move |w, c| {
+                            gpui_kit::component::tooltip::Tooltip::new(
+                                crate::i18n::current().table_row_drag,
+                            )
+                            .build(w, c)
+                        })
+                        .child(row_dots)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |s, event: &MouseDownEvent, _, c| {
+                                c.stop_propagation();
+                                s.slash = None;
+                                s.block_drag = None;
+                                s.table_drag = Some(TableDrag {
+                                    table_pos: node_pos,
+                                    axis: TableDragAxis::Row,
+                                    from_index: r_idx,
+                                    total: row_count,
+                                    start_pos: event.position,
+                                    current_pos: event.position,
+                                    dragging: false,
+                                    preview: s.prose.table_row_preview(node_pos, r_idx),
+                                    drop_before: r_idx,
+                                });
+                                c.notify();
+                            }),
+                        );
+                    row_div = row_div.child(
+                        div()
+                            .absolute()
+                            .left(px(-9.))
+                            .top_0()
+                            .bottom_0()
+                            .flex()
+                            .items_center()
+                            .child(handle),
+                    );
+                }
+
+                // Row drop indicator line (horizontal accent bar across the table).
+                if show_row_drop_before {
+                    row_div = row_div.child(
+                        div()
+                            .absolute()
+                            .left(px(-4.))
+                            .right(px(-4.))
+                            .top(px(-1.))
+                            .h(px(2.))
+                            .rounded_full()
+                            .bg(rgb(p.accent))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(px(-3.))
+                                    .top(px(-2.))
+                                    .size(px(6.))
+                                    .rounded_full()
+                                    .bg(rgb(p.accent)),
+                            ),
+                    );
+                }
+                if show_row_drop_after_last {
+                    row_div = row_div.child(
+                        div()
+                            .absolute()
+                            .left(px(-4.))
+                            .right(px(-4.))
+                            .bottom(px(-1.))
+                            .h(px(2.))
+                            .rounded_full()
+                            .bg(rgb(p.accent))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(px(-3.))
+                                    .top(px(-2.))
+                                    .size(px(6.))
+                                    .rounded_full()
+                                    .bg(rgb(p.accent)),
+                            ),
+                    );
+                }
+
                 table_box = table_box.child(row_div);
                 rpos += r_sz;
             }
 
-            let surface = floating_palette(p);
             let make_tbtn = |id: (&'static str, usize),
                              ic: &'static str,
                              tip: &'static str,
@@ -1252,6 +1676,7 @@ pub(super) fn render_block_node(
                     is_active
                         && !writer.read_only
                         && !writer.dragging
+                        && writer.table_drag.is_none()
                         && (writer.prose.selection().empty() || writer.suppress_bubble),
                     |d| {
                         d.child(
@@ -1263,7 +1688,7 @@ pub(super) fn render_block_node(
                                 .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
                                 .on_scroll(|_, _, c| c.stop_propagation())
                                 .absolute()
-                                .top(px(-38.))
+                                .top(px(-42.))
                                 .left_0()
                                 .h(px(32.))
                                 .px(px(4.))

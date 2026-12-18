@@ -3,7 +3,7 @@
 use super::ProseEngine;
 use crate::rich_editor::{
     model::{Attrs, Fragment, Node, Schema},
-    state::Selection,
+    state::{Selection, TransactionOrigin},
 };
 use serde_json::Value;
 
@@ -192,6 +192,207 @@ impl ProseEngine {
         "内容块".into()
     }
 
+    /// Move body row `from_row` (`1..row_count`) of the table at `table_pos` to land
+    /// right before `drop_before` (`1..=row_count`) in one undoable transaction.
+    /// Row `0` (header) stays fixed.
+    pub fn move_table_row_to(
+        &mut self,
+        table_pos: usize,
+        from_row: usize,
+        drop_before: usize,
+    ) -> bool {
+        self.cancel_preedit();
+        let Some(table) = self.state.doc().node_at(table_pos) else {
+            return false;
+        };
+        if table.ty().name() != "table" {
+            return false;
+        }
+        let row_count = table.child_count();
+        if row_count < 3 || from_row < 1 || from_row >= row_count {
+            return false;
+        }
+        if drop_before < 1 || drop_before > row_count {
+            return false;
+        }
+        if drop_before == from_row || drop_before == from_row + 1 {
+            return false;
+        }
+        // Refuse to reorder tables with vertical merges (`rowspan > 1`).
+        for r in 0..row_count {
+            let row = table.child(r);
+            for c in 0..row.child_count() {
+                let rowspan = row
+                    .child(c)
+                    .attrs()
+                    .get("rowspan")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(1);
+                if rowspan > 1 {
+                    return false;
+                }
+            }
+        }
+
+        let mut rows: Vec<Node> = (0..row_count).map(|i| table.child(i).clone()).collect();
+        let moved = rows.remove(from_row);
+        let insert_at = if drop_before > from_row {
+            drop_before - 1
+        } else {
+            drop_before
+        };
+        rows.insert(insert_at, moved);
+
+        let inner_from = table_pos + 1;
+        let inner_to = table_pos + table.node_size() - 1;
+        let mut tr = self.state.tr();
+        tr.set_origin(TransactionOrigin::User);
+        if tr
+            .replace_with(inner_from, inner_to, Fragment::from(rows.clone()))
+            .is_err()
+        {
+            return false;
+        }
+        let mut landed_pos = inner_from;
+        for row in rows.iter().take(insert_at) {
+            landed_pos += row.node_size();
+        }
+        let target = (landed_pos + 2).min(tr.doc().content().size());
+        if let Ok(r) = tr.doc().resolve(target) {
+            tr.set_selection(Selection::near(&r, 1));
+        }
+        self.apply(tr)
+    }
+
+    /// Move column `from_col` (`0..col_count`) of the table at `table_pos` to land
+    /// right before `drop_before` (`0..=col_count`) in one undoable transaction.
+    /// Header, body cells, and per-cell alignment attributes move together.
+    pub fn move_table_column_to(
+        &mut self,
+        table_pos: usize,
+        from_col: usize,
+        drop_before: usize,
+    ) -> bool {
+        self.cancel_preedit();
+        let Some(table) = self.state.doc().node_at(table_pos) else {
+            return false;
+        };
+        if table.ty().name() != "table" {
+            return false;
+        }
+        let row_count = table.child_count();
+        if row_count == 0 {
+            return false;
+        }
+        let col_count = table.child(0).child_count();
+        if col_count < 2 || from_col >= col_count || drop_before > col_count {
+            return false;
+        }
+        if drop_before == from_col || drop_before == from_col + 1 {
+            return false;
+        }
+        // Require a regular grid with no merged cells (`colspan > 1` / `rowspan > 1`).
+        for r in 0..row_count {
+            let row = table.child(r);
+            if row.child_count() != col_count {
+                return false;
+            }
+            for c in 0..col_count {
+                let attrs = row.child(c).attrs();
+                let colspan = attrs.get("colspan").and_then(Value::as_u64).unwrap_or(1);
+                let rowspan = attrs.get("rowspan").and_then(Value::as_u64).unwrap_or(1);
+                if colspan > 1 || rowspan > 1 {
+                    return false;
+                }
+            }
+        }
+
+        let insert_at = if drop_before > from_col {
+            drop_before - 1
+        } else {
+            drop_before
+        };
+
+        let mut new_rows = Vec::with_capacity(row_count);
+        for r in 0..row_count {
+            let row = table.child(r);
+            let mut cells: Vec<Node> = (0..col_count).map(|c| row.child(c).clone()).collect();
+            let moved = cells.remove(from_col);
+            cells.insert(insert_at, moved);
+            let attrs = if row.attrs().is_empty() {
+                None
+            } else {
+                Some(row.attrs().clone())
+            };
+            let Ok(rebuilt) = row
+                .ty()
+                .create(attrs, Fragment::from(cells), row.marks().to_vec())
+            else {
+                return false;
+            };
+            new_rows.push(rebuilt);
+        }
+
+        let inner_from = table_pos + 1;
+        let inner_to = table_pos + table.node_size() - 1;
+        let mut tr = self.state.tr();
+        tr.set_origin(TransactionOrigin::User);
+        if tr
+            .replace_with(inner_from, inner_to, Fragment::from(new_rows.clone()))
+            .is_err()
+        {
+            return false;
+        }
+        let mut cell_pos = inner_from + 1;
+        for c in 0..insert_at {
+            cell_pos += new_rows[0].child(c).node_size();
+        }
+        let target = (cell_pos + 1).min(tr.doc().content().size());
+        if let Ok(r) = tr.doc().resolve(target) {
+            tr.set_selection(Selection::near(&r, 1));
+        }
+        self.apply(tr)
+    }
+
+    /// Concise single-line label for a table row (shown in the drag ghost pill).
+    pub fn table_row_preview(&self, table_pos: usize, row_idx: usize) -> String {
+        let Some(table) = self.state.doc().node_at(table_pos) else {
+            return format!("第 {} 行", row_idx + 1);
+        };
+        if table.ty().name() != "table" || row_idx >= table.child_count() {
+            return format!("第 {} 行", row_idx + 1);
+        }
+        let row = table.child(row_idx);
+        let parts: Vec<String> = (0..row.child_count())
+            .map(|c| row.child(c).text_content().trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if parts.is_empty() {
+            return format!("第 {} 行", row_idx + 1);
+        }
+        truncate_preview(&parts.join(" · "), 28)
+    }
+
+    /// Concise single-line label for a table column (shown in the drag ghost pill).
+    pub fn table_col_preview(&self, table_pos: usize, col_idx: usize) -> String {
+        let Some(table) = self.state.doc().node_at(table_pos) else {
+            return format!("第 {} 列", col_idx + 1);
+        };
+        if table.ty().name() != "table" || table.child_count() == 0 {
+            return format!("第 {} 列", col_idx + 1);
+        }
+        let header = table.child(0);
+        if col_idx >= header.child_count() {
+            return format!("第 {} 列", col_idx + 1);
+        }
+        let text = header.child(col_idx).text_content();
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return format!("第 {} 列", col_idx + 1);
+        }
+        truncate_preview(trimmed, 28)
+    }
+
     /// Concise single-line label for a top-level block (shown in the drag ghost pill).
     pub fn top_block_preview(&self, child_index: usize) -> String {
         let doc = self.state.doc();
@@ -348,9 +549,13 @@ fn preview_label_for_node(node: &Node, list_kind: Option<&str>) -> String {
         }
         .into();
     }
+    truncate_preview(trimmed, 28)
+}
+
+fn truncate_preview(text: &str, max_chars: usize) -> String {
     let mut out = String::new();
-    for (i, ch) in trimmed.chars().enumerate() {
-        if i >= 28 {
+    for (i, ch) in text.chars().enumerate() {
+        if i >= max_chars {
             out.push('…');
             break;
         }

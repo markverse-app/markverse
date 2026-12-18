@@ -239,6 +239,8 @@ pub struct Writer {
     pub(in crate::desktop) scroll_follow_toc: bool,
     pub(in crate::desktop) last_scroll_toc_heading: Option<usize>,
     pub(in crate::desktop) block_drag: Option<crate::desktop::prose_view::BlockDrag>,
+    pub(in crate::desktop) table_drag: Option<crate::desktop::prose_view::TableDrag>,
+    pub(in crate::desktop) hovered_table: Option<(usize, Option<usize>, Option<usize>)>,
     pub(in crate::desktop) inline_ai: Option<crate::ai::InlineAiSession>,
     pub(in crate::desktop) inline_ai_prompt:
         Option<Entity<gpui_kit::component::input::TextareaState>>,
@@ -384,6 +386,8 @@ impl Writer {
             scroll_follow_toc: false,
             last_scroll_toc_heading: None,
             block_drag: None,
+            table_drag: None,
+            hovered_table: None,
             inline_ai: None,
             inline_ai_prompt: None,
             inline_ai_speech: None,
@@ -1093,7 +1097,9 @@ impl Writer {
         self.read_only = read_only;
         self.slash = None;
         self.block_drag = None;
+        self.table_drag = None;
         self.hovered_block = None;
+        self.hovered_table = None;
         self.selected_image = None;
         self.prose_overlay_dirty = true;
         self.changed(window, cx);

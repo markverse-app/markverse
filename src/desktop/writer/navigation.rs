@@ -392,6 +392,28 @@ impl Writer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(drag) = &mut self.table_drag {
+            let dx = f32::from(event.position.x - drag.start_pos.x);
+            let dy = f32::from(event.position.y - drag.start_pos.y);
+            if !drag.dragging && (dx * dx + dy * dy).sqrt() > 2. {
+                drag.dragging = true;
+            }
+            drag.current_pos = event.position;
+            if drag.dragging {
+                drag.drop_before = match drag.axis {
+                    crate::desktop::prose_view::TableDragAxis::Row => self
+                        .prose_layout
+                        .borrow()
+                        .table_row_drop_before(drag.table_pos, event.position.y, drag.total),
+                    crate::desktop::prose_view::TableDragAxis::Column => self
+                        .prose_layout
+                        .borrow()
+                        .table_col_drop_before(drag.table_pos, event.position.x, drag.total),
+                };
+                cx.notify();
+            }
+            return;
+        }
         if let Some(drag) = &mut self.block_drag {
             let dx = f32::from(event.position.x - drag.start_pos.x);
             let dy = f32::from(event.position.y - drag.start_pos.y);
@@ -447,21 +469,67 @@ impl Writer {
             self.changed(window, cx);
             return;
         }
-        // Flicker-free block hover tracking directly against measured top-block vertical bounds.
+        // Flicker-free block and table hover tracking directly against measured bounds.
         if self.is_prose_mode() && !self.read_only && self.slash.is_none() {
             let viewport = self.scroll.bounds();
-            let next = if viewport.contains(&event.position) {
-                self.prose_layout.borrow().top_block_at_y(event.position.y)
+            let (next_block, next_table) = if viewport.contains(&event.position) {
+                let layout = self.prose_layout.borrow();
+                (
+                    layout.top_block_at_y(event.position.y),
+                    layout.hovered_table_target(event.position),
+                )
             } else {
-                None
+                (None, None)
             };
-            if next != self.hovered_block {
-                self.hovered_block = next;
+            let mut changed = false;
+            if next_block != self.hovered_block {
+                self.hovered_block = next_block;
+                changed = true;
+            }
+            if next_table != self.hovered_table {
+                self.hovered_table = next_table;
+                changed = true;
+            }
+            if changed {
                 cx.notify();
             }
         }
     }
     pub(super) fn finish_mouse_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(drag) = self.table_drag.take() {
+            let moved = drag.dragging
+                && !self.read_only
+                && match drag.axis {
+                    crate::desktop::prose_view::TableDragAxis::Row => self.prose.move_table_row_to(
+                        drag.table_pos,
+                        drag.from_index,
+                        drag.drop_before,
+                    ),
+                    crate::desktop::prose_view::TableDragAxis::Column => self
+                        .prose
+                        .move_table_column_to(drag.table_pos, drag.from_index, drag.drop_before),
+                };
+            if moved {
+                let landed = if drag.drop_before > drag.from_index {
+                    drag.drop_before.saturating_sub(1)
+                } else {
+                    drag.drop_before
+                };
+                self.hovered_table = match drag.axis {
+                    crate::desktop::prose_view::TableDragAxis::Row => {
+                        Some((drag.table_pos, Some(landed), None))
+                    }
+                    crate::desktop::prose_view::TableDragAxis::Column => {
+                        Some((drag.table_pos, None, Some(landed)))
+                    }
+                };
+                self.after_prose_edit(window, cx);
+            } else {
+                cx.notify();
+            }
+            self.focus(window, cx);
+            return;
+        }
         if let Some(drag) = self.block_drag.take() {
             if drag.dragging
                 && !self.read_only

@@ -934,3 +934,53 @@ pub(in crate::desktop) fn render_block_drag_ghost(
             .into_any_element(),
     )
 }
+
+pub(in crate::desktop) fn render_table_drag_ghost(
+    writer: &Writer,
+    viewport: Bounds<Pixels>,
+) -> Option<AnyElement> {
+    let drag = writer.table_drag.as_ref()?;
+    if !drag.dragging {
+        return None;
+    }
+    let surface = floating_palette(writer.palette);
+    let left = (drag.current_pos.x - viewport.left() + px(14.))
+        .max(px(8.))
+        .min((viewport.size.width - px(252.)).max(px(8.)));
+    let top = (drag.current_pos.y - viewport.top() + px(12.))
+        .max(px(8.))
+        .min((viewport.size.height - px(42.)).max(px(8.)));
+    Some(
+        div()
+            .id("table-drag-ghost")
+            .absolute()
+            .left(left)
+            .top(top)
+            .max_w(px(240.))
+            .px(px(10.))
+            .py(px(6.))
+            .bg(rgb(surface.paper))
+            .border_1()
+            .border_color(rgb(surface.edge))
+            .rounded(px(8.))
+            .shadow_md()
+            .opacity(0.96)
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(
+                div()
+                    .text_color(rgb(surface.accent))
+                    .child(icon("grip").with_size(px(14.))),
+            )
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(rgb(surface.ink))
+                    .text_ellipsis()
+                    .child(drag.preview.clone()),
+            )
+            .into_any_element(),
+    )
+}
