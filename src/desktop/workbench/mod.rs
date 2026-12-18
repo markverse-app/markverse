@@ -365,6 +365,8 @@ pub struct Workbench {
     pub(in crate::desktop) ai_last_active_tab:
         Option<(usize, String, crate::preferences::UiLanguage, bool)>,
     pub(in crate::desktop) lightbox_zoom: f32,
+    pub(in crate::desktop) lightbox_pan: (f32, f32),
+    pub(in crate::desktop) lightbox_drag: Option<(Point<Pixels>, (f32, f32))>,
     pub(in crate::desktop) ai_chat: crate::ai::ChatConversation,
     pub(in crate::desktop) ai_chat_input: Entity<TextareaState>,
     pub(in crate::desktop) ai_speech: Entity<gpui_kit::component::speech::SpeechState>,
@@ -1318,6 +1320,8 @@ impl Workbench {
             ai_review_pane: None,
             ai_last_active_tab: None,
             lightbox_zoom: 1.0,
+            lightbox_pan: (0.0, 0.0),
+            lightbox_drag: None,
             ai_chat: crate::ai::ChatConversation::new(),
             ai_chat_input,
             ai_speech,

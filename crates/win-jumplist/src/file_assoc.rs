@@ -86,6 +86,11 @@ pub fn unregister_folder_context_menu() -> Result<(), String> {
     Err("Windows folder context menu is only supported on Windows".into())
 }
 
+#[cfg(not(target_os = "windows"))]
+pub fn find_registry_app_paths(_exe_names: &[&str]) -> Vec<std::path::PathBuf> {
+    Vec::new()
+}
+
 #[cfg(target_os = "windows")]
 pub fn file_association_status() -> FileAssociationStatus {
     imp::file_association_status()
@@ -124,6 +129,13 @@ pub fn register_folder_context_menu(label: &str) -> Result<(), String> {
 #[cfg(target_os = "windows")]
 pub fn unregister_folder_context_menu() -> Result<(), String> {
     imp::unregister_folder_context_menu()
+}
+
+/// Queries Windows Registry `App Paths` (`HKCU`, `HKLM`, and `WOW6432Node`)
+/// for each executable in `exe_names` and returns existing file paths in order.
+#[cfg(target_os = "windows")]
+pub fn find_registry_app_paths(exe_names: &[&str]) -> Vec<std::path::PathBuf> {
+    imp::find_registry_app_paths(exe_names)
 }
 
 #[cfg(target_os = "windows")]
@@ -364,6 +376,38 @@ mod imp {
                 None,
             )
             .is_some()
+    }
+
+    pub(super) fn find_registry_app_paths(exe_names: &[&str]) -> Vec<std::path::PathBuf> {
+        let mut found = Vec::new();
+        for exe in exe_names {
+            for (root, prefix) in [
+                (
+                    HKEY_CURRENT_USER,
+                    r"Software\Microsoft\Windows\CurrentVersion\App Paths",
+                ),
+                (
+                    HKEY_LOCAL_MACHINE,
+                    r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths",
+                ),
+                (
+                    HKEY_LOCAL_MACHINE,
+                    r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths",
+                ),
+            ] {
+                let subkey = format!(r"{prefix}\{exe}");
+                if let Some(raw) = read_sz_value_in_root(root, &subkey, None) {
+                    let trimmed = raw.trim().trim_matches('"');
+                    if !trimmed.is_empty() {
+                        let pb = std::path::PathBuf::from(trimmed);
+                        if pb.is_file() {
+                            found.push(pb);
+                        }
+                    }
+                }
+            }
+        }
+        found
     }
 
     pub(super) fn folder_context_menu_enabled() -> bool {

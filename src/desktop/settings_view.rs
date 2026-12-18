@@ -657,19 +657,13 @@ impl Workbench {
                             .text_color(rgb(base.ink))
                             .child(t.settings),
                     )
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(Hsla {
-                                a: 0.65,
-                                ..rgb(base.muted).into()
-                            })
-                            .child(if cfg!(target_os = "macos") {
-                                "⌘,"
-                            } else {
-                                "Ctrl+,"
-                            }),
-                    ),
+                    .child(div().text_size(px(11.)).text_color(rgb(base.muted)).child(
+                        if cfg!(target_os = "macos") {
+                            "⌘,"
+                        } else {
+                            "Ctrl+,"
+                        },
+                    )),
             );
 
         for (idx, (ic, label, _)) in tabs.iter().enumerate() {

@@ -881,7 +881,7 @@ impl Workbench {
                     .child(
                         UiMenuRow::new("menu-paragraph-focus", t.menu_paragraph_focus, p)
                             .compact()
-                            .icon("focus")
+                            .icon("eye")
                             .shortcut("F8")
                             .checked(self.paragraph_focus)
                             .highlighted(highlighted == Some(13))
@@ -2215,7 +2215,7 @@ impl Workbench {
                         .child(
                             UiMenuRow::new("ctx-focus", t.menu_paragraph_focus, p)
                                 .compact()
-                                .icon("focus")
+                                .icon("eye")
                                 .shortcut("F8")
                                 .checked(self.paragraph_focus)
                                 .highlighted(highlighted == Some(12))
@@ -4036,7 +4036,13 @@ impl Workbench {
                 let max_h = (viewport.height - px(144.)).max(px(240.));
                 let max_w_f = f32::from(max_w);
                 let max_h_f = f32::from(max_h);
-                let zoom = self.lightbox_zoom.clamp(0.5, 3.0);
+                const LIGHTBOX_MIN_ZOOM: f32 = 0.25;
+                const LIGHTBOX_MAX_ZOOM: f32 = 5.0;
+                let zoom = self
+                    .lightbox_zoom
+                    .clamp(LIGHTBOX_MIN_ZOOM, LIGHTBOX_MAX_ZOOM);
+                let (pan_x, pan_y) = self.lightbox_pan;
+                let is_dragging = self.lightbox_drag.is_some();
                 let zoom_pct = format!("{}%", (zoom * 100.0).round() as u32);
                 let is_read_only = self.active_writer().is_none_or(|w| w.read(cx).read_only);
 
@@ -4172,6 +4178,37 @@ impl Workbench {
                     .track_focus(&self.panel_focus)
                     .key_context("MarkVerseModal")
                     .on_action(cx.listener(|s, _: &super::Dismiss, w, c| s.dismiss(w, c)))
+                    .on_key_down(cx.listener(|s, ev: &KeyDownEvent, _, c| {
+                        let key = ev.keystroke.key.as_str();
+                        let ch = ev.keystroke.key_char.as_deref();
+                        if key == "+" || key == "=" || ch == Some("+") || ch == Some("=") {
+                            c.stop_propagation();
+                            let prev = s
+                                .lightbox_zoom
+                                .clamp(LIGHTBOX_MIN_ZOOM, LIGHTBOX_MAX_ZOOM);
+                            let next = (prev * 1.2).clamp(LIGHTBOX_MIN_ZOOM, LIGHTBOX_MAX_ZOOM);
+                            let ratio = next / prev;
+                            s.lightbox_zoom = next;
+                            s.lightbox_pan = (s.lightbox_pan.0 * ratio, s.lightbox_pan.1 * ratio);
+                            c.notify();
+                        } else if key == "-" || key == "_" || ch == Some("-") {
+                            c.stop_propagation();
+                            let prev = s
+                                .lightbox_zoom
+                                .clamp(LIGHTBOX_MIN_ZOOM, LIGHTBOX_MAX_ZOOM);
+                            let next = (prev / 1.2).clamp(LIGHTBOX_MIN_ZOOM, LIGHTBOX_MAX_ZOOM);
+                            let ratio = next / prev;
+                            s.lightbox_zoom = next;
+                            s.lightbox_pan = (s.lightbox_pan.0 * ratio, s.lightbox_pan.1 * ratio);
+                            c.notify();
+                        } else if key == "0" || ch == Some("0") {
+                            c.stop_propagation();
+                            s.lightbox_zoom = 1.0;
+                            s.lightbox_pan = (0.0, 0.0);
+                            s.lightbox_drag = None;
+                            c.notify();
+                        }
+                    }))
                     .absolute()
                     .inset_0()
                     .bg(Hsla {
@@ -4185,12 +4222,42 @@ impl Workbench {
                     .gap(px(14.))
                     .p(px(28.))
                     .on_mouse_down(MouseButton::Left, cx.listener(|s, _, w, c| s.dismiss(w, c)))
+                    .on_mouse_move(cx.listener(|s, ev: &MouseMoveEvent, _, c| {
+                        if let Some((origin, start_pan)) = s.lightbox_drag {
+                            let dx = f32::from(ev.position.x - origin.x);
+                            let dy = f32::from(ev.position.y - origin.y);
+                            s.lightbox_pan = (start_pan.0 + dx, start_pan.1 + dy);
+                            c.notify();
+                        }
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|s, _, _, c| {
+                            if s.lightbox_drag.take().is_some() {
+                                c.notify();
+                            }
+                        }),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|s, _, _, c| {
+                            if s.lightbox_drag.take().is_some() {
+                                c.notify();
+                            }
+                        }),
+                    )
                     .on_scroll(cx.listener(|s, ev: &ScrollEvent, _, c| {
                         c.stop_propagation();
                         let dy = f32::from(ev.delta.pixel_delta(px(24.)).y);
                         if dy.abs() > 0.5 {
-                            let step = if dy > 0.0 { 0.15 } else { -0.15 };
-                            s.lightbox_zoom = (s.lightbox_zoom + step).clamp(0.5, 3.0);
+                            let prev = s
+                                .lightbox_zoom
+                                .clamp(LIGHTBOX_MIN_ZOOM, LIGHTBOX_MAX_ZOOM);
+                            let factor = if dy > 0.0 { 1.12 } else { 1.0 / 1.12 };
+                            let next = (prev * factor).clamp(LIGHTBOX_MIN_ZOOM, LIGHTBOX_MAX_ZOOM);
+                            let ratio = next / prev;
+                            s.lightbox_zoom = next;
+                            s.lightbox_pan = (s.lightbox_pan.0 * ratio, s.lightbox_pan.1 * ratio);
                             c.notify();
                         }
                     }))
@@ -4198,13 +4265,48 @@ impl Workbench {
                         div()
                             .id("lightbox-stage")
                             .opacity(progress)
-                            .max_w(max_w)
-                            .max_h(max_h)
-                            .rounded(px(12.))
-                            .overflow_scroll()
-                            .shadow_lg()
-                            .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
-                            .child(stage_inner),
+                            .flex_1()
+                            .w_full()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .id("lightbox-canvas")
+                                    .relative()
+                                    .left(px(pan_x))
+                                    .top(px(pan_y))
+                                    .flex_shrink_0()
+                                    .rounded(px(12.))
+                                    .shadow_lg()
+                                    .when(is_dragging, |d| d.cursor_grabbing())
+                                    .when(!is_dragging, |d| d.cursor_grab())
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|s, ev: &MouseDownEvent, _, c| {
+                                            c.stop_propagation();
+                                            if ev.click_count >= 2 {
+                                                s.lightbox_drag = None;
+                                                if (s.lightbox_zoom - 1.0).abs() < 0.05
+                                                    && s.lightbox_pan.0.abs() < 4.0
+                                                    && s.lightbox_pan.1.abs() < 4.0
+                                                {
+                                                    s.lightbox_zoom = 2.0;
+                                                } else {
+                                                    s.lightbox_zoom = 1.0;
+                                                    s.lightbox_pan = (0.0, 0.0);
+                                                }
+                                            } else {
+                                                s.lightbox_drag =
+                                                    Some((ev.position, s.lightbox_pan));
+                                            }
+                                            c.notify();
+                                        }),
+                                    )
+                                    .child(stage_inner),
+                            ),
                     )
                     .child(
                         div()
@@ -4242,8 +4344,17 @@ impl Workbench {
                                             .tone(ButtonTone::Ghost)
                                             .scale(ButtonScale::Sm)
                                             .on_click(cx.listener(|s, _, _, c| {
-                                                s.lightbox_zoom =
-                                                    (s.lightbox_zoom - 0.25).clamp(0.5, 3.0);
+                                                let prev = s
+                                                    .lightbox_zoom
+                                                    .clamp(LIGHTBOX_MIN_ZOOM, LIGHTBOX_MAX_ZOOM);
+                                                let next = (prev / 1.25)
+                                                    .clamp(LIGHTBOX_MIN_ZOOM, LIGHTBOX_MAX_ZOOM);
+                                                let ratio = next / prev;
+                                                s.lightbox_zoom = next;
+                                                s.lightbox_pan = (
+                                                    s.lightbox_pan.0 * ratio,
+                                                    s.lightbox_pan.1 * ratio,
+                                                );
                                                 c.notify();
                                             })),
                                     )
@@ -4253,6 +4364,8 @@ impl Workbench {
                                             .scale(ButtonScale::Sm)
                                             .on_click(cx.listener(|s, _, _, c| {
                                                 s.lightbox_zoom = 1.0;
+                                                s.lightbox_pan = (0.0, 0.0);
+                                                s.lightbox_drag = None;
                                                 c.notify();
                                             })),
                                     )
@@ -4261,8 +4374,17 @@ impl Workbench {
                                             .tone(ButtonTone::Ghost)
                                             .scale(ButtonScale::Sm)
                                             .on_click(cx.listener(|s, _, _, c| {
-                                                s.lightbox_zoom =
-                                                    (s.lightbox_zoom + 0.25).clamp(0.5, 3.0);
+                                                let prev = s
+                                                    .lightbox_zoom
+                                                    .clamp(LIGHTBOX_MIN_ZOOM, LIGHTBOX_MAX_ZOOM);
+                                                let next = (prev * 1.25)
+                                                    .clamp(LIGHTBOX_MIN_ZOOM, LIGHTBOX_MAX_ZOOM);
+                                                let ratio = next / prev;
+                                                s.lightbox_zoom = next;
+                                                s.lightbox_pan = (
+                                                    s.lightbox_pan.0 * ratio,
+                                                    s.lightbox_pan.1 * ratio,
+                                                );
                                                 c.notify();
                                             })),
                                     ),

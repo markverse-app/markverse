@@ -16,9 +16,10 @@ pub use trash::move_to_trash;
 
 pub use file_assoc::{
     FileAssociationStatus, MARKDOWN_EXTENSIONS, MARKDOWN_PROG_ID, REGISTERED_APP_NAME,
-    file_association_status, folder_context_menu_enabled, folder_context_menu_system_managed,
-    open_default_apps_settings, register_folder_context_menu, register_markdown_associations,
-    unregister_folder_context_menu, unregister_markdown_associations,
+    file_association_status, find_registry_app_paths, folder_context_menu_enabled,
+    folder_context_menu_system_managed, open_default_apps_settings, register_folder_context_menu,
+    register_markdown_associations, unregister_folder_context_menu,
+    unregister_markdown_associations,
 };
 
 use std::path::PathBuf;

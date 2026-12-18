@@ -42,6 +42,47 @@ fn fit_image_size(nat: (u32, u32), max_w: f32, max_h: f32, custom_w: Option<f32>
     ((nw * scale).round().max(1.), (nh * scale).round().max(1.))
 }
 
+fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            )
+        {
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| input.replace("%20", " "))
+}
+
+/// Convert a `file://` URI (e.g. `file:///C:/Users/...` or `file:///Users/...`)
+/// into a local filesystem path string.
+fn strip_file_uri(src: &str) -> Option<&str> {
+    let rest = src
+        .strip_prefix("file://")
+        .or_else(|| src.strip_prefix("FILE://"))?;
+    let path_part = rest
+        .strip_prefix("localhost/")
+        .map(|_| &rest["localhost".len()..])
+        .unwrap_or(rest);
+    // On Windows `file:///C:/...` has a leading `/` before the drive letter `C:`.
+    let bytes = path_part.as_bytes();
+    if bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' {
+        Some(&path_part[1..])
+    } else {
+        Some(path_part)
+    }
+}
+
 fn resolve_local_image_path(
     src: &str,
     base_dir: Option<&std::path::Path>,
@@ -78,9 +119,10 @@ fn resolve_local_image_path(
         return hit;
     }
 
-    let decoded = trimmed.replace("%20", " ");
+    let raw_target = strip_file_uri(trimmed).unwrap_or(trimmed);
+    let decoded = percent_decode_utf8(raw_target);
     let mut resolved = None;
-    for candidate_str in [trimmed, decoded.as_str()] {
+    for candidate_str in [raw_target, decoded.as_str()] {
         let path = std::path::Path::new(candidate_str);
         let candidate = if path.is_absolute() {
             Some(path.to_path_buf())
@@ -287,8 +329,10 @@ pub(in crate::desktop) fn render_image_card(
             .map(|w| w.clamp(80, 1200) as f32)
     });
     let is_http = crate::media::cache::is_allowed_remote_url(&src);
-    let is_other_remote =
-        !is_http && (src.contains("://") || src.starts_with("data:") || src.starts_with("//"));
+    let is_file_uri = strip_file_uri(&src).is_some();
+    let is_other_remote = !is_http
+        && !is_file_uri
+        && (src.contains("://") || src.starts_with("data:") || src.starts_with("//"));
     let fp = floating_palette(p);
 
     // Resolve either a local file or a cached remote HTTPS image.
@@ -828,5 +872,31 @@ pub(in crate::desktop) fn render_image_card(
                 },
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{percent_decode_utf8, strip_file_uri};
+
+    #[test]
+    fn strip_file_uri_handles_windows_unix_and_percent_encoding() {
+        assert_eq!(
+            strip_file_uri("file:///C:/Users/insentek/AppData/Roaming/marktext/images/a.png"),
+            Some("C:/Users/insentek/AppData/Roaming/marktext/images/a.png")
+        );
+        assert_eq!(
+            strip_file_uri("file://localhost/D:/notes/pic.png"),
+            Some("D:/notes/pic.png")
+        );
+        assert_eq!(
+            strip_file_uri("file:///Users/alice/notes/pic.png"),
+            Some("/Users/alice/notes/pic.png")
+        );
+        assert_eq!(strip_file_uri("./assets/a.png"), None);
+        assert_eq!(
+            percent_decode_utf8("C:/Users/my%20notes/%E6%B5%8B%E8%AF%95.png"),
+            "C:/Users/my notes/测试.png"
+        );
     }
 }

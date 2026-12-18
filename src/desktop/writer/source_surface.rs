@@ -561,10 +561,10 @@ impl Element for Surface {
                     let mut new_scroll = None;
                     if writer.typewriter {
                         let target_y = (caret_content_y - view_h * 0.42).clamp(0.0, max_y);
-                        new_scroll = Some(target_y);
+                        writer.start_smooth_scroll(target_y, cx);
                     } else if view_h > 40.0 {
                         let margin_top = 36.0_f32;
-                        let margin_bottom = 48.0_f32;
+                        let margin_bottom = (view_h * 0.22).clamp(48.0, 120.0);
                         let caret_h = f32::from(caret.size.height);
                         if caret_content_y < old_scroll + margin_top {
                             new_scroll = Some((caret_content_y - margin_top).clamp(0.0, max_y));

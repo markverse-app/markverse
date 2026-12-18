@@ -1247,8 +1247,8 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             theme: "paper".into(),
-            appearance: AppearanceMode::Light,
-            system: false,
+            appearance: AppearanceMode::System,
+            system: true,
             language: UiLanguage::ZhCn,
             ui_scale: crate::typography::UI_SCALE_DEFAULT,
             ui_font: String::new(),

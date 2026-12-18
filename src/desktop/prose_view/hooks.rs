@@ -287,10 +287,10 @@ impl Element for ProseTailHook {
                         writer.start_smooth_scroll(target_y, cx);
                     } else if writer.typewriter {
                         let target_y = (caret_content_y - view_h * 0.42).clamp(0.0, max_y);
-                        writer.scroll.set_offset(point(px(0.), px(-target_y)));
+                        writer.start_smooth_scroll(target_y, cx);
                     } else if view_h > 40.0 {
                         let margin_top = 36.0_f32;
-                        let margin_bottom = 48.0_f32;
+                        let margin_bottom = (view_h * 0.22).clamp(48.0, 120.0);
                         let cur_scroll = f32::from(-current_offset.y).max(0.0);
                         let caret_h = f32::from(caret.size.height);
                         if caret_content_y < cur_scroll + margin_top {

@@ -42,7 +42,7 @@ pub(in crate::desktop) fn render_slash_table_picker(
             row_el = row_el.child(
                 div()
                     .id(("slash-tbl-cell", r * 16 + c))
-                    .size(px(19.))
+                    .size(px(22.))
                     .rounded(px(3.5))
                     .bg(bg)
                     .border_1()

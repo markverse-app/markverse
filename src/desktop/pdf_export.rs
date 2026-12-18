@@ -145,22 +145,32 @@ pub(super) fn render_image_bytes(html: &str, lang: UiLanguage) -> io::Result<Vec
 
     let html_path = work_dir.join("document.html");
     let png_path = work_dir.join("output.png");
-    let profile_dir = work_dir.join("profile");
     fs::write(&html_path, html.as_bytes())?;
 
-    if let Some(browser) = find_chromium_binary() {
-        run_chromium_long_screenshot(&browser, &html_path, &png_path, &profile_dir, lang)?;
-    } else {
+    let browsers = find_chromium_binaries();
+    let mut succeeded = false;
+    let mut last_err: Option<io::Error> = None;
+    for (idx, browser) in browsers.iter().enumerate() {
+        let profile_dir = work_dir.join(format!("profile-{idx}"));
+        match run_chromium_long_screenshot(browser, &html_path, &png_path, &profile_dir, lang) {
+            Ok(()) => {
+                succeeded = true;
+                break;
+            }
+            Err(err) => {
+                last_err = Some(err);
+            }
+        }
+    }
+    if !succeeded {
         #[cfg(target_os = "macos")]
         {
             run_macos_webkit_png(&html_path, &png_path, lang)?;
         }
         #[cfg(not(target_os = "macos"))]
         {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                t.err_pdf_no_browser,
-            ));
+            return Err(last_err
+                .unwrap_or_else(|| io::Error::new(io::ErrorKind::NotFound, t.err_pdf_no_browser)));
         }
     }
 
@@ -226,22 +236,32 @@ pub(super) fn export_pdf_to_path(html: &str, dest: &Path, lang: UiLanguage) -> i
 
     let html_path = work_dir.join("document.html");
     let pdf_path = work_dir.join("output.pdf");
-    let profile_dir = work_dir.join("profile");
     fs::write(&html_path, html.as_bytes())?;
 
-    if let Some(browser) = find_chromium_binary() {
-        run_chromium_print_to_pdf(&browser, &html_path, &pdf_path, &profile_dir, lang)?;
-    } else {
+    let browsers = find_chromium_binaries();
+    let mut succeeded = false;
+    let mut last_err: Option<io::Error> = None;
+    for (idx, browser) in browsers.iter().enumerate() {
+        let profile_dir = work_dir.join(format!("profile-{idx}"));
+        match run_chromium_print_to_pdf(browser, &html_path, &pdf_path, &profile_dir, lang) {
+            Ok(()) => {
+                succeeded = true;
+                break;
+            }
+            Err(err) => {
+                last_err = Some(err);
+            }
+        }
+    }
+    if !succeeded {
         #[cfg(target_os = "macos")]
         {
             run_macos_webkit_pdf(&html_path, &pdf_path, lang)?;
         }
         #[cfg(not(target_os = "macos"))]
         {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                t.err_pdf_no_browser,
-            ));
+            return Err(last_err
+                .unwrap_or_else(|| io::Error::new(io::ErrorKind::NotFound, t.err_pdf_no_browser)));
         }
     }
 
@@ -276,26 +296,70 @@ pub(super) fn export_pdf_to_path(html: &str, dest: &Path, lang: UiLanguage) -> i
     Ok(())
 }
 
-fn find_chromium_binary() -> Option<PathBuf> {
+fn push_unique_browser(
+    out: &mut Vec<PathBuf>,
+    seen: &mut std::collections::HashSet<String>,
+    candidate: PathBuf,
+) {
+    if !candidate.is_file() {
+        return;
+    }
+    let key = if cfg!(target_os = "windows") {
+        crate::storage::display_path(&candidate).to_ascii_lowercase()
+    } else {
+        candidate.to_string_lossy().into_owned()
+    };
+    if seen.insert(key) {
+        out.push(candidate);
+    }
+}
+
+fn find_chromium_binaries() -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
     #[cfg(target_os = "windows")]
     {
-        let mut candidates: Vec<PathBuf> = Vec::new();
         for env_key in ["PROGRAMFILES(X86)", "PROGRAMFILES", "LOCALAPPDATA"] {
             if let Some(base) = std::env::var_os(env_key).map(PathBuf::from) {
-                candidates.push(base.join(r"Microsoft\Edge\Application\msedge.exe"));
-                candidates.push(base.join(r"Google\Chrome\Application\chrome.exe"));
-                candidates.push(base.join(r"BraveSoftware\Brave-Browser\Application\brave.exe"));
+                for rel in [
+                    r"Microsoft\Edge\Application\msedge.exe",
+                    r"Google\Chrome\Application\chrome.exe",
+                    r"BraveSoftware\Brave-Browser\Application\brave.exe",
+                    r"Microsoft\Edge Beta\Application\msedge.exe",
+                    r"Microsoft\Edge Dev\Application\msedge.exe",
+                    r"Microsoft\Edge SxS\Application\msedge.exe",
+                    r"Google\Chrome Beta\Application\chrome.exe",
+                    r"Google\Chrome SxS\Application\chrome.exe",
+                    r"Vivaldi\Application\vivaldi.exe",
+                    r"Chromium\Application\chrome.exe",
+                ] {
+                    push_unique_browser(&mut found, &mut seen, base.join(rel));
+                }
             }
         }
-        if let Some(found) = candidates.into_iter().find(|p| p.is_file()) {
-            return Some(found);
+        // Also query Windows Registry `App Paths` so browsers installed to D:\ or
+        // other custom paths are discovered automatically.
+        for path in markverse_win_jumplist::find_registry_app_paths(&[
+            "msedge.exe",
+            "chrome.exe",
+            "brave.exe",
+            "vivaldi.exe",
+            "chromium.exe",
+        ]) {
+            push_unique_browser(&mut found, &mut seen, path);
         }
-        for name in ["msedge.exe", "chrome.exe", "chromium.exe", "brave.exe"] {
-            if let Some(found) = find_in_path(name) {
-                return Some(found);
+        for name in [
+            "msedge.exe",
+            "chrome.exe",
+            "chromium.exe",
+            "brave.exe",
+            "vivaldi.exe",
+        ] {
+            if let Some(path) = find_in_path(name) {
+                push_unique_browser(&mut found, &mut seen, path);
             }
         }
-        None
     }
 
     #[cfg(target_os = "macos")]
@@ -305,8 +369,11 @@ fn find_chromium_binary() -> Option<PathBuf> {
             "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
             "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
             "/Applications/Chromium.app/Contents/MacOS/Chromium",
+            "/Applications/Vivaldi.app/Contents/MacOS/Vivaldi",
         ];
-        candidates.iter().map(PathBuf::from).find(|p| p.is_file())
+        for path in candidates {
+            push_unique_browser(&mut found, &mut seen, PathBuf::from(path));
+        }
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -319,13 +386,20 @@ fn find_chromium_binary() -> Option<PathBuf> {
             "microsoft-edge",
             "microsoft-edge-stable",
             "brave-browser",
+            "vivaldi",
         ] {
-            if let Some(found) = find_in_path(name) {
-                return Some(found);
+            if let Some(path) = find_in_path(name) {
+                push_unique_browser(&mut found, &mut seen, path);
             }
         }
-        None
     }
+
+    found
+}
+
+#[cfg(test)]
+fn find_chromium_binary() -> Option<PathBuf> {
+    find_chromium_binaries().into_iter().next()
 }
 
 #[cfg(not(target_os = "macos"))]

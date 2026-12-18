@@ -99,6 +99,8 @@ impl Workbench {
                 }
                 crate::desktop::writer::Changed::Lightbox(content) => {
                     s.lightbox_zoom = 1.0;
+                    s.lightbox_pan = (0.0, 0.0);
+                    s.lightbox_drag = None;
                     s.show_panel(Panel::Lightbox(content.clone()), w, c);
                     return;
                 }
@@ -217,6 +219,7 @@ impl Workbench {
         self.toc_hover = false;
         self.view_export_submenu = false;
         self.view_recent_submenu = false;
+        self.lightbox_drag = None;
         self.export_image_state = None;
         self.pending_failed_image = None;
         if let Some(writer) = self.active_writer() {
@@ -263,6 +266,7 @@ impl Workbench {
         self.panel_highlight = None;
         self.view_export_submenu = false;
         self.view_recent_submenu = false;
+        self.lightbox_drag = None;
         let is_settings = matches!(panel, Panel::Appearance);
         let is_recent_folders = matches!(panel, Panel::RecentFolders);
         let should_probe = matches!(panel, Panel::ShortcutsHelp | Panel::Appearance);
@@ -330,6 +334,7 @@ impl Workbench {
         self.toc_hover = false;
         self.view_export_submenu = false;
         self.view_recent_submenu = false;
+        self.lightbox_drag = None;
         self.export_image_state = None;
         self.pending_failed_image = None;
         self.save_and_exit = false;
@@ -583,6 +588,9 @@ impl Workbench {
         for tab in &self.tabs {
             tab.writer.update(c, |writer, c| {
                 writer.typewriter = self.typewriter;
+                if self.typewriter {
+                    writer.reveal = true;
+                }
                 writer.changed(w, c);
             });
         }

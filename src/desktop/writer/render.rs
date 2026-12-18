@@ -488,15 +488,19 @@ impl Render for Writer {
             )
             .on_action(cx.listener(|s, _: &InlineAi, w, c| s.open_inline_ai(None, w, c)))
             .on_action(cx.listener(|s, _: &GhostContinue, w, c| s.trigger_ghost_continue(w, c)));
+        // Viewport-proportional top & bottom padding in Typewriter mode gives
+        // immediate visual confirmation when toggling F9 and lets even the
+        // first or last line glide smoothly to the 42% center line.
+        let viewport_h = f32::from(window.viewport_size().height);
         let pad_top = if self.typewriter && !self.read_only {
-            px(240.)
+            px((viewport_h * 0.32).clamp(120., 240.))
         } else {
             px(48.)
         };
         let pad_bottom = if self.typewriter && !self.read_only {
-            px(320.)
+            px((viewport_h * 0.58).max(360.))
         } else {
-            px(200.)
+            px((viewport_h * 0.35).clamp(200., 360.))
         };
         let is_prose_canvas = self.uses_prose_canvas();
         let is_prose = self.is_prose_mode();

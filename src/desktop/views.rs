@@ -230,6 +230,12 @@ impl Workbench {
             viewport_w.max(320.0)
         };
 
+        let titlebar_opacity = if window.is_window_active() {
+            chrome_opacity
+        } else {
+            chrome_opacity * 0.68
+        };
+
         TitleBar::new()
             .h(px(platform::TITLEBAR_HEIGHT))
             .pl_0()
@@ -250,7 +256,7 @@ impl Workbench {
                     .flex_shrink_0()
                     .h_full()
                     .overflow_hidden()
-                    .opacity(chrome_opacity)
+                    .opacity(titlebar_opacity)
                     .when(sidebar_w > 0.5, |d| {
                         d.child(
                             div()
@@ -1248,7 +1254,7 @@ impl Workbench {
                     Button::new(("toc-fold", idx))
                         .ghost()
                         .cursor_pointer()
-                        .size(px(18.))
+                        .size(px(22.))
                         .p(px(0.))
                         .rounded(px(4.))
                         .flex_shrink_0()
@@ -1267,7 +1273,7 @@ impl Workbench {
                         }))
                         .into_any_element()
                 } else {
-                    div().w(px(18.)).flex_shrink_0().into_any_element()
+                    div().w(px(22.)).flex_shrink_0().into_any_element()
                 })
                 .child({
                     let toc_fg: Hsla = rgb(if is_current {
@@ -1540,10 +1546,7 @@ impl Workbench {
                                 d.child(
                                     div()
                                         .text_size(px(10.5))
-                                        .text_color(Hsla {
-                                            a: 0.56,
-                                            ..rgb(p.muted).into()
-                                        })
+                                        .text_color(rgb(p.muted))
                                         .child(format!("{doc_count}")),
                                 )
                             }),
@@ -1806,10 +1809,7 @@ impl Workbench {
                                 .flex_1()
                                 .min_w_0()
                                 .text_size(px(ui - 2.5))
-                                .text_color(Hsla {
-                                    a: 0.58,
-                                    ..rgb(p.muted).into()
-                                })
+                                .text_color(rgb(p.muted))
                                 .child(format!("{}", standalone_open_tabs.len())),
                         )
                         .child(
@@ -2136,10 +2136,7 @@ impl Workbench {
                         .pr(px(10.))
                         .py(px(6.))
                         .text_size(px(11.5))
-                        .text_color(Hsla {
-                            a: 0.62,
-                            ..rgb(p.muted).into()
-                        })
+                        .text_color(rgb(p.muted))
                         .child(t.folder_empty_md),
                 );
             }
@@ -2298,10 +2295,7 @@ impl Workbench {
                                 .flex_1()
                                 .min_w_0()
                                 .text_size(px(ui - 2.5))
-                                .text_color(Hsla {
-                                    a: 0.58,
-                                    ..rgb(p.muted).into()
-                                })
+                                .text_color(rgb(p.muted))
                                 .child(format!("{}", recent_unopened.len())),
                         )
                         .child(
@@ -2404,7 +2398,6 @@ impl Workbench {
                                                     .text_right()
                                                     .text_size(px(10.5))
                                                     .text_color(rgb(p.muted))
-                                                    .opacity(0.75)
                                                     .group_hover(time_grp, |s| s.opacity(0.))
                                                     .child(rt),
                                             )
@@ -2521,11 +2514,12 @@ impl Workbench {
                 let history_open = matches!(self.panel, Some(Panel::RecentFolders));
                 let history_tip = t.recent_folders_tooltip;
                 div()
-                    .px(px(8.))
-                    .py(px(6.))
+                    .h(px(32.))
+                    .flex_shrink_0()
+                    .px(px(6.))
                     .border_t_1()
                     .border_color(Hsla {
-                        a: 0.72,
+                        a: 0.45,
                         ..rgb(p.edge).into()
                     })
                     .flex()
@@ -2535,11 +2529,11 @@ impl Workbench {
                         Button::new("open-folder")
                             .ghost()
                             .cursor_pointer()
-                            .h(px(30.))
+                            .h(px(24.))
                             .flex_1()
                             .min_w_0()
                             .px(px(8.))
-                            .rounded(px(6.))
+                            .rounded(px(5.))
                             .justify_start()
                             .text_size(px(12.))
                             .text_color(rgb(p.muted))
@@ -2556,9 +2550,9 @@ impl Workbench {
                     .child(
                         Button::new("open-folder-history")
                             .ghost()
-                            .size(px(30.))
+                            .size(px(24.))
                             .flex_shrink_0()
-                            .rounded(px(6.))
+                            .rounded(px(5.))
                             .selected(history_open)
                             .text_color(rgb(if history_open { p.accent } else { p.muted }))
                             .when(history_open, |b| {
@@ -2566,7 +2560,7 @@ impl Workbench {
                             })
                             .accessibility_label(history_tip)
                             .tooltip(history_tip)
-                            .child(icon("history").with_size(px(14.5)))
+                            .child(icon("history").with_size(px(14.)))
                             .on_click(cx.listener(|s, _, w, c| {
                                 if matches!(s.panel, Some(Panel::RecentFolders)) {
                                     s.dismiss(w, c);
@@ -2721,7 +2715,7 @@ impl Workbench {
             };
             return div()
                 .id("footer")
-                .h(px(28.))
+                .h(px(32.))
                 .w_full()
                 .flex_shrink_0()
                 .bg(rgb(p.paper))
@@ -2862,7 +2856,7 @@ impl Workbench {
         let fp = p.floating();
 
         div()
-            .h(px(28.))
+            .h(px(32.))
             .flex_shrink_0()
             .px(px(12.))
             .flex()
@@ -2889,7 +2883,7 @@ impl Workbench {
                         Button::new("footer-outline")
                             .ghost()
                             .cursor_pointer()
-                            .h(px(22.))
+                            .h(px(24.))
                             .px(px(7.))
                             .rounded(px(5.))
                             .text_size(px(ui - 1.5))
@@ -2926,7 +2920,7 @@ impl Workbench {
                             Button::new("footer-source")
                                 .ghost()
                                 .cursor_pointer()
-                                .h(px(22.))
+                                .h(px(24.))
                                 .px(px(7.))
                                 .rounded(px(5.))
                                 .text_size(px(ui - 1.5))
@@ -4411,7 +4405,7 @@ impl Render for Workbench {
                         div()
                             .absolute()
                             .top(px(38.))
-                            .bottom(px(26.))
+                            .bottom(px(32.))
                             .right(px(ai_drawer_w + ai_review_w))
                             .w(px(1.))
                             .child(
