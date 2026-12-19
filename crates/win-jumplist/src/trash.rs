@@ -8,6 +8,7 @@ use std::path::Path;
 
 /// Strip `\\?\` / `\\?\UNC\` extended-length prefixes and normalize slashes
 /// because `SHFileOperationW` rejects `\\?\` verbatim paths.
+#[cfg(any(target_os = "windows", test))]
 pub(crate) fn clean_win_trash_path(path: &Path) -> String {
     let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let raw = resolved.to_string_lossy();
