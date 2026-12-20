@@ -17,6 +17,9 @@ impl Workbench {
     ) {
         self.palette = family_index(&prefs.theme);
         crate::media::set_media_language(prefs.language);
+        if !self.ephemeral {
+            crate::desktop::set_windows_quicklook_enabled(prefs.windows_quicklook);
+        }
         self.prose = f32::from(prefs.prose);
         self.column = f32::from(prefs.column);
         self.sidebar_width = f32::from(prefs.sidebar_width.clamp(

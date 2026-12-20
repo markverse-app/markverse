@@ -8,6 +8,7 @@
 
 pub mod clipboard;
 pub mod file_assoc;
+pub mod quicklook;
 pub mod trash;
 pub mod tray;
 

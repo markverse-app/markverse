@@ -14,6 +14,7 @@ mod panels;
 mod pdf_export;
 pub(super) mod platform;
 mod prose_view;
+mod quicklook_window;
 mod recovery;
 mod settings_view;
 mod single_instance;
@@ -29,6 +30,19 @@ use theme::THEME_FAMILIES;
 pub use workbench::Workbench;
 
 static TRAY_HANDLE: OnceLock<markverse_win_jumplist::tray::TrayHandle> = OnceLock::new();
+static QUICKLOOK_HANDLE: OnceLock<markverse_win_jumplist::quicklook::QuickLookHandle> =
+    OnceLock::new();
+
+pub(super) fn set_windows_quicklook_enabled(enabled: bool) {
+    if let Some(ql) = QUICKLOOK_HANDLE.get() {
+        ql.set_enabled(enabled);
+    }
+}
+
+pub(super) fn open_path_from_quicklook(path: std::path::PathBuf, cx: &mut App) {
+    restore_from_tray(cx);
+    open_paths_in_app(false, vec![path], cx);
+}
 
 pub(super) fn tray_labels_for(
     lang: crate::preferences::UiLanguage,
@@ -975,6 +989,47 @@ pub fn run() {
                             }
                             markverse_win_jumplist::tray::TrayEvent::Quit => {
                                 quit_application(cx);
+                            }
+                        });
+                    }
+                })
+                .detach();
+            }
+        }
+        if !preview && markverse_win_jumplist::quicklook::is_supported() {
+            let initial_ql = crate::preferences::path()
+                .and_then(|p| crate::preferences::Store::load(p).ok())
+                .is_some_and(|(_, prefs)| prefs.windows_quicklook);
+            if let Ok((ql_handle, ql_rx)) = markverse_win_jumplist::quicklook::start(initial_ql) {
+                let _ = QUICKLOOK_HANDLE.set(ql_handle.clone());
+                let quit_ql = ql_handle.clone();
+                cx.on_app_quit(move |_| {
+                    quit_ql.shutdown();
+                    async {}
+                })
+                .detach();
+                cx.spawn(async move |cx| {
+                    let _keep = ql_handle;
+                    loop {
+                        let ev = match ql_rx.try_recv() {
+                            Ok(ev) => Some(ev),
+                            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_millis(30))
+                                    .await;
+                                continue;
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+                        };
+                        let Some(ev) = ev else {
+                            break;
+                        };
+                        cx.update(|cx| match ev {
+                            markverse_win_jumplist::quicklook::QuickLookEvent::Preview {
+                                path,
+                                source_hwnd,
+                            } => {
+                                quicklook_window::show_or_toggle(path, source_hwnd, cx);
                             }
                         });
                     }

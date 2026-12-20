@@ -151,6 +151,14 @@ pub(in crate::desktop) enum Panel {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::desktop) enum SettingsConflictPrompt {
+    /// User chose "Quit on close" while Windows Quick Look is enabled.
+    QuitDisablesQuickLook,
+    /// User enabled Windows Quick Look while "Quit on close" is active.
+    EnableQuickLookNeedsTray,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::desktop) enum FontPickerTarget {
     Ui,
     Prose,
@@ -236,6 +244,7 @@ pub struct Workbench {
     pub(in crate::desktop) prefs: Preferences,
     pub(in crate::desktop) update: UpdateUiState,
     pub(in crate::desktop) settings_tab: usize,
+    pub(in crate::desktop) settings_conflict_prompt: Option<SettingsConflictPrompt>,
     pub(in crate::desktop) wheel_zoom_accum: f32,
     #[cfg(target_os = "windows")]
     pub(in crate::desktop) win_folder_menu_enabled: bool,
@@ -1289,6 +1298,7 @@ impl Workbench {
             prefs: Preferences::default(),
             update: UpdateUiState::default(),
             settings_tab: 0,
+            settings_conflict_prompt: None,
             wheel_zoom_accum: 0.0,
             #[cfg(target_os = "windows")]
             win_folder_menu_enabled: false,

@@ -1192,6 +1192,8 @@ pub struct Preferences {
     pub show_recent_docs: bool,
     /// Experimental opt-in interactive knowledge graph view (default `false`).
     pub experimental_graph_view: bool,
+    /// Opt-in Windows Explorer / Desktop Spacebar Quick Look preview (default `false`).
+    pub windows_quicklook: bool,
 
     // ── Reading & Preview ───────────────────────────────────────────────────
     pub open_in_preview: bool,
@@ -1268,6 +1270,7 @@ impl Default for Preferences {
             toc_width: TOC_WIDTH_DEFAULT,
             show_recent_docs: true,
             experimental_graph_view: false,
+            windows_quicklook: false,
             open_in_preview: false,
             reading_ribbon: true,
             toc_auto_open: true,
@@ -1466,6 +1469,9 @@ impl Preferences {
                 }
                 "experimental_graph_view" => {
                     result.experimental_graph_view = value.parse().map_err(io::Error::other)?;
+                }
+                "windows_quicklook" => {
+                    result.windows_quicklook = value.parse().map_err(io::Error::other)?;
                 }
                 "open_in_preview" => {
                     result.open_in_preview = value.parse().map_err(io::Error::other)?
@@ -1767,6 +1773,7 @@ sidebar_width={}\n\
 toc_width={}\n\
 show_recent_docs={}\n\
 experimental_graph_view={}\n\
+windows_quicklook={}\n\
 open_in_preview={}\n\
 reading_ribbon={}\n\
 toc_auto_open={}\n\
@@ -1837,6 +1844,7 @@ update_auto_check={}\n",
             self.toc_width.clamp(TOC_WIDTH_MIN, TOC_WIDTH_MAX),
             self.show_recent_docs,
             self.experimental_graph_view,
+            self.windows_quicklook,
             self.open_in_preview,
             self.reading_ribbon,
             self.toc_auto_open,
@@ -2265,6 +2273,7 @@ mod tests {
             toc_width: 260,
             show_recent_docs: false,
             experimental_graph_view: true,
+            windows_quicklook: true,
             open_in_preview: false,
             reading_ribbon: false,
             toc_auto_open: false,

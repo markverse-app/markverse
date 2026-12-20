@@ -9,7 +9,9 @@ use super::ui::{
     UiSegmented, UiSelectPopover, UiSelectTrigger, UiStepper, UiSwitch, UiTextArea, UiTextField,
 };
 use super::views::button;
-use super::workbench::{FontPickerTarget, Panel, UpdateDownloadState, Workbench};
+use super::workbench::{
+    FontPickerTarget, Panel, SettingsConflictPrompt, UpdateDownloadState, Workbench,
+};
 use crate::ai::{AI_PRESETS, AiProtocol};
 use crate::media::{S3_PRESETS, preview_local_markdown_path, s3_preset};
 use crate::preferences::{
@@ -846,7 +848,18 @@ impl Workbench {
                                     ],
                                     self.prefs.close_behavior,
                                     fp,
-                                    |s, b, _, c| s.set_close_behavior(b, c),
+                                    |s, b, _, c| {
+                                        if cfg!(target_os = "windows")
+                                            && b == CloseBehavior::Quit
+                                            && s.prefs.windows_quicklook
+                                        {
+                                            s.settings_conflict_prompt =
+                                                Some(SettingsConflictPrompt::QuitDisablesQuickLook);
+                                            c.notify();
+                                        } else {
+                                            s.set_close_behavior(b, c);
+                                        }
+                                    },
                                     window,
                                     cx,
                                 ),
@@ -1076,27 +1089,93 @@ impl Workbench {
                     );
                 #[cfg(target_os = "windows")]
                 {
+                    let ql_needs_tray_hint = self.prefs.windows_quicklook
+                        && self.prefs.close_behavior == CloseBehavior::Quit;
                     body = body.child(
                         setting_group("set-grp-win-shell", Some(t.set_win_shell_sec().into()))
+                            .child(setting_row(
+                                t.set_win_folder_menu_title(),
+                                t.set_win_folder_menu_desc(),
+                                fp,
+                                UiSwitch::new(
+                                    "pref-win-folder-menu",
+                                    self.win_folder_menu_enabled,
+                                    t.set_win_folder_menu_title(),
+                                    fp,
+                                )
+                                .on_click(cx.listener(
+                                    |s, _, _, c| {
+                                        s.toggle_win_folder_context_menu(c);
+                                    },
+                                )),
+                            ))
                             .child(
                                 setting_row(
-                                    t.set_win_folder_menu_title(),
-                                    t.set_win_folder_menu_desc(),
+                                    t.set_win_quicklook_title,
+                                    t.set_win_quicklook_desc,
                                     fp,
                                     UiSwitch::new(
-                                        "pref-win-folder-menu",
-                                        self.win_folder_menu_enabled,
-                                        t.set_win_folder_menu_title(),
+                                        "pref-win-quicklook",
+                                        self.prefs.windows_quicklook,
+                                        t.set_win_quicklook_title,
                                         fp,
                                     )
                                     .on_click(cx.listener(
                                         |s, _, _, c| {
-                                            s.toggle_win_folder_context_menu(c);
+                                            if !s.prefs.windows_quicklook
+                                                && s.prefs.close_behavior == CloseBehavior::Quit
+                                            {
+                                                s.settings_conflict_prompt = Some(
+                                                SettingsConflictPrompt::EnableQuickLookNeedsTray,
+                                            );
+                                                c.notify();
+                                            } else {
+                                                s.prefs.windows_quicklook =
+                                                    !s.prefs.windows_quicklook;
+                                                super::set_windows_quicklook_enabled(
+                                                    s.prefs.windows_quicklook,
+                                                );
+                                                s.persist_preferences(c);
+                                                c.notify();
+                                            }
                                         },
                                     )),
                                 )
                                 .border_b_0(),
-                            ),
+                            )
+                            .when(ql_needs_tray_hint, |grp| {
+                                grp.child(
+                                    div()
+                                        .pb(px(10.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(10.))
+                                        .child(div().flex_1().min_w_0().child(UiInlineNotice::new(
+                                            "ql-tray-warn",
+                                            FeedbackTone::Warning,
+                                            t.set_win_quicklook_tray_warn,
+                                            fp,
+                                        )))
+                                        .child(
+                                            UiButton::new(
+                                                "ql-switch-to-tray",
+                                                t.set_close_minimize,
+                                                fp,
+                                            )
+                                            .scale(ButtonScale::Sm)
+                                            .tone(ButtonTone::Secondary)
+                                            .on_click(
+                                                cx.listener(|s, _, _, c| {
+                                                    s.set_close_behavior(
+                                                        CloseBehavior::Minimize,
+                                                        c,
+                                                    );
+                                                }),
+                                            ),
+                                        ),
+                                )
+                            }),
                     );
                 }
                 #[cfg(target_os = "macos")]
@@ -3920,12 +3999,123 @@ impl Workbench {
             }
         });
 
+        let conflict_overlay = self.settings_conflict_prompt.map(|prompt| {
+            let (title, desc, confirm_label) = match prompt {
+                SettingsConflictPrompt::QuitDisablesQuickLook => (
+                    t.ql_conflict_quit_title,
+                    t.ql_conflict_quit_desc,
+                    t.ql_conflict_quit_confirm,
+                ),
+                SettingsConflictPrompt::EnableQuickLookNeedsTray => (
+                    t.ql_conflict_enable_title,
+                    t.ql_conflict_enable_desc,
+                    t.ql_conflict_enable_confirm,
+                ),
+            };
+            div()
+                .id("settings-conflict-overlay")
+                .absolute()
+                .inset_0()
+                .bg(Hsla {
+                    a: if base.dark { 0.52 } else { 0.24 },
+                    ..rgb(0x000000).into()
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|s, _, _, c| {
+                        c.stop_propagation();
+                        s.settings_conflict_prompt = None;
+                        c.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .id("settings-conflict-dialog")
+                        .w(px(420.))
+                        .max_w(modal_w - px(48.))
+                        .rounded(px(14.))
+                        .bg(rgb(fp.paper))
+                        .border_1()
+                        .border_color(rgb(fp.edge))
+                        .shadow_xl()
+                        .p(px(20.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.))
+                        .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                        .child(
+                            div()
+                                .text_size(px(15.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(fp.ink))
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .line_height(px(20.))
+                                .text_color(rgb(fp.muted))
+                                .child(desc),
+                        )
+                        .child(
+                            div()
+                                .pt(px(6.))
+                                .flex()
+                                .items_center()
+                                .justify_end()
+                                .gap(px(8.))
+                                .child(
+                                    UiButton::new("settings-conflict-keep", t.ql_conflict_keep, fp)
+                                        .tone(ButtonTone::Secondary)
+                                        .scale(ButtonScale::Sm)
+                                        .on_click(cx.listener(|s, _, _, c| {
+                                            s.settings_conflict_prompt = None;
+                                            c.notify();
+                                        })),
+                                )
+                                .child(
+                                    UiButton::new("settings-conflict-confirm", confirm_label, fp)
+                                        .tone(ButtonTone::Primary)
+                                        .scale(ButtonScale::Sm)
+                                        .on_click(cx.listener(move |s, _, _, c| {
+                                            match prompt {
+                                            SettingsConflictPrompt::QuitDisablesQuickLook => {
+                                                s.prefs.windows_quicklook = false;
+                                                super::set_windows_quicklook_enabled(false);
+                                                s.prefs.close_behavior = CloseBehavior::Quit;
+                                                s.sync_tray_state();
+                                            }
+                                            SettingsConflictPrompt::EnableQuickLookNeedsTray => {
+                                                s.prefs.close_behavior = CloseBehavior::Minimize;
+                                                s.sync_tray_state();
+                                                s.prefs.windows_quicklook = true;
+                                                super::set_windows_quicklook_enabled(true);
+                                            }
+                                        }
+                                            s.settings_conflict_prompt = None;
+                                            s.persist_preferences(c);
+                                            c.notify();
+                                        })),
+                                ),
+                        ),
+                )
+        });
+
         div()
             .id("panel-layer")
             .occlude()
             .track_focus(&self.panel_focus)
             .key_context("MarkVerseModal")
-            .on_action(cx.listener(|s, _: &super::Dismiss, w, c| s.dismiss(w, c)))
+            .on_action(cx.listener(|s, _: &super::Dismiss, w, c| {
+                if s.settings_conflict_prompt.take().is_some() {
+                    c.notify();
+                } else {
+                    s.dismiss(w, c);
+                }
+            }))
             .on_key_down(cx.listener(|s, event: &KeyDownEvent, w, c| {
                 if s.recording_shortcut.is_some() {
                     s.record_shortcut_keystroke(&event.keystroke, c);
@@ -3971,6 +4161,7 @@ impl Workbench {
             .on_scroll(|_, _, c| c.stop_propagation())
             .child(modal)
             .children(select_overlay)
+            .children(conflict_overlay)
             .into_any_element()
     }
 
