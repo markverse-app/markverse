@@ -113,6 +113,7 @@ impl RenderOnce for UiSelectTrigger {
         let mut btn = Button::new(self.id)
             .outline()
             .cursor_pointer()
+            .accessibility_label(self.label.clone())
             .open(self.open)
             .w(px(self.width))
             .h(px(32.))

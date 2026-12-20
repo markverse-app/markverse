@@ -667,6 +667,13 @@ impl Workbench {
                     )),
             );
 
+        let mut tab_list = div()
+            .id("settings-tab-list")
+            .role(Role::TabList)
+            .flex()
+            .flex_col()
+            .gap(px(2.));
+
         for (idx, (ic, label, _)) in tabs.iter().enumerate() {
             let selected = idx == active_tab;
             let row_bg: Hsla = if selected {
@@ -674,10 +681,13 @@ impl Workbench {
             } else {
                 transparent_black()
             };
-            nav = nav.child(
+            tab_list = tab_list.child(
                 Button::new(("settings-tab", idx))
                     .cursor_pointer()
                     .ghost()
+                    .role(Role::Tab)
+                    .aria_selected(selected)
+                    .accessibility_label(*label)
                     .h(px(34.))
                     .w_full()
                     .px(px(10.))
@@ -745,7 +755,7 @@ impl Workbench {
             );
         }
 
-        nav = nav.child(div().flex_1()).child(
+        nav = nav.child(tab_list).child(div().flex_1()).child(
             UiButton::new("settings-reset-nav", t.set_reset_defaults, base)
                 .tone(ButtonTone::Ghost)
                 .scale(ButtonScale::Md)
