@@ -997,8 +997,8 @@ impl Palette {
             Palette {
                 paper: surface,
                 rail: self.rail,
-                hover: mix_rgb(surface, self.ink, 0.085),
-                pressed: mix_rgb(surface, self.ink, 0.15),
+                hover: mix_rgb(surface, self.ink, 0.105),
+                pressed: mix_rgb(surface, self.ink, 0.16),
                 edge: mix_rgb(self.edge, self.ink, 0.08),
                 ..self
             }

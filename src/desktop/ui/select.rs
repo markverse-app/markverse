@@ -3,9 +3,7 @@ use crate::desktop::{assets::icon, theme::Palette};
 use gpui_kit::{
     IntoElement,
     component::{
-        ActiveTheme, Selectable, Sizable,
-        button::{Button, ButtonVariants},
-        input::InputState,
+        ActiveTheme, Selectable, Sizable, button::Button, input::InputState,
         scroll::ScrollableElement,
     },
     prelude::*,
@@ -309,18 +307,28 @@ impl RenderOnce for UiSelectPopover {
                     let is_highlighted = self.highlighted == Some(item_index);
                     let idx = item_index;
                     item_index += 1;
-                    let btn = Button::new(("select-opt", idx))
-                        .ghost()
+                    let row = div()
+                        .id(("select-opt", idx))
                         .cursor_pointer()
                         .h(px(32.))
                         .w_full()
                         .px(px(9.))
                         .rounded(px(6.5))
-                        .justify_start()
-                        .selected(is_highlighted && !selected)
-                        .when(selected, |b| {
-                            b.bg(p.accent_soft(if p.dark { 0.22 } else { 0.11 }))
+                        .flex()
+                        .items_center()
+                        .text_color(rgb(p.ink))
+                        .when(selected, |d| {
+                            d.bg(p.accent_soft(if p.dark { 0.24 } else { 0.12 }))
                         })
+                        .when(is_highlighted && !selected, |d| d.bg(rgb(p.hover)))
+                        .when(!selected, |d| {
+                            d.hover(move |s| s.bg(rgb(p.hover)))
+                                .active(move |s| s.bg(rgb(p.pressed)))
+                        })
+                        .when_some(on_hover, |d, cb| {
+                            d.on_hover(move |hovered, w, c| cb(*hovered, w, c))
+                        })
+                        .on_click(move |_, w, c| on_select(w, c))
                         .child(
                             div()
                                 .w_full()
@@ -354,17 +362,8 @@ impl RenderOnce for UiSelectPopover {
                                             .child(h),
                                     )
                                 }),
-                        )
-                        .on_click(move |_, w, c| on_select(w, c));
-                    list = list.child(
-                        div()
-                            .id(("select-opt-hover", idx))
-                            .w_full()
-                            .when_some(on_hover, |d, cb| {
-                                d.on_hover(move |hovered, w, c| cb(*hovered, w, c))
-                            })
-                            .child(btn),
-                    );
+                        );
+                    list = list.child(row);
                 }
             }
         }

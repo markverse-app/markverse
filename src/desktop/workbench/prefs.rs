@@ -387,6 +387,7 @@ impl Workbench {
         }
         if self.prefs.language != lang {
             self.prefs.language = lang;
+            crate::i18n::set_locale(lang);
             self.sync_language_placeholders(w, c);
             self.sync_writers_preferences(c);
             c.notify();
@@ -401,6 +402,7 @@ impl Workbench {
             && self.prefs.language != orig
         {
             self.prefs.language = orig;
+            crate::i18n::set_locale(orig);
             self.sync_language_placeholders(w, c);
             self.sync_writers_preferences(c);
             c.notify();

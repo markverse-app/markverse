@@ -358,6 +358,8 @@ impl RenderOnce for UiMenuRow {
             } else {
                 0.08
             }));
+        } else if active_vis {
+            btn = btn.bg(rgb(p.hover));
         }
 
         btn = btn.child(
