@@ -147,6 +147,7 @@ pub(super) fn render_image_bytes(html: &str, lang: UiLanguage) -> io::Result<Vec
 
     let browsers = find_chromium_binaries();
     let mut succeeded = false;
+    #[cfg(not(target_os = "macos"))]
     let mut last_err: Option<io::Error> = None;
     for (idx, browser) in browsers.iter().enumerate() {
         let profile_dir = work_dir.join(format!("profile-{idx}"));
@@ -155,8 +156,11 @@ pub(super) fn render_image_bytes(html: &str, lang: UiLanguage) -> io::Result<Vec
                 succeeded = true;
                 break;
             }
-            Err(err) => {
-                last_err = Some(err);
+            Err(_err) => {
+                #[cfg(not(target_os = "macos"))]
+                {
+                    last_err = Some(_err);
+                }
             }
         }
     }
@@ -238,6 +242,7 @@ pub(super) fn export_pdf_to_path(html: &str, dest: &Path, lang: UiLanguage) -> i
 
     let browsers = find_chromium_binaries();
     let mut succeeded = false;
+    #[cfg(not(target_os = "macos"))]
     let mut last_err: Option<io::Error> = None;
     for (idx, browser) in browsers.iter().enumerate() {
         let profile_dir = work_dir.join(format!("profile-{idx}"));
@@ -246,8 +251,11 @@ pub(super) fn export_pdf_to_path(html: &str, dest: &Path, lang: UiLanguage) -> i
                 succeeded = true;
                 break;
             }
-            Err(err) => {
-                last_err = Some(err);
+            Err(_err) => {
+                #[cfg(not(target_os = "macos"))]
+                {
+                    last_err = Some(_err);
+                }
             }
         }
     }

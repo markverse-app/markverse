@@ -529,13 +529,16 @@ fn workbench_surfaces(output: &str) {
             w.press("escape", c);
             w.click("view-menu", c);
             w.click("menu-recent", c);
-            let first = w.find(("recent", 0usize)).bounds();
+            let first = w.find(("submenu-recent-item", 0usize)).bounds();
             for id in 0usize..3 {
-                let row = w.find(("recent", id)).bounds();
+                let row = w.find(("submenu-recent-item", id)).bounds();
                 assert_eq!(row.origin.x, first.origin.x);
-                assert_eq!(row.size.height, px(34.));
+                assert_eq!(row.size.height, px(28.));
             }
-            assert_eq!(w.find("clear-recent").bounds().origin.x, first.origin.x);
+            assert_eq!(
+                w.find("submenu-recent-clear").bounds().origin.x,
+                first.origin.x
+            );
         })
         .unwrap();
         save_screenshot(&mut cx, handle, format!("{output}/recent-{name}.png"));
@@ -1349,14 +1352,14 @@ fn interactions(output: &str) {
     cx.update_window(handle, |_, w, c| {
         w.render_frame(c);
         // Verify brand-strip inside TitleBar is flush with sidebar-pane below (no 12px TitleBar left-padding offset):
-        // sidebar button sits at 236 - 1(border) - 8(pr) = 227; open-file button sits at 236 - 1 - 12(px8+px4) = 223.
+        // sidebar button sits at 236 - 1(border) - 8(pr) = 227; sidebar file row sits at 236 - 1 - 8(px8) = 227.
         let sidebar_btn = w.find("sidebar").bounds();
-        let open_file_btn = w.find("open-file").bounds();
+        let file_row = w.find(("file", 1usize)).bounds();
         assert!(
-            (f32::from(sidebar_btn.right()) - f32::from(open_file_btn.right()) - 4.0).abs() < 1.5,
+            (f32::from(sidebar_btn.right()) - f32::from(file_row.right())).abs() < 1.5,
             "titlebar brand-strip ({:?}) must align seamlessly with sidebar below ({:?})",
             sidebar_btn,
-            open_file_btn
+            file_row
         );
         let before = view.read(c).inspection(c);
         w.click(("file", 1usize), c);

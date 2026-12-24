@@ -783,7 +783,7 @@ impl Workbench {
                             .highlighted(highlighted == Some(4) || self.view_recent_submenu)
                             .on_hover(hover_sync(4))
                             .on_click(cx.listener(|s, _, _, c| {
-                                s.view_recent_submenu = !s.view_recent_submenu;
+                                s.view_recent_submenu = true;
                                 s.view_export_submenu = false;
                                 c.notify();
                             })),

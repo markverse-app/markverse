@@ -155,6 +155,7 @@ pub(in crate::desktop) enum SettingsConflictPrompt {
     /// User chose "Quit on close" while Windows Quick Look is enabled.
     QuitDisablesQuickLook,
     /// User enabled Windows Quick Look while "Quit on close" is active.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     EnableQuickLookNeedsTray,
 }
 
