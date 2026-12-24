@@ -240,6 +240,10 @@ pub struct Writer {
     pub(in crate::desktop) last_scroll_toc_heading: Option<usize>,
     pub(in crate::desktop) block_drag: Option<crate::desktop::prose_view::BlockDrag>,
     pub(in crate::desktop) table_drag: Option<crate::desktop::prose_view::TableDrag>,
+    pub(in crate::desktop) table_multi_select: Option<crate::desktop::prose_view::TableMultiSelect>,
+    pub(in crate::desktop) table_resize: Option<crate::desktop::prose_view::TableResize>,
+    pub(in crate::desktop) table_col_shares: std::collections::HashMap<usize, Vec<f32>>,
+    pub(in crate::desktop) table_row_heights: std::collections::HashMap<(usize, usize), f32>,
     pub(in crate::desktop) hovered_table: Option<(usize, Option<usize>, Option<usize>)>,
     pub(in crate::desktop) inline_ai: Option<crate::ai::InlineAiSession>,
     pub(in crate::desktop) inline_ai_prompt:
@@ -387,6 +391,10 @@ impl Writer {
             last_scroll_toc_heading: None,
             block_drag: None,
             table_drag: None,
+            table_multi_select: None,
+            table_resize: None,
+            table_col_shares: std::collections::HashMap::new(),
+            table_row_heights: std::collections::HashMap::new(),
             hovered_table: None,
             inline_ai: None,
             inline_ai_prompt: None,
@@ -1098,6 +1106,8 @@ impl Writer {
         self.slash = None;
         self.block_drag = None;
         self.table_drag = None;
+        self.table_multi_select = None;
+        self.table_resize = None;
         self.hovered_block = None;
         self.hovered_table = None;
         self.selected_image = None;

@@ -1175,3 +1175,128 @@ fn table_drag_reorder_rows_and_columns_preserves_alignment_and_undoes_cleanly() 
             < undone_col.lines().next().unwrap().find("价格").unwrap()
     );
 }
+
+#[test]
+fn table_select_single_row_and_column_copies_formatted_markdown_and_html() {
+    let md = "\
+| 名称 | 数量 | 说明 |
+| :--- | :---: | ---: |
+| **苹果** | `3` | [详情](https://example.com) |
+| *香蕉* | 5 | 普通 |
+";
+    let mut eng = ProseEngine::from_markdown(md);
+    let table_pos = 0usize;
+
+    // 1. Select single body row (row 1) -> CellSelection covers whole row, copies formatted Markdown & HTML
+    assert!(eng.select_table_row(table_pos, 1));
+    let row_sel = eng
+        .selection()
+        .as_custom::<CellSelection>()
+        .expect("row selection must be a CellSelection");
+    assert!(row_sel.is_row_selection());
+    assert_eq!(row_sel.cell_positions().len(), 3);
+    let row_md = eng.selected_markdown();
+    assert_eq!(row_md, "| **苹果** | `3` | [详情](https://example.com) |");
+    let row_html = eng.selected_html();
+    assert!(
+        row_html.contains("<strong>苹果</strong>") && row_html.contains("<code>3</code>"),
+        "expected formatted HTML for body row, got: {row_html}"
+    );
+    assert_eq!(eng.selected_text(), "苹果\t3\t详情");
+
+    // 2. Select header row (row 0) -> CellSelection covers header row
+    assert!(eng.select_table_row(table_pos, 0));
+    let hdr_sel = eng
+        .selection()
+        .as_custom::<CellSelection>()
+        .expect("header row selection must be a CellSelection");
+    assert!(hdr_sel.is_row_selection());
+    let hdr_md = eng.selected_markdown();
+    assert!(
+        hdr_md.contains("名称") && hdr_md.contains("数量") && hdr_md.contains("说明"),
+        "expected header cells in copied markdown, got: {hdr_md}"
+    );
+
+    // 3. Select single column (col 0) -> CellSelection covers whole column, copies valid GFM table
+    assert!(eng.select_table_col(table_pos, 0));
+    let col_sel = eng
+        .selection()
+        .as_custom::<CellSelection>()
+        .expect("column selection must be a CellSelection");
+    assert!(col_sel.is_col_selection());
+    assert_eq!(col_sel.cell_positions().len(), 3);
+    let col_md = eng.selected_markdown();
+    assert!(
+        col_md.contains("名称") && col_md.contains("**苹果**") && col_md.contains("*香蕉*"),
+        "expected formatted GFM column markdown, got:\n{col_md}"
+    );
+    assert!(
+        col_md.contains("---"),
+        "expected GFM table separator in single-column copy, got:\n{col_md}"
+    );
+    let col_html = eng.selected_html();
+    assert!(
+        col_html.contains("<strong>苹果</strong>") && col_html.contains("<em>香蕉</em>"),
+        "expected formatted HTML for single column, got: {col_html}"
+    );
+
+    // 4. Extend column selection (Shift+Click col 1 from anchor col 0) -> selects cols 0..=1 (6 cells)
+    assert_eq!(eng.table_selection_anchor_col(table_pos), Some(0));
+    assert!(eng.select_table_col_range(table_pos, 0, 1));
+    let multi_col = eng
+        .selection()
+        .as_custom::<CellSelection>()
+        .expect("multi-column selection must be a CellSelection");
+    assert!(multi_col.is_col_selection());
+    assert_eq!(multi_col.cell_positions().len(), 6);
+    let multi_col_md = eng.selected_markdown();
+    assert!(
+        multi_col_md.contains("名称")
+            && multi_col_md.contains("数量")
+            && multi_col_md.contains("**苹果**")
+            && multi_col_md.contains("`3`")
+            && !multi_col_md.contains("说明"),
+        "expected 2-column formatted GFM table, got:\n{multi_col_md}"
+    );
+
+    // 5. Extend row selection (Shift+Click row 2 from anchor row 1) -> selects rows 1..=2 (6 cells)
+    assert!(eng.select_table_row(table_pos, 1));
+    assert_eq!(eng.table_selection_anchor_row(table_pos), Some(1));
+    assert!(eng.select_table_row_range(table_pos, 1, 2));
+    let multi_row = eng
+        .selection()
+        .as_custom::<CellSelection>()
+        .expect("multi-row selection must be a CellSelection");
+    assert!(multi_row.is_row_selection());
+    assert_eq!(multi_row.cell_positions().len(), 6);
+    let multi_row_md = eng.selected_markdown();
+    assert_eq!(
+        multi_row_md,
+        "| **苹果** | `3` | [详情](https://example.com) |\n| *香蕉* | 5 | 普通 |"
+    );
+
+    // 6. Non-contiguous multi-column (cols 0 and 2, skipping col 1) -> formatted 2-col GFM table, HTML, and TSV
+    let non_contig_col_md = eng.table_multi_markdown(table_pos, false, &[2, 0]);
+    assert_eq!(
+        non_contig_col_md,
+        "| 名称 | 说明 |\n| :--- | ---: |\n| **苹果** | [详情](https://example.com) |\n| *香蕉* | 普通 |"
+    );
+    let non_contig_col_html = eng.table_multi_html(table_pos, false, &[0, 2]);
+    assert!(
+        non_contig_col_html.contains("<strong>苹果</strong>")
+            && non_contig_col_html.contains("普通")
+            && !non_contig_col_html.contains("数量"),
+        "expected 2-column HTML without skipped column, got: {non_contig_col_html}"
+    );
+    assert_eq!(
+        eng.table_multi_text(table_pos, false, &[0, 2]),
+        "名称\t说明\n苹果\t详情\n香蕉\t普通"
+    );
+
+    // 7. Non-contiguous multi-row including header (rows 0 and 2, skipping row 1) -> valid GFM table
+    let non_contig_row_md = eng.table_multi_markdown(table_pos, true, &[0, 2]);
+    assert_eq!(
+        non_contig_row_md,
+        "| 名称 | 数量 | 说明 |\n| :--- | :---: | ---: |\n| *香蕉* | 5 | 普通 |"
+    );
+}

@@ -127,6 +127,7 @@ impl EntityInputHandler for Writer {
         }
         self.caret_placed = true;
         self.selected_image = None;
+        self.table_multi_select = None;
         if let Some(mut ghost) = self.ghost_ink.take() {
             ghost.cancel();
         }

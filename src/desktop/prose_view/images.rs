@@ -127,7 +127,7 @@ fn resolve_local_image_path(
         let candidate = if path.is_absolute() {
             Some(path.to_path_buf())
         } else {
-            base_dir.map(|b| b.join(path))
+            base_dir.map(|b| crate::storage::join_relative_path(b, path))
         };
         if let Some(found) = candidate.filter(|f| f.is_file()) {
             resolved = Some(found);
@@ -877,7 +877,7 @@ pub(in crate::desktop) fn render_image_card(
 
 #[cfg(test)]
 mod tests {
-    use super::{percent_decode_utf8, strip_file_uri};
+    use super::{percent_decode_utf8, resolve_local_image_path, strip_file_uri};
 
     #[test]
     fn strip_file_uri_handles_windows_unix_and_percent_encoding() {
@@ -898,5 +898,39 @@ mod tests {
             percent_decode_utf8("C:/Users/my%20notes/%E6%B5%8B%E8%AF%95.png"),
             "C:/Users/my notes/测试.png"
         );
+    }
+
+    #[test]
+    fn resolve_local_image_path_handles_canonicalized_base_dir_and_dot_slash() {
+        let root = std::env::temp_dir().join(format!("mv-img-resolve-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let assets = root.join("assets");
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::create_dir_all(&sub).unwrap();
+        let img = assets.join("20261224-04906375.png");
+        std::fs::write(&img, b"\x89PNG\r\n\x1a\n").unwrap();
+
+        // On Windows, fs::canonicalize returns a `\\?\` verbatim path where raw
+        // `base.join("./assets/...")` fails Win32 lookup.
+        let canon_root = std::fs::canonicalize(&root).unwrap();
+        let canon_sub = std::fs::canonicalize(&sub).unwrap();
+
+        let found = resolve_local_image_path("./assets/20261224-04906375.png", Some(&canon_root));
+        assert!(
+            found.as_ref().is_some_and(|p| p.is_file()),
+            "expected ./assets/... to resolve against canonicalized base_dir: {}",
+            canon_root.display()
+        );
+
+        let found_parent =
+            resolve_local_image_path("../assets/20261224-04906375.png", Some(&canon_sub));
+        assert!(
+            found_parent.as_ref().is_some_and(|p| p.is_file()),
+            "expected ../assets/... to resolve against canonicalized sub base_dir: {}",
+            canon_sub.display()
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

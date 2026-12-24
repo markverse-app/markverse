@@ -13,6 +13,7 @@ impl Writer {
         cx: &mut Context<Self>,
     ) {
         self.selected_image = None;
+        self.table_multi_select = None;
         self.caret_placed = true;
         self.caret_downstream = true;
         if self.is_prose_mode() {
@@ -39,6 +40,7 @@ impl Writer {
         cx: &mut Context<Self>,
     ) {
         self.selected_image = None;
+        self.table_multi_select = None;
         if self.table_picker {
             let (rows, cols) = self.slash_table_dims;
             self.insert_slash_table(rows, cols, window, cx);
@@ -225,6 +227,7 @@ impl Writer {
         cx.stop_propagation();
         self.scroll_anim = None;
         self.selected_image = None;
+        self.table_multi_select = None;
         self.table_picker = false;
         if self.uses_prose_canvas() {
             self.prose.cancel_preedit();
@@ -392,10 +395,41 @@ impl Writer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(resize) = self.table_resize.clone() {
+            match resize.axis {
+                crate::desktop::prose_view::TableResizeAxis::Column => {
+                    let left_idx = resize.index.saturating_sub(1);
+                    let right_idx = resize.index;
+                    if right_idx < resize.start_shares.len() && left_idx < right_idx {
+                        let table_w = resize.table_width.max(120.0);
+                        let delta_share =
+                            f32::from(event.position.x - resize.start_pos.x) / table_w;
+                        let pair_total =
+                            resize.start_shares[left_idx] + resize.start_shares[right_idx];
+                        let min_share = (48.0 / table_w).clamp(0.06, pair_total * 0.45);
+                        let new_left = (resize.start_shares[left_idx] + delta_share)
+                            .clamp(min_share, pair_total - min_share);
+                        let mut updated = resize.start_shares;
+                        updated[left_idx] = new_left;
+                        updated[right_idx] = pair_total - new_left;
+                        self.table_col_shares.insert(resize.table_id, updated);
+                        cx.notify();
+                    }
+                }
+                crate::desktop::prose_view::TableResizeAxis::Row => {
+                    let delta_y = f32::from(event.position.y - resize.start_pos.y);
+                    let new_h = (resize.start_height + delta_y).clamp(28.0, 480.0).round();
+                    self.table_row_heights
+                        .insert((resize.table_id, resize.index), new_h);
+                    cx.notify();
+                }
+            }
+            return;
+        }
         if let Some(drag) = &mut self.table_drag {
             let dx = f32::from(event.position.x - drag.start_pos.x);
             let dy = f32::from(event.position.y - drag.start_pos.y);
-            if !drag.dragging && (dx * dx + dy * dy).sqrt() > 2. {
+            if drag.can_reorder && !drag.dragging && (dx * dx + dy * dy).sqrt() > 4. {
                 drag.dragging = true;
             }
             drag.current_pos = event.position;
@@ -496,6 +530,10 @@ impl Writer {
         }
     }
     pub(super) fn finish_mouse_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.table_resize.take().is_some() {
+            cx.notify();
+            return;
+        }
         if let Some(drag) = self.table_drag.take() {
             let moved = drag.dragging
                 && !self.read_only
@@ -510,6 +548,7 @@ impl Writer {
                         .move_table_column_to(drag.table_pos, drag.from_index, drag.drop_before),
                 };
             if moved {
+                self.table_multi_select = None;
                 let landed = if drag.drop_before > drag.from_index {
                     drag.drop_before.saturating_sub(1)
                 } else {
@@ -524,6 +563,99 @@ impl Writer {
                     }
                 };
                 self.after_prose_edit(window, cx);
+            } else if !drag.dragging {
+                // Click selects a single row/column; Shift+Click selects a contiguous range;
+                // Ctrl/Cmd+Click toggles a row/column in a non-contiguous multi-selection.
+                self.selected_image = None;
+                if drag.toggle_selection {
+                    let mut indices = match self.table_multi_select.take() {
+                        Some(prev)
+                            if prev.table_pos == drag.table_pos && prev.axis == drag.axis =>
+                        {
+                            prev.indices
+                        }
+                        _ => match drag.axis {
+                            crate::desktop::prose_view::TableDragAxis::Row => self
+                                .prose
+                                .table_selected_rows(drag.table_pos)
+                                .into_iter()
+                                .collect(),
+                            crate::desktop::prose_view::TableDragAxis::Column => self
+                                .prose
+                                .table_selected_cols(drag.table_pos)
+                                .into_iter()
+                                .collect(),
+                        },
+                    };
+                    if !indices.remove(&drag.from_index) {
+                        indices.insert(drag.from_index);
+                    }
+                    match indices.len() {
+                        0 => {}
+                        1 => {
+                            let only = *indices.iter().next().unwrap();
+                            let selected = match drag.axis {
+                                crate::desktop::prose_view::TableDragAxis::Row => {
+                                    self.prose.select_table_row(drag.table_pos, only)
+                                }
+                                crate::desktop::prose_view::TableDragAxis::Column => {
+                                    self.prose.select_table_col(drag.table_pos, only)
+                                }
+                            };
+                            if selected {
+                                self.caret_placed = true;
+                            }
+                        }
+                        _ => {
+                            self.table_multi_select =
+                                Some(crate::desktop::prose_view::TableMultiSelect {
+                                    table_pos: drag.table_pos,
+                                    axis: drag.axis,
+                                    indices,
+                                });
+                            self.caret_placed = true;
+                        }
+                    }
+                    cx.notify();
+                } else {
+                    self.table_multi_select = None;
+                    let selected = match drag.axis {
+                        crate::desktop::prose_view::TableDragAxis::Row => {
+                            if drag.extend_selection {
+                                let anchor = self
+                                    .prose
+                                    .table_selection_anchor_row(drag.table_pos)
+                                    .unwrap_or(drag.from_index);
+                                self.prose.select_table_row_range(
+                                    drag.table_pos,
+                                    anchor,
+                                    drag.from_index,
+                                )
+                            } else {
+                                self.prose.select_table_row(drag.table_pos, drag.from_index)
+                            }
+                        }
+                        crate::desktop::prose_view::TableDragAxis::Column => {
+                            if drag.extend_selection {
+                                let anchor = self
+                                    .prose
+                                    .table_selection_anchor_col(drag.table_pos)
+                                    .unwrap_or(drag.from_index);
+                                self.prose.select_table_col_range(
+                                    drag.table_pos,
+                                    anchor,
+                                    drag.from_index,
+                                )
+                            } else {
+                                self.prose.select_table_col(drag.table_pos, drag.from_index)
+                            }
+                        }
+                    };
+                    if selected {
+                        self.caret_placed = true;
+                    }
+                    cx.notify();
+                }
             } else {
                 cx.notify();
             }

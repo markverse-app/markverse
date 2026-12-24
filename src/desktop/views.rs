@@ -1472,6 +1472,7 @@ impl Workbench {
             Some(Panel::SidebarFile { path: target, .. })
             | Some(Panel::RenameFile(target))
             | Some(Panel::NewFolder(target))
+            | Some(Panel::NewFile(target))
             | Some(Panel::DeleteFile(target)) => target == &file.path,
             _ => false,
         };
@@ -1496,8 +1497,12 @@ impl Workbench {
             inactive_label_fg
         };
 
+        let row_group: SharedString = format!("folder-row-{index}").into();
+        let new_file_dir = path.clone();
+        let new_note_tip = crate::i18n::t(self.prefs.language).new_note_here;
         let mut row_wrap = div()
             .id(("folder-tree-item", index))
+            .group(row_group.clone())
             .role(Role::TreeItem)
             .relative()
             .w_full()
@@ -1582,6 +1587,7 @@ impl Workbench {
                                     div()
                                         .text_size(px(10.5))
                                         .text_color(rgb(p.muted))
+                                        .group_hover(row_group.clone(), |s| s.opacity(0.))
                                         .child(format!("{doc_count}")),
                                 )
                             }),
@@ -1614,7 +1620,35 @@ impl Workbench {
                             s.open_path_from_sidebar(path.clone(), w, c);
                         }
                     })),
-            );
+            )
+            .when(directory, |d| {
+                d.child(
+                    div()
+                        .id(("folder-row-new-file", index))
+                        .absolute()
+                        .right(px(4.))
+                        .top(px(4.))
+                        .size(px(20.))
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(rgb(p.muted))
+                        .opacity(0.)
+                        .group_hover(row_group.clone(), |s| s.opacity(1.))
+                        .hover(move |s| s.bg(rgb(p.pressed)).text_color(rgb(p.ink)))
+                        .tooltip(move |w, c| {
+                            gpui_kit::component::tooltip::Tooltip::new(new_note_tip).build(w, c)
+                        })
+                        .on_mouse_down(MouseButton::Left, |_, _, c| c.stop_propagation())
+                        .on_click(cx.listener(move |s, _, w, c| {
+                            c.stop_propagation();
+                            s.open_new_file_in(new_file_dir.clone(), w, c);
+                        }))
+                        .child(icon("plus").with_size(px(12.))),
+                )
+            });
         // Continuous vertical tree guide rails for nested folders (omitted on flat
         // folders and flat search-filter lists so no orphan lines appear).
         if show_guides {
@@ -2515,6 +2549,87 @@ impl Workbench {
             );
         }
         let has_non_folder_entries = show_open_section || has_recent_section;
+        let merged_toc = self.prefs.toc_in_sidebar;
+        let show_outline_tab = merged_toc && self.outline;
+        let sb_t = crate::i18n::t(self.prefs.language);
+
+        let sidebar_body: AnyElement = if show_outline_tab {
+            let (headings, active_heading) = self.toc_headings(cx);
+            if headings.is_empty() {
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .px(px(16.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(ui - 1.))
+                    .text_color(rgb(p.muted))
+                    .child(sb_t.status_toc_needs_heading)
+                    .into_any_element()
+            } else {
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .px(px(2.))
+                    .pt(px(2.))
+                    .flex()
+                    .flex_col()
+                    .child(self.toc_tree_list(&headings, active_heading, p, false, cx))
+                    .into_any_element()
+            }
+        } else if show_folder_section {
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .track_focus(&self.file_tree_focus)
+                .on_key_down(cx.listener(Self::handle_file_tree_key))
+                .child(entries)
+                .vertical_scrollbar(&self.sidebar_scroll)
+                .into_any_element()
+        } else {
+            let t = crate::i18n::t(self.prefs.language);
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .track_focus(&self.file_tree_focus)
+                .on_key_down(cx.listener(Self::handle_file_tree_key))
+                .when(has_non_folder_entries, |d| {
+                    d.child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .max_h(relative(0.65))
+                            .min_h_0()
+                            .child(entries)
+                            .vertical_scrollbar(&self.sidebar_scroll),
+                    )
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h(px(96.))
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            crate::desktop::ui::UiButton::new(
+                                "sidebar-empty-open-folder",
+                                t.prompt_open_folder,
+                                p,
+                            )
+                            .tone(crate::desktop::ui::ButtonTone::Primary)
+                            .on_click(cx.listener(|s, _, w, c| s.prompt_open(true, w, c))),
+                        ),
+                )
+                .into_any_element()
+        };
 
         div()
             .w(px((sidebar_inner_w - 1.).max(180.)))
@@ -2523,7 +2638,97 @@ impl Workbench {
             .flex()
             .flex_col()
             .bg(rgb(p.rail))
-            .when(self.folder.is_some(), |d| {
+            .when(merged_toc, |d| {
+                let files_active = !show_outline_tab;
+                let outline_active = show_outline_tab;
+                d.child(
+                    div().px(px(6.)).pt(px(6.)).pb(px(2.)).child(
+                        div()
+                            .id("sidebar-tab-list")
+                            .role(Role::TabList)
+                            .w_full()
+                            .h(px(30.))
+                            .p(px(2.))
+                            .rounded(px(8.))
+                            .bg(Hsla {
+                                a: if p.dark { 0.55 } else { 0.72 },
+                                ..rgb(p.hover).into()
+                            })
+                            .flex()
+                            .items_center()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .id("sidebar-tab-files")
+                                    .role(Role::Tab)
+                                    .aria_selected(files_active)
+                                    .flex_1()
+                                    .h_full()
+                                    .rounded(px(6.))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(px(5.))
+                                    .text_size(px(ui - 1.))
+                                    .font_weight(if files_active {
+                                        FontWeight::MEDIUM
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(rgb(if files_active { p.ink } else { p.muted }))
+                                    .when(files_active, |b| b.bg(rgb(p.paper)).shadow_xs())
+                                    .when(!files_active, |b| {
+                                        b.hover(move |s| s.text_color(rgb(p.ink)))
+                                    })
+                                    .on_click(cx.listener(|s, _, _, c| {
+                                        if s.outline {
+                                            s.outline = false;
+                                            s.session_changed();
+                                            c.notify();
+                                        }
+                                    }))
+                                    .child(icon("folder").with_size(px(12.5)))
+                                    .child(sb_t.sidebar_tab_files),
+                            )
+                            .child(
+                                div()
+                                    .id("sidebar-tab-outline")
+                                    .role(Role::Tab)
+                                    .aria_selected(outline_active)
+                                    .flex_1()
+                                    .h_full()
+                                    .rounded(px(6.))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(px(5.))
+                                    .text_size(px(ui - 1.))
+                                    .font_weight(if outline_active {
+                                        FontWeight::MEDIUM
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(rgb(if outline_active { p.ink } else { p.muted }))
+                                    .when(outline_active, |b| b.bg(rgb(p.paper)).shadow_xs())
+                                    .when(!outline_active, |b| {
+                                        b.hover(move |s| s.text_color(rgb(p.ink)))
+                                    })
+                                    .on_click(cx.listener(|s, _, _, c| {
+                                        if !s.outline {
+                                            s.outline = true;
+                                            s.session_changed();
+                                            c.notify();
+                                        }
+                                    }))
+                                    .child(icon("outline").with_size(px(12.5)))
+                                    .child(sb_t.status_toc),
+                            ),
+                    ),
+                )
+            })
+            .when(self.folder.is_some() && !show_outline_tab, |d| {
                 d.child(
                     div().px(px(6.)).pt(px(6.)).pb(px(2.)).child(
                         UiTextField::new("folder-filter-field", &self.folder_filter, p)
@@ -2533,54 +2738,7 @@ impl Workbench {
                     ),
                 )
             })
-            .child(if show_folder_section {
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .track_focus(&self.file_tree_focus)
-                    .on_key_down(cx.listener(Self::handle_file_tree_key))
-                    .child(entries)
-                    .vertical_scrollbar(&self.sidebar_scroll)
-            } else {
-                let t = crate::i18n::t(self.prefs.language);
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .track_focus(&self.file_tree_focus)
-                    .on_key_down(cx.listener(Self::handle_file_tree_key))
-                    .when(has_non_folder_entries, |d| {
-                        d.child(
-                            div()
-                                .relative()
-                                .w_full()
-                                .max_h(relative(0.65))
-                                .min_h_0()
-                                .child(entries)
-                                .vertical_scrollbar(&self.sidebar_scroll),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h(px(96.))
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                crate::desktop::ui::UiButton::new(
-                                    "sidebar-empty-open-folder",
-                                    t.prompt_open_folder,
-                                    p,
-                                )
-                                .tone(crate::desktop::ui::ButtonTone::Primary)
-                                .on_click(cx.listener(|s, _, w, c| s.prompt_open(true, w, c))),
-                            ),
-                    )
-            })
+            .child(sidebar_body)
             .child({
                 let t = crate::i18n::t(self.prefs.language);
                 let history_open = matches!(self.panel, Some(Panel::RecentFolders));
@@ -2913,9 +3071,13 @@ impl Workbench {
         }
         let line = source[..safe_head].bytes().filter(|&b| b == b'\n').count() + 1;
 
-        let toc_active = has_headings
-            && !self.focus_mode
-            && ((wide_canvas && self.toc_pinned) || (!wide_canvas && self.toc_narrow_open));
+        let toc_active = if self.prefs.toc_in_sidebar {
+            self.sidebar && self.outline && !self.focus_mode
+        } else {
+            has_headings
+                && !self.focus_mode
+                && ((wide_canvas && self.toc_pinned) || (!wide_canvas && self.toc_narrow_open))
+        };
         let sep = || {
             div()
                 .text_color(Hsla {
@@ -2978,7 +3140,15 @@ impl Workbench {
                             )
                             .on_click(cx.listener(move |s, _, _, c| {
                                 s.focus_mode = false;
-                                if wide_canvas {
+                                if s.prefs.toc_in_sidebar {
+                                    if s.sidebar && s.outline {
+                                        s.sidebar = false;
+                                    } else {
+                                        s.sidebar = true;
+                                        s.outline = true;
+                                    }
+                                    s.session_changed();
+                                } else if wide_canvas {
                                     s.toc_pinned = !s.toc_pinned;
                                     s.toc_hover = false;
                                 } else {
@@ -3803,7 +3973,11 @@ impl Render for Workbench {
         let toc_max_w = f32::from(crate::preferences::TOC_WIDTH_MAX);
         let toc_inner_w = self.toc_width.clamp(toc_min_w, toc_max_w);
         let wide_canvas = target_canvas_w >= toc_inner_w + 620.0;
-        let wide_toc_open = has_headings && !self.focus_mode && wide_canvas && self.toc_pinned;
+        let wide_toc_open = !self.prefs.toc_in_sidebar
+            && has_headings
+            && !self.focus_mode
+            && wide_canvas
+            && self.toc_pinned;
         let toc_dock_target = if wide_toc_open { toc_inner_w } else { 0.0_f32 };
         let toc_dock_w = if cx.reduce_motion() || self.toc_resizing {
             toc_dock_target
@@ -3817,7 +3991,8 @@ impl Render for Workbench {
             )
             .max(0.0)
         };
-        let peek_open = has_headings
+        let peek_open = !self.prefs.toc_in_sidebar
+            && has_headings
             && !self.focus_mode
             && !wide_toc_open
             && (self.toc_hover || self.toc_narrow_open);
@@ -4400,7 +4575,8 @@ impl Render for Workbench {
                                         self.empty_workspace_view(p, cx)
                                     })
                                     .when(
-                                        has_headings
+                                        !self.prefs.toc_in_sidebar
+                                            && has_headings
                                             && !self.focus_mode
                                             && !wide_toc_open
                                             && toc_dock_w <= 1.0,

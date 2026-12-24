@@ -31,6 +31,9 @@ pub(super) use bubble_menu::{
 pub(super) use canvas::render_prose_canvas;
 pub(super) use folding::HeadingFolds;
 pub(super) use images::{render_image_card, render_inline_badge_image};
-pub(super) use layout::{BlockDrag, ProseLayout, TableDrag, TableDragAxis};
+pub(super) use layout::{
+    BlockDrag, ProseLayout, TableDrag, TableDragAxis, TableMultiSelect, TableResize,
+    TableResizeAxis,
+};
 pub(super) use preview::render_markdown_preview_blocks;
 pub(super) use slash_overlays::{render_slash_preview_card, render_slash_table_picker};

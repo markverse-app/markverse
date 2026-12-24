@@ -167,6 +167,157 @@ impl ProseEngine {
         self.apply(tr)
     }
 
+    /// Select an entire table row (0-based `row_idx`, including header row 0) as a
+    /// [`CellSelection`] so it can be highlighted, copied with formatting, or deleted.
+    pub fn select_table_row(&mut self, table_pos: usize, row_idx: usize) -> bool {
+        self.select_table_row_range(table_pos, row_idx, row_idx)
+    }
+
+    /// Select a contiguous range of table rows (`anchor_row..=head_row` or reversed)
+    /// as a [`CellSelection`], preserving `anchor_row` for subsequent Shift+Clicks.
+    pub fn select_table_row_range(
+        &mut self,
+        table_pos: usize,
+        anchor_row: usize,
+        head_row: usize,
+    ) -> bool {
+        let doc = self.state.doc().clone();
+        let Some(table) = doc.node_at(table_pos) else {
+            return false;
+        };
+        if table.ty().name() != "table" {
+            return false;
+        }
+        let map = crate::rich_editor::tables::TableMap::get(&table);
+        if anchor_row >= map.height || head_row >= map.height || map.width == 0 {
+            return false;
+        }
+        let table_start = table_pos + 1;
+        let (anchor_pos, head_pos) = if anchor_row <= head_row {
+            (
+                table_start + map.map[anchor_row * map.width],
+                table_start + map.map[(head_row + 1) * map.width - 1],
+            )
+        } else {
+            (
+                table_start + map.map[(anchor_row + 1) * map.width - 1],
+                table_start + map.map[head_row * map.width],
+            )
+        };
+        let (Ok(anchor), Ok(head)) = (doc.resolve(anchor_pos), doc.resolve(head_pos)) else {
+            return false;
+        };
+        let Some(sel) = CellSelection::row_selection(anchor, head) else {
+            return false;
+        };
+        let mut tr = self.state.tr();
+        tr.set_selection(sel.into());
+        self.apply(tr)
+    }
+
+    /// Select an entire table column (0-based `col_idx`, from header to last row) as a
+    /// [`CellSelection`] so it can be highlighted, copied with formatting, or deleted.
+    pub fn select_table_col(&mut self, table_pos: usize, col_idx: usize) -> bool {
+        self.select_table_col_range(table_pos, col_idx, col_idx)
+    }
+
+    /// Select a contiguous range of table columns (`anchor_col..=head_col` or reversed)
+    /// as a [`CellSelection`], preserving `anchor_col` for subsequent Shift+Clicks.
+    pub fn select_table_col_range(
+        &mut self,
+        table_pos: usize,
+        anchor_col: usize,
+        head_col: usize,
+    ) -> bool {
+        let doc = self.state.doc().clone();
+        let Some(table) = doc.node_at(table_pos) else {
+            return false;
+        };
+        if table.ty().name() != "table" {
+            return false;
+        }
+        let map = crate::rich_editor::tables::TableMap::get(&table);
+        if anchor_col >= map.width || head_col >= map.width || map.height == 0 {
+            return false;
+        }
+        let table_start = table_pos + 1;
+        let anchor_pos = table_start + map.map[anchor_col];
+        let head_pos = table_start + map.map[(map.height - 1) * map.width + head_col];
+        let (Ok(anchor), Ok(head)) = (doc.resolve(anchor_pos), doc.resolve(head_pos)) else {
+            return false;
+        };
+        let Some(sel) = CellSelection::col_selection(anchor, head) else {
+            return false;
+        };
+        let mut tr = self.state.tr();
+        tr.set_selection(sel.into());
+        self.apply(tr)
+    }
+
+    /// Anchor row index inside `table_pos` for extending a row selection with Shift+Click.
+    pub fn table_selection_anchor_row(&self, table_pos: usize) -> Option<usize> {
+        let doc = self.state.doc();
+        let table = doc.node_at(table_pos)?;
+        if table.ty().name() != "table" {
+            return None;
+        }
+        let table_start = table_pos + 1;
+        let map = crate::rich_editor::tables::TableMap::get(&table);
+        let sel = self.state.selection();
+        if let Some(cells) = sel.as_custom::<CellSelection>() {
+            let rel = cells.anchor_cell().pos.checked_sub(table_start)?;
+            return map.try_find_cell(rel).map(|r| r.top);
+        }
+        let rpos = doc.resolve(sel.anchor()).ok()?;
+        let cell_pos = cell_around(&rpos)?;
+        let rel = cell_pos.pos.checked_sub(table_start)?;
+        map.try_find_cell(rel).map(|r| r.top)
+    }
+
+    /// Anchor column index inside `table_pos` for extending a column selection with Shift+Click.
+    pub fn table_selection_anchor_col(&self, table_pos: usize) -> Option<usize> {
+        let doc = self.state.doc();
+        let table = doc.node_at(table_pos)?;
+        if table.ty().name() != "table" {
+            return None;
+        }
+        let table_start = table_pos + 1;
+        let map = crate::rich_editor::tables::TableMap::get(&table);
+        let sel = self.state.selection();
+        if let Some(cells) = sel.as_custom::<CellSelection>() {
+            let rel = cells.anchor_cell().pos.checked_sub(table_start)?;
+            return map.try_find_cell(rel).map(|r| r.left);
+        }
+        let rpos = doc.resolve(sel.anchor()).ok()?;
+        let cell_pos = cell_around(&rpos)?;
+        let rel = cell_pos.pos.checked_sub(table_start)?;
+        map.try_find_cell(rel).map(|r| r.left)
+    }
+
+    /// Return the currently selected row indices if a row `CellSelection` is active in `table_pos`.
+    pub fn table_selected_rows(&self, table_pos: usize) -> Vec<usize> {
+        let Some(cells) = self.state.selection().as_custom::<CellSelection>() else {
+            return Vec::new();
+        };
+        let (_, start, rect) = cells.rect();
+        if start != table_pos + 1 || !cells.is_row_selection() {
+            return Vec::new();
+        }
+        (rect.top..rect.bottom).collect()
+    }
+
+    /// Return the currently selected column indices if a column `CellSelection` is active in `table_pos`.
+    pub fn table_selected_cols(&self, table_pos: usize) -> Vec<usize> {
+        let Some(cells) = self.state.selection().as_custom::<CellSelection>() else {
+            return Vec::new();
+        };
+        let (_, start, rect) = cells.rect();
+        if start != table_pos + 1 || !cells.is_col_selection() {
+            return Vec::new();
+        }
+        (rect.left..rect.right).collect()
+    }
+
     /// Progressive Select All (MarkText / Typora style):
     /// 1. First press selects the current non-empty textblock (heading, paragraph,
     ///    code block, table cell, etc.).

@@ -1199,8 +1199,10 @@ pub struct Preferences {
     pub open_in_preview: bool,
     pub reading_ribbon: bool,
     pub toc_auto_open: bool,
+    pub toc_in_sidebar: bool,
     pub hide_md_ext: bool,
     pub prune_empty_dirs: bool,
+    pub show_hidden_dirs: bool,
 
     // ── Writing ─────────────────────────────────────────────────────────────
     pub auto_quiet_chrome: bool,
@@ -1274,8 +1276,10 @@ impl Default for Preferences {
             open_in_preview: false,
             reading_ribbon: true,
             toc_auto_open: true,
+            toc_in_sidebar: false,
             hide_md_ext: true,
             prune_empty_dirs: true,
+            show_hidden_dirs: false,
             auto_quiet_chrome: true,
             paragraph_focus: false,
             focus_mode: false,
@@ -1482,9 +1486,15 @@ impl Preferences {
                 "toc_auto_open" => {
                     result.toc_auto_open = value.parse().map_err(io::Error::other)?
                 }
+                "toc_in_sidebar" => {
+                    result.toc_in_sidebar = value.parse().map_err(io::Error::other)?
+                }
                 "hide_md_ext" => result.hide_md_ext = value.parse().map_err(io::Error::other)?,
                 "prune_empty_dirs" => {
                     result.prune_empty_dirs = value.parse().map_err(io::Error::other)?
+                }
+                "show_hidden_dirs" => {
+                    result.show_hidden_dirs = value.parse().map_err(io::Error::other)?
                 }
                 "auto_quiet_chrome" => {
                     result.auto_quiet_chrome = value.parse().map_err(io::Error::other)?
@@ -1777,8 +1787,10 @@ windows_quicklook={}\n\
 open_in_preview={}\n\
 reading_ribbon={}\n\
 toc_auto_open={}\n\
+toc_in_sidebar={}\n\
 hide_md_ext={}\n\
 prune_empty_dirs={}\n\
+show_hidden_dirs={}\n\
 auto_quiet_chrome={}\n\
 paragraph_focus={}\n\
 focus_mode={}\n\
@@ -1848,8 +1860,10 @@ update_auto_check={}\n",
             self.open_in_preview,
             self.reading_ribbon,
             self.toc_auto_open,
+            self.toc_in_sidebar,
             self.hide_md_ext,
             self.prune_empty_dirs,
+            self.show_hidden_dirs,
             self.auto_quiet_chrome,
             self.paragraph_focus,
             self.focus_mode,
@@ -2277,8 +2291,10 @@ mod tests {
             open_in_preview: false,
             reading_ribbon: false,
             toc_auto_open: false,
+            toc_in_sidebar: true,
             hide_md_ext: false,
             prune_empty_dirs: false,
+            show_hidden_dirs: true,
             auto_quiet_chrome: false,
             paragraph_focus: true,
             focus_mode: true,

@@ -9,7 +9,7 @@ use super::inline::{
     collect_code_spans, collect_inline_spans, detect_callout, is_standalone_math_paragraph,
     render_inline_math_paragraph, render_math_editor_card, trim_leading_spans,
 };
-use super::layout::{TableDrag, TableDragAxis};
+use super::layout::{TableDrag, TableDragAxis, TableResize, TableResizeAxis};
 use super::preview::compute_table_col_shares;
 use super::text_element::TextBlockElement;
 use crate::desktop::assets::icon;
@@ -1111,24 +1111,40 @@ pub(super) fn render_block_node(
             // REAL PERSISTENT VISUAL TABLE GRID — stays a crisp grid while typing inside ANY cell!
             let my_table_id = *table_idx;
             *table_idx += 1;
-            let col_shares = if writer.table_auto_width {
-                compute_table_col_shares(node)
-            } else {
-                Vec::new()
-            };
-            let is_active =
-                !writer.read_only && writer.caret_placed && bctx.active_table_pos == Some(node_pos);
-            let selected_cells: Vec<usize> = writer
-                .prose
-                .selection()
-                .as_custom::<crate::rich_editor::tables::CellSelection>()
-                .map(|cs| cs.cell_positions())
-                .unwrap_or_default();
             let row_count = node.child_count();
             let header_col_count = if row_count > 0 {
                 node.child(0).child_count()
             } else {
                 0
+            };
+            let default_col_shares = if writer.table_auto_width {
+                compute_table_col_shares(node)
+            } else if header_col_count > 0 {
+                vec![1.0 / (header_col_count as f32); header_col_count]
+            } else {
+                Vec::new()
+            };
+            let col_shares = writer
+                .table_col_shares
+                .get(&my_table_id)
+                .filter(|s| s.len() == header_col_count && !s.is_empty())
+                .cloned()
+                .unwrap_or(default_col_shares);
+            let is_active =
+                !writer.read_only && writer.caret_placed && bctx.active_table_pos == Some(node_pos);
+            let active_multi_select = writer
+                .table_multi_select
+                .as_ref()
+                .filter(|m| m.table_pos == node_pos);
+            let selected_cells: Vec<usize> = if active_multi_select.is_some() {
+                Vec::new()
+            } else {
+                writer
+                    .prose
+                    .selection()
+                    .as_custom::<crate::rich_editor::tables::CellSelection>()
+                    .map(|cs| cs.cell_positions())
+                    .unwrap_or_default()
             };
             let mut has_rowspan = false;
             let mut has_colspan = false;
@@ -1165,6 +1181,23 @@ pub(super) fn render_block_node(
                 .as_ref()
                 .filter(|d| d.table_pos == node_pos)
                 .cloned();
+            let active_resize = writer
+                .table_resize
+                .as_ref()
+                .filter(|r| r.table_pos == node_pos)
+                .cloned();
+            let can_resize_cols = !writer.read_only
+                && writer.slash.is_none()
+                && writer.block_drag.is_none()
+                && active_drag.is_none()
+                && header_col_count >= 2
+                && is_regular_grid
+                && !has_colspan
+                && col_shares.len() == header_col_count;
+            let can_resize_rows = !writer.read_only
+                && writer.slash.is_none()
+                && writer.block_drag.is_none()
+                && active_drag.is_none();
             let hovered_this_table = writer
                 .hovered_table
                 .filter(|(tpos, _, _)| *tpos == node_pos);
@@ -1227,19 +1260,22 @@ pub(super) fn render_block_node(
                             && d.drop_before == row_count
                             && d.from_index + 1 != row_count
                     });
-                let show_row_handle = can_reorder_rows
-                    && r_idx >= 1
+                let row_can_reorder = can_reorder_rows && r_idx >= 1;
+                let show_row_handle = writer.slash.is_none()
+                    && writer.block_drag.is_none()
                     && if active_drag.is_some() {
                         is_grabbed_row
                     } else {
                         hovered_this_table.is_some_and(|(_, hr, _)| hr == Some(r_idx))
                     };
 
+                let custom_row_h = writer.table_row_heights.get(&(my_table_id, r_idx)).copied();
                 let mut row_div = div()
                     .relative()
                     .w_full()
                     .flex()
                     .items_stretch()
+                    .when_some(custom_row_h, |d, h| d.min_h(px(h)))
                     .when(r_idx > 0, |d| d.border_t_1().border_color(rgb(p.edge)))
                     .when(is_dragged_row, |d| {
                         d.opacity(0.45)
@@ -1292,7 +1328,8 @@ pub(super) fn render_block_node(
                                 && d.drop_before == col_count
                                 && d.from_index + 1 != col_count
                         });
-                    let show_col_handle = can_reorder_cols
+                    let show_col_handle = writer.slash.is_none()
+                        && writer.block_drag.is_none()
                         && r_idx == 0
                         && if active_drag.is_some() {
                             is_grabbed_col
@@ -1316,7 +1353,11 @@ pub(super) fn render_block_node(
                         ));
                         ipos += ssz;
                     }
-                    let cell_selected = selected_cells.contains(&cpos);
+                    let cell_selected = selected_cells.contains(&cpos)
+                        || active_multi_select.is_some_and(|m| match m.axis {
+                            TableDragAxis::Row => m.indices.contains(&r_idx),
+                            TableDragAxis::Column => m.indices.contains(&c_idx),
+                        });
                     let mut cell_div = div()
                         .relative()
                         .w(relative(share))
@@ -1443,11 +1484,17 @@ pub(super) fn render_block_node(
                                 c.stop_propagation();
                                 s.slash = None;
                                 s.block_drag = None;
+                                s.table_resize = None;
+                                let extend = event.modifiers.shift;
+                                let toggle = event.modifiers.control || event.modifiers.platform;
                                 s.table_drag = Some(TableDrag {
                                     table_pos: node_pos,
                                     axis: TableDragAxis::Column,
                                     from_index: c_idx,
                                     total: header_col_count,
+                                    can_reorder: can_reorder_cols && !extend && !toggle,
+                                    extend_selection: extend,
+                                    toggle_selection: toggle,
                                     start_pos: event.position,
                                     current_pos: event.position,
                                     dragging: false,
@@ -1515,6 +1562,76 @@ pub(super) fn render_block_node(
                         );
                     }
 
+                    // Interactive column-border resize strip (drag to resize, double-click to reset).
+                    if can_resize_cols && c_idx > 0 {
+                        let is_resizing_col = active_resize
+                            .as_ref()
+                            .is_some_and(|r| r.axis == TableResizeAxis::Column && r.index == c_idx);
+                        let shares_snap = col_shares.clone();
+                        let col_resize_group: SharedString =
+                            format!("pm-col-rsz-{my_table_id}-{r_idx}-{c_idx}").into();
+                        cell_div = cell_div.child(
+                            div()
+                                .id(("pm-col-resize", (my_table_id * 64 + r_idx) * 64 + c_idx))
+                                .group(col_resize_group.clone())
+                                .absolute()
+                                .left(px(-4.))
+                                .top_0()
+                                .bottom_0()
+                                .w(px(8.))
+                                .cursor_col_resize()
+                                .flex()
+                                .justify_center()
+                                .child(
+                                    div()
+                                        .w(px(2.))
+                                        .h_full()
+                                        .when(is_resizing_col, |d| d.bg(rgb(p.accent)))
+                                        .when(!is_resizing_col, |d| {
+                                            d.bg(transparent_black())
+                                                .group_hover(col_resize_group, move |s| {
+                                                    s.bg(p.accent_soft(0.65))
+                                                })
+                                        }),
+                                )
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |s, event: &MouseDownEvent, _, c| {
+                                        c.stop_propagation();
+                                        s.slash = None;
+                                        s.block_drag = None;
+                                        s.table_drag = None;
+                                        if event.click_count >= 2 {
+                                            s.table_col_shares.remove(&my_table_id);
+                                            s.table_resize = None;
+                                            c.notify();
+                                            return;
+                                        }
+                                        let table_width = s
+                                            .prose_layout
+                                            .borrow()
+                                            .table_bounds
+                                            .iter()
+                                            .rev()
+                                            .find(|(tp, _)| *tp == node_pos)
+                                            .map(|(_, b)| f32::from(b.size.width))
+                                            .unwrap_or(680.0);
+                                        s.table_resize = Some(TableResize {
+                                            table_id: my_table_id,
+                                            table_pos: node_pos,
+                                            axis: TableResizeAxis::Column,
+                                            index: c_idx,
+                                            start_pos: event.position,
+                                            start_shares: shares_snap.clone(),
+                                            table_width,
+                                            start_height: 0.0,
+                                        });
+                                        c.notify();
+                                    }),
+                                ),
+                        );
+                    }
+
                     row_div = row_div.child(cell_div);
                     cpos += c_sz;
                 }
@@ -1578,11 +1695,17 @@ pub(super) fn render_block_node(
                                 c.stop_propagation();
                                 s.slash = None;
                                 s.block_drag = None;
+                                s.table_resize = None;
+                                let extend = event.modifiers.shift;
+                                let toggle = event.modifiers.control || event.modifiers.platform;
                                 s.table_drag = Some(TableDrag {
                                     table_pos: node_pos,
                                     axis: TableDragAxis::Row,
                                     from_index: r_idx,
                                     total: row_count,
+                                    can_reorder: row_can_reorder && !extend && !toggle,
+                                    extend_selection: extend,
+                                    toggle_selection: toggle,
                                     start_pos: event.position,
                                     current_pos: event.position,
                                     dragging: false,
@@ -1644,6 +1767,78 @@ pub(super) fn render_block_node(
                                     .size(px(6.))
                                     .rounded_full()
                                     .bg(rgb(p.accent)),
+                            ),
+                    );
+                }
+
+                // Interactive row bottom-border resize strip (drag to resize, double-click to reset).
+                if can_resize_rows {
+                    let is_resizing_row = active_resize
+                        .as_ref()
+                        .is_some_and(|r| r.axis == TableResizeAxis::Row && r.index == r_idx);
+                    let row_resize_group: SharedString =
+                        format!("pm-row-rsz-{my_table_id}-{r_idx}").into();
+                    row_div = row_div.child(
+                        div()
+                            .id(("pm-row-resize", my_table_id * 1024 + r_idx))
+                            .group(row_resize_group.clone())
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom(px(-3.5))
+                            .h(px(7.))
+                            .cursor_row_resize()
+                            .flex()
+                            .items_center()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(px(2.))
+                                    .when(is_resizing_row, |d| d.bg(rgb(p.accent)))
+                                    .when(!is_resizing_row, |d| {
+                                        d.bg(transparent_black())
+                                            .group_hover(row_resize_group, move |s| {
+                                                s.bg(p.accent_soft(0.65))
+                                            })
+                                    }),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |s, event: &MouseDownEvent, _, c| {
+                                    c.stop_propagation();
+                                    s.slash = None;
+                                    s.block_drag = None;
+                                    s.table_drag = None;
+                                    if event.click_count >= 2 {
+                                        s.table_row_heights.remove(&(my_table_id, r_idx));
+                                        s.table_resize = None;
+                                        c.notify();
+                                        return;
+                                    }
+                                    let current_h = s
+                                        .prose_layout
+                                        .borrow()
+                                        .table_rows
+                                        .iter()
+                                        .rev()
+                                        .find(|(tp, ri, _)| *tp == node_pos && *ri == r_idx)
+                                        .map(|(_, _, b)| f32::from(b.size.height))
+                                        .or_else(|| {
+                                            s.table_row_heights.get(&(my_table_id, r_idx)).copied()
+                                        })
+                                        .unwrap_or(36.0);
+                                    s.table_resize = Some(TableResize {
+                                        table_id: my_table_id,
+                                        table_pos: node_pos,
+                                        axis: TableResizeAxis::Row,
+                                        index: r_idx,
+                                        start_pos: event.position,
+                                        start_shares: Vec::new(),
+                                        table_width: 0.0,
+                                        start_height: current_h,
+                                    });
+                                    c.notify();
+                                }),
                             ),
                     );
                 }

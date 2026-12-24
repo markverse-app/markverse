@@ -451,6 +451,15 @@ impl Workbench {
         c.notify();
         self.persist_preferences(c);
     }
+    pub(in crate::desktop) fn toggle_toc_in_sidebar(&mut self, c: &mut Context<Self>) {
+        self.prefs.toc_in_sidebar = !self.prefs.toc_in_sidebar;
+        if self.prefs.toc_in_sidebar {
+            self.toc_hover = false;
+            self.toc_narrow_open = false;
+        }
+        c.notify();
+        self.persist_preferences(c);
+    }
     pub(in crate::desktop) fn toggle_hide_md_ext(&mut self, c: &mut Context<Self>) {
         self.prefs.hide_md_ext = !self.prefs.hide_md_ext;
         c.notify();
@@ -462,6 +471,18 @@ impl Workbench {
         c: &mut Context<Self>,
     ) {
         self.prefs.prune_empty_dirs = !self.prefs.prune_empty_dirs;
+        if let Some(dir) = self.folder.clone() {
+            self.load_folder_quiet(dir, w, c);
+        }
+        c.notify();
+        self.persist_preferences(c);
+    }
+    pub(in crate::desktop) fn toggle_show_hidden_dirs(
+        &mut self,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        self.prefs.show_hidden_dirs = !self.prefs.show_hidden_dirs;
         if let Some(dir) = self.folder.clone() {
             self.load_folder_quiet(dir, w, c);
         }

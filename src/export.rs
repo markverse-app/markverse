@@ -1203,7 +1203,7 @@ fn resolve_image_src(raw: &str, base_dir: Option<&Path>, inline_local: bool) -> 
     let resolved = if candidate.is_absolute() {
         candidate.to_path_buf()
     } else {
-        base.join(candidate)
+        crate::storage::join_relative_path(base, candidate)
     };
     let final_path = std::fs::canonicalize(&resolved).unwrap_or(resolved);
     if inline_local && let Some(data_uri) = inline_local_image_data_uri(&final_path) {

@@ -35,7 +35,8 @@ impl Workbench {
             writer.typewriter = self.typewriter;
             writer.base_dir = file
                 .as_ref()
-                .and_then(|f| f.path.parent().map(PathBuf::from));
+                .and_then(|f| f.path.parent().map(PathBuf::from))
+                .or_else(|| self.folder.clone());
             writer.image_cache = self.image_cache.clone();
             writer.load_remote_images = self.prefs.media.load_remote_images;
             writer.ai_enabled = self.prefs.ai.enabled;

@@ -40,7 +40,8 @@ impl Workbench {
             .path
             .as_ref()
             .and_then(|p| p.parent())
-            .map(PathBuf::from);
+            .map(PathBuf::from)
+            .or_else(|| self.folder.clone());
         let mut html = crate::desktop::pdf_export::build_export_html(
             &title,
             &source,
@@ -99,7 +100,15 @@ impl Workbench {
         let html = {
             let writer = writer_ent.read(c);
             if writer.is_prose_mode() {
-                writer.prose.selected_html()
+                if let Some(multi) = &writer.table_multi_select {
+                    let indices: Vec<usize> = multi.indices.iter().copied().collect();
+                    let is_row = multi.axis == crate::desktop::prose_view::TableDragAxis::Row;
+                    writer
+                        .prose
+                        .table_multi_html(multi.table_pos, is_row, &indices)
+                } else {
+                    writer.prose.selected_html()
+                }
             } else {
                 let source = writer.editor.document.source().to_owned();
                 crate::prose_engine::ProseEngine::from_markdown(&source).selected_html()
@@ -127,7 +136,8 @@ impl Workbench {
             .path
             .as_ref()
             .and_then(|p| p.parent())
-            .map(PathBuf::from);
+            .map(PathBuf::from)
+            .or_else(|| self.folder.clone());
         let html = crate::desktop::pdf_export::build_export_html(
             &title,
             &source,
@@ -399,7 +409,8 @@ impl Workbench {
             .path
             .as_ref()
             .and_then(|p| p.parent())
-            .map(PathBuf::from);
+            .map(PathBuf::from)
+            .or_else(|| self.folder.clone());
         let export_theme = self.build_export_theme(p);
         let pdf_config = self.pdf_export_config;
         let stem = crate::export::strip_markdown_extension(&title);

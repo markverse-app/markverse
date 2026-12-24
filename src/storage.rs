@@ -28,6 +28,29 @@ pub fn display_path(path: &Path) -> String {
     value.into_owned()
 }
 
+/// Join a relative path (which may contain `/` separators, `.`, or `..`) onto
+/// `base`, normalizing components so Windows verbatim (`\\?\`) base directories
+/// produced by `fs::canonicalize` resolve relative links like `./assets/pic.png`
+/// properly instead of failing Win32 path lookup.
+pub fn join_relative_path(base: &Path, rel: &Path) -> PathBuf {
+    use std::path::Component;
+    if rel.is_absolute() {
+        return rel.to_path_buf();
+    }
+    let mut out = base.to_path_buf();
+    for comp in rel.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(part) => out.push(part),
+            Component::RootDir | Component::Prefix(_) => return rel.to_path_buf(),
+        }
+    }
+    out
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FileEncoding {
     #[default]
@@ -376,12 +399,11 @@ pub struct FolderEntry {
     pub doc_count: usize,
 }
 
-fn is_ignored_dir(name: &str) -> bool {
-    name.starts_with('.')
-        || matches!(
-            name,
-            "node_modules" | "target" | "dist" | "build" | "__pycache__" | ".git"
-        )
+fn is_ignored_dir(name: &str, show_hidden: bool) -> bool {
+    matches!(
+        name,
+        "node_modules" | "target" | "dist" | "build" | "__pycache__" | ".git" | ".svn" | ".hg"
+    ) || (!show_hidden && name.starts_with('.'))
 }
 
 fn is_markdown_file(path: &Path) -> bool {
@@ -391,18 +413,23 @@ fn is_markdown_file(path: &Path) -> bool {
 
 /// Lists a folder recursively for MarkVerse's file shelf:
 /// - Folders first, then Markdown files, sorted naturally (case-insensitive).
-/// - Automatically prunes hidden/build folders and any subdirectory subtree
-///   containing zero Markdown documents so the shelf stays clean and every
-///   shown folder expands to real notes.
+/// - Automatically prunes hidden/build folders (unless `show_hidden` is enabled)
+///   and any subdirectory subtree containing zero Markdown documents so the shelf
+///   stays clean and every shown folder expands to real notes.
 pub fn list_folder(folder: &Path) -> io::Result<Vec<FolderEntry>> {
-    list_folder_with_options(folder, true)
+    list_folder_with_options(folder, true, false)
 }
 
-pub fn list_folder_with_options(folder: &Path, prune_empty: bool) -> io::Result<Vec<FolderEntry>> {
+pub fn list_folder_with_options(
+    folder: &Path,
+    prune_empty: bool,
+    show_hidden: bool,
+) -> io::Result<Vec<FolderEntry>> {
     fn walk(
         path: &Path,
         depth: usize,
         prune_empty: bool,
+        show_hidden: bool,
         result: &mut Vec<FolderEntry>,
     ) -> io::Result<usize> {
         if depth > 8 || result.len() >= 2000 {
@@ -420,12 +447,12 @@ pub fn list_folder_with_options(folder: &Path, prune_empty: bool) -> io::Result<
                 continue;
             };
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') {
+            if !show_hidden && name.starts_with('.') {
                 continue;
             }
             let entry_path = entry.path();
             if kind.is_dir() {
-                if !is_ignored_dir(&name) {
+                if !is_ignored_dir(&name, show_hidden) {
                     dirs.push((name, entry_path));
                 }
             } else if kind.is_file() && is_markdown_file(&entry_path) {
@@ -448,7 +475,7 @@ pub fn list_folder_with_options(folder: &Path, prune_empty: bool) -> io::Result<
                 directory: true,
                 doc_count: 0,
             });
-            let sub_docs = walk(&dir_path, depth + 1, prune_empty, result)?;
+            let sub_docs = walk(&dir_path, depth + 1, prune_empty, show_hidden, result)?;
             if prune_empty && sub_docs == 0 {
                 // Prune directories that contain no Markdown files anywhere inside
                 result.truncate(insert_at);
@@ -473,7 +500,7 @@ pub fn list_folder_with_options(folder: &Path, prune_empty: bool) -> io::Result<
         Ok(total_docs)
     }
     let mut result = vec![];
-    walk(folder, 0, prune_empty, &mut result)?;
+    walk(folder, 0, prune_empty, show_hidden, &mut result)?;
     Ok(result)
 }
 
@@ -721,6 +748,39 @@ mod tests {
         let replaced = save_as(&target, Arc::from("# v2\n")).unwrap();
         assert_eq!(replaced.source.as_ref(), "# v2\n");
         assert_eq!(fs::read_to_string(&target).unwrap(), "# v2\n");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn list_folder_respects_show_hidden_and_still_ignores_git_and_non_md() {
+        let dir =
+            std::env::temp_dir().join(format!("markverse-hidden-dir-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join(".agents")).unwrap();
+        fs::create_dir_all(dir.join(".git")).unwrap();
+        fs::create_dir_all(dir.join(".empty")).unwrap();
+        fs::write(dir.join(".agents").join("SKILL.md"), "# Skill\n").unwrap();
+        fs::write(dir.join(".git").join("notes.md"), "# Ignored\n").unwrap();
+        fs::write(dir.join(".env"), "SECRET=1\n").unwrap();
+        fs::write(dir.join("README.md"), "# Root\n").unwrap();
+
+        let hidden_off = list_folder_with_options(&dir, true, false).unwrap();
+        assert!(hidden_off.iter().any(|e| e.name == "README.md"));
+        assert!(!hidden_off.iter().any(|e| e.name == ".agents"));
+        assert!(!hidden_off.iter().any(|e| e.name == "SKILL.md"));
+
+        let hidden_on = list_folder_with_options(&dir, true, true).unwrap();
+        assert!(hidden_on.iter().any(|e| e.directory && e.name == ".agents"));
+        assert!(
+            hidden_on
+                .iter()
+                .any(|e| !e.directory && e.name == "SKILL.md")
+        );
+        assert!(!hidden_on.iter().any(|e| e.name == ".git"));
+        assert!(!hidden_on.iter().any(|e| e.name == ".env"));
+        // `.empty` has no Markdown files, so `prune_empty = true` still prunes it.
+        assert!(!hidden_on.iter().any(|e| e.name == ".empty"));
 
         let _ = fs::remove_dir_all(&dir);
     }

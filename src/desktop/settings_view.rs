@@ -1606,6 +1606,18 @@ impl Workbench {
                             .on_click(cx.listener(|s, _, _, c| s.toggle_toc_auto_open(c))),
                         ))
                         .child(setting_row(
+                            t.set_toc_in_sidebar,
+                            t.set_toc_in_sidebar_desc,
+                            fp,
+                            UiSwitch::new(
+                                "pref-toc-in-sidebar",
+                                self.prefs.toc_in_sidebar,
+                                t.set_toc_in_sidebar,
+                                fp,
+                            )
+                            .on_click(cx.listener(|s, _, _, c| s.toggle_toc_in_sidebar(c))),
+                        ))
+                        .child(setting_row(
                             t.set_hide_md,
                             t.set_hide_md_desc,
                             fp,
@@ -1617,19 +1629,33 @@ impl Workbench {
                             )
                             .on_click(cx.listener(|s, _, _, c| s.toggle_hide_md_ext(c))),
                         ))
+                        .child(setting_row(
+                            t.set_prune_empty,
+                            t.set_prune_empty_desc,
+                            fp,
+                            UiSwitch::new(
+                                "pref-prune-dirs",
+                                self.prefs.prune_empty_dirs,
+                                t.set_prune_empty,
+                                fp,
+                            )
+                            .on_click(
+                                cx.listener(|s, _, w, c| s.toggle_prune_empty_dirs(w, c)),
+                            ),
+                        ))
                         .child(
                             setting_row(
-                                t.set_prune_empty,
-                                t.set_prune_empty_desc,
+                                t.set_show_hidden,
+                                t.set_show_hidden_desc,
                                 fp,
                                 UiSwitch::new(
-                                    "pref-prune-dirs",
-                                    self.prefs.prune_empty_dirs,
-                                    t.set_prune_empty,
+                                    "pref-show-hidden-dirs",
+                                    self.prefs.show_hidden_dirs,
+                                    t.set_show_hidden,
                                     fp,
                                 )
                                 .on_click(
-                                    cx.listener(|s, _, w, c| s.toggle_prune_empty_dirs(w, c)),
+                                    cx.listener(|s, _, w, c| s.toggle_show_hidden_dirs(w, c)),
                                 ),
                             )
                             .border_b_0(),

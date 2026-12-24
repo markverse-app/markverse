@@ -505,6 +505,7 @@ impl Writer {
         cx: &mut Context<Self>,
     ) {
         self.selected_image = None;
+        self.table_multi_select = None;
         if self.uses_prose_canvas() {
             self.prose.select_all();
             self.prose_overlay_dirty = true;
@@ -692,6 +693,17 @@ impl Writer {
                 return;
             }
             self.prose.cancel_preedit();
+            if let Some(multi) = &self.table_multi_select {
+                let indices: Vec<usize> = multi.indices.iter().copied().collect();
+                let is_row = multi.axis == crate::desktop::prose_view::TableDragAxis::Row;
+                let md = self
+                    .prose
+                    .table_multi_markdown(multi.table_pos, is_row, &indices);
+                if !md.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(md));
+                }
+                return;
+            }
             let text = self.prose.selected_markdown();
             if text.is_empty() {
                 // VS Code / Typora ergonomics: Copy or Cut with empty selection targets the active block.
@@ -763,6 +775,17 @@ impl Writer {
                 return;
             }
             self.prose.cancel_preedit();
+            if let Some(multi) = &self.table_multi_select {
+                let indices: Vec<usize> = multi.indices.iter().copied().collect();
+                let is_row = multi.axis == crate::desktop::prose_view::TableDragAxis::Row;
+                let plain = self
+                    .prose
+                    .table_multi_text(multi.table_pos, is_row, &indices);
+                if !plain.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(plain));
+                }
+                return;
+            }
             let text = self.prose.selected_text();
             if text.is_empty() {
                 if let Some(pos) = self.prose.active_top_block_pos()

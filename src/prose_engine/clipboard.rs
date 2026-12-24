@@ -300,12 +300,45 @@ impl ProseEngine {
         self.apply(tr)
     }
 
+    /// Serialize a single table cell's inner content as inline Markdown for pipe-table rows,
+    /// preserving inline formatting (`**bold**`, `*italic*`, `` `code` ``, links, math, etc.).
+    fn serialize_cell_inline_markdown(&self, cell: &Node) -> String {
+        let schema = self.state.schema();
+        let mut parts = Vec::new();
+        for i in 0..cell.child_count() {
+            let child = cell.child(i).clone();
+            let rendered = schema
+                .top_node_type()
+                .create_checked(None, Fragment::from(child.clone()), vec![])
+                .ok()
+                .and_then(|tmp| self.markdown.serialize(&tmp).ok())
+                .unwrap_or_else(|| child.text_content());
+            let trimmed = rendered.trim_matches(['\r', '\n']);
+            if !trimmed.is_empty() {
+                parts.push(trimmed.replace("\r\n", "<br>").replace('\n', "<br>"));
+            }
+        }
+        let joined = parts.join("<br>");
+        // Escape unescaped `|` so pipe-table cells stay structurally valid in GFM.
+        let mut out = String::with_capacity(joined.len());
+        let mut prev_backslash = false;
+        for ch in joined.chars() {
+            if ch == '|' && !prev_backslash {
+                out.push_str("\\|");
+            } else {
+                out.push(ch);
+            }
+            prev_backslash = ch == '\\' && !prev_backslash;
+        }
+        out
+    }
+
     /// Rich GFM Markdown for the current selection (for Copy / Cut so headings,
     /// bold/italic/code/links, tables, lists and code blocks survive copy-paste!).
     pub fn selected_markdown(&self) -> String {
         let sel = self.state.selection();
         if let Some(cells) = sel.as_custom::<CellSelection>() {
-            let (_, _, rect) = cells.rect();
+            let (map, _, rect) = cells.rect();
             if rect.top == 0 {
                 let slice = cells.cells_content();
                 let schema = self.state.schema();
@@ -332,6 +365,29 @@ impl ProseEngine {
                 {
                     return md;
                 }
+            }
+            // Body-row or partial CellSelection: emit formatted Markdown pipe rows
+            // preserving all inline formatting (`**bold**`, `` `code` ``, links, etc.).
+            let table = cells.table();
+            let mut seen = std::collections::HashSet::new();
+            let mut lines = Vec::new();
+            for row in rect.top..rect.bottom {
+                let mut cols = Vec::new();
+                for col in rect.left..rect.right {
+                    let pos = map.map[row * map.width + col];
+                    if !seen.insert(pos) {
+                        continue;
+                    }
+                    if let Some(cell) = table.node_at(pos) {
+                        cols.push(self.serialize_cell_inline_markdown(&cell));
+                    }
+                }
+                if !cols.is_empty() {
+                    lines.push(format!("| {} |", cols.join(" | ")));
+                }
+            }
+            if !lines.is_empty() {
+                return lines.join("\n");
             }
             return self.selected_text();
         }
@@ -525,6 +581,151 @@ impl ProseEngine {
         }
         flush(&mut batch, &mut out);
         out
+    }
+
+    /// Collect `(rows_indices, cols_indices)` for a non-contiguous row or column selection.
+    fn table_multi_grid(
+        &self,
+        table_pos: usize,
+        is_row: bool,
+        indices: &[usize],
+    ) -> Option<(Node, Vec<usize>, Vec<usize>)> {
+        let table = self.state.doc().node_at(table_pos)?;
+        if table.ty().name() != "table" || table.child_count() == 0 {
+            return None;
+        }
+        let row_count = table.child_count();
+        let col_count = table.child(0).child_count();
+        if col_count == 0 {
+            return None;
+        }
+        let mut sorted: Vec<usize> = indices.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        let (rows, cols) = if is_row {
+            let rows: Vec<usize> = sorted.into_iter().filter(|&r| r < row_count).collect();
+            let cols: Vec<usize> = (0..col_count).collect();
+            (rows, cols)
+        } else {
+            let rows: Vec<usize> = (0..row_count).collect();
+            let cols: Vec<usize> = sorted.into_iter().filter(|&c| c < col_count).collect();
+            (rows, cols)
+        };
+        if rows.is_empty() || cols.is_empty() {
+            return None;
+        }
+        Some((table, rows, cols))
+    }
+
+    /// Formatted GFM Markdown for a non-contiguous multi-row or multi-column table selection.
+    pub fn table_multi_markdown(
+        &self,
+        table_pos: usize,
+        is_row: bool,
+        indices: &[usize],
+    ) -> String {
+        let Some((table, rows, cols)) = self.table_multi_grid(table_pos, is_row, indices) else {
+            return String::new();
+        };
+        let mut lines = Vec::new();
+        let includes_header = rows.first() == Some(&0);
+        for (i, &r_idx) in rows.iter().enumerate() {
+            let row = table.child(r_idx);
+            let mut cells = Vec::with_capacity(cols.len());
+            for &c_idx in &cols {
+                if c_idx < row.child_count() {
+                    cells.push(self.serialize_cell_inline_markdown(row.child(c_idx)));
+                } else {
+                    cells.push(String::new());
+                }
+            }
+            lines.push(format!("| {} |", cells.join(" | ")));
+            if i == 0 && includes_header {
+                let mut seps = Vec::with_capacity(cols.len());
+                for &c_idx in &cols {
+                    let align = (c_idx < row.child_count())
+                        .then(|| {
+                            let cell = row.child(c_idx);
+                            cell.attrs()
+                                .get("align")
+                                .and_then(Value::as_str)
+                                .or_else(|| {
+                                    (cell.child_count() > 0)
+                                        .then(|| {
+                                            cell.child(0)
+                                                .attrs()
+                                                .get("textAlign")
+                                                .and_then(Value::as_str)
+                                        })
+                                        .flatten()
+                                })
+                        })
+                        .flatten();
+                    seps.push(match align {
+                        Some("left") => ":---",
+                        Some("center") => ":---:",
+                        Some("right") => "---:",
+                        _ => "---",
+                    });
+                }
+                lines.push(format!("| {} |", seps.join(" | ")));
+            }
+        }
+        lines.join("\n")
+    }
+
+    /// Semantic HTML `<table>` for a non-contiguous multi-row or multi-column table selection.
+    pub fn table_multi_html(&self, table_pos: usize, is_row: bool, indices: &[usize]) -> String {
+        let Some((table, rows, cols)) = self.table_multi_grid(table_pos, is_row, indices) else {
+            return String::new();
+        };
+        let schema = self.state.schema();
+        let (Some(table_ty), Some(row_ty)) =
+            (schema.node_type("table"), schema.node_type("tableRow"))
+        else {
+            return String::new();
+        };
+        let mut row_nodes = Vec::with_capacity(rows.len());
+        for &r_idx in &rows {
+            let row = table.child(r_idx);
+            let mut cell_nodes = Vec::with_capacity(cols.len());
+            for &c_idx in &cols {
+                if c_idx < row.child_count() {
+                    cell_nodes.push(row.child(c_idx).clone());
+                }
+            }
+            if let Ok(r_node) = row_ty.create_checked(None, Fragment::from(cell_nodes), vec![]) {
+                row_nodes.push(r_node);
+            }
+        }
+        if row_nodes.is_empty() {
+            return String::new();
+        }
+        let Ok(sub_table) = table_ty.create_checked(None, Fragment::from(row_nodes), vec![]) else {
+            return String::new();
+        };
+        fragment_to_html(&Fragment::from(sub_table), schema)
+    }
+
+    /// Plain TSV text for a non-contiguous multi-row or multi-column table selection.
+    pub fn table_multi_text(&self, table_pos: usize, is_row: bool, indices: &[usize]) -> String {
+        let Some((table, rows, cols)) = self.table_multi_grid(table_pos, is_row, indices) else {
+            return String::new();
+        };
+        let mut lines = Vec::with_capacity(rows.len());
+        for &r_idx in &rows {
+            let row = table.child(r_idx);
+            let mut cells = Vec::with_capacity(cols.len());
+            for &c_idx in &cols {
+                if c_idx < row.child_count() {
+                    cells.push(row.child(c_idx).text_content());
+                } else {
+                    cells.push(String::new());
+                }
+            }
+            lines.push(cells.join("\t"));
+        }
+        lines.join("\n")
     }
 }
 

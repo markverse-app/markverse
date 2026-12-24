@@ -66,11 +66,43 @@ pub(in crate::desktop) struct TableDrag {
     pub axis: TableDragAxis,
     pub from_index: usize,
     pub total: usize,
+    pub can_reorder: bool,
+    pub extend_selection: bool,
+    pub toggle_selection: bool,
     pub start_pos: Point<Pixels>,
     pub current_pos: Point<Pixels>,
     pub dragging: bool,
     pub preview: String,
     pub drop_before: usize,
+}
+
+/// Non-contiguous multi-row or multi-column selection created via Ctrl/⌘+Click on table handles.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::desktop) struct TableMultiSelect {
+    pub table_pos: usize,
+    pub axis: TableDragAxis,
+    pub indices: std::collections::BTreeSet<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::desktop) enum TableResizeAxis {
+    /// Dragging the vertical divider between column `index - 1` and `index`.
+    Column,
+    /// Dragging the bottom border of row `index`.
+    Row,
+}
+
+/// Active interactive resize drag for a table column border or row bottom border.
+#[derive(Clone, Debug)]
+pub(in crate::desktop) struct TableResize {
+    pub table_id: usize,
+    pub table_pos: usize,
+    pub axis: TableResizeAxis,
+    pub index: usize,
+    pub start_pos: Point<Pixels>,
+    pub start_shares: Vec<f32>,
+    pub table_width: f32,
+    pub start_height: f32,
 }
 
 /// Above this top-level block count, `render_prose_canvas` activates viewport virtualization

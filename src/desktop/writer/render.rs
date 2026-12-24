@@ -439,6 +439,8 @@ impl Render for Writer {
                     | s.slash.take().is_some()
                     | s.block_drag.take().is_some()
                     | s.table_drag.take().is_some()
+                    | s.table_multi_select.take().is_some()
+                    | s.table_resize.take().is_some()
                     | s.selected_image.take().is_some()
                     | s.editor.cancel_composition();
                 let exited_raw = if s.caret_placed && s.prose.in_raw_block() {
@@ -589,6 +591,7 @@ impl Render for Writer {
                         if !*hovered
                             && s.block_drag.is_none()
                             && s.table_drag.is_none()
+                            && s.table_resize.is_none()
                             && (s.hovered_block.is_some() || s.hovered_table.is_some())
                         {
                             s.hovered_block = None;
@@ -638,7 +641,21 @@ impl Render for Writer {
                                     .pt(pad_top)
                                     .pb(pad_bottom)
                                     .when(
-                                        self.block_drag.is_some() || self.table_drag.is_some(),
+                                        self.table_resize.as_ref().is_some_and(|r| {
+                                            r.axis == crate::desktop::prose_view::TableResizeAxis::Column
+                                        }),
+                                        |d| d.cursor_col_resize(),
+                                    )
+                                    .when(
+                                        self.table_resize.as_ref().is_some_and(|r| {
+                                            r.axis == crate::desktop::prose_view::TableResizeAxis::Row
+                                        }),
+                                        |d| d.cursor_row_resize(),
+                                    )
+                                    .when(
+                                        self.table_resize.is_none()
+                                            && (self.block_drag.is_some()
+                                                || self.table_drag.is_some()),
                                         |d| {
                                             #[cfg(target_os = "windows")]
                                             {
@@ -651,7 +668,9 @@ impl Render for Writer {
                                         },
                                     )
                                     .when(
-                                        self.block_drag.is_none() && self.table_drag.is_none(),
+                                        self.table_resize.is_none()
+                                            && self.block_drag.is_none()
+                                            && self.table_drag.is_none(),
                                         |d| d.cursor_text(),
                                     )
                                     .child(canvas_body)
@@ -1202,7 +1221,9 @@ impl Render for Writer {
                         let candidate = if path.is_absolute() {
                             Some(path.to_path_buf())
                         } else {
-                            self.base_dir.as_ref().map(|b| b.join(path))
+                            self.base_dir
+                                .as_ref()
+                                .map(|b| crate::storage::join_relative_path(b, path))
                         };
                         candidate.filter(|p| p.is_file())
                     };

@@ -26,7 +26,12 @@ impl PastedImage {
 
 fn tiff_decode_limits(width: u32, height: u32, output_bytes: u64) -> Option<image::Limits> {
     const MAX_PIXELS: u64 = 32 * 1024 * 1024;
-    if width > 16_384 || height > 16_384 || u64::from(width) * u64::from(height) > MAX_PIXELS {
+    if width == 0
+        || height == 0
+        || width > 16_384
+        || height > 16_384
+        || u64::from(width) * u64::from(height) > MAX_PIXELS
+    {
         return None;
     }
     // Budget for both DynamicImage's output and the TIFF decoder's own buffers.
@@ -47,8 +52,14 @@ fn tiff_to_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let limits = tiff_decode_limits(width, height, decoder.total_bytes()).ok_or_else(too_large)?;
     decoder.set_limits(limits).map_err(|_| too_large())?;
     let image = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
+    // PNG only encodes 8-bit/16-bit integer pixels; downsample 32-bit float HDR TIFFs cleanly.
+    let encodable = match image {
+        image::DynamicImage::ImageRgb32F(_) => image::DynamicImage::ImageRgb8(image.to_rgb8()),
+        image::DynamicImage::ImageRgba32F(_) => image::DynamicImage::ImageRgba8(image.to_rgba8()),
+        other => other,
+    };
     let mut png = Vec::new();
-    image
+    encodable
         .write_with_encoder(PngEncoder::new(&mut png))
         .map_err(|e| e.to_string())?;
     Ok(png)
@@ -96,7 +107,29 @@ mod tests {
         let pixels = 8192 * 4096;
         let limits = tiff_decode_limits(8192, 4096, pixels * 4).unwrap();
         assert_eq!(limits.max_alloc, Some(128 * 1024 * 1024));
+        assert!(tiff_decode_limits(0, 10, 0).is_none());
+        assert!(tiff_decode_limits(10, 0, 0).is_none());
         assert!(tiff_decode_limits(8192, 4097, 8192 * 4097).is_none());
         assert!(tiff_decode_limits(8192, 4096, pixels * 16).is_none());
+    }
+
+    #[test]
+    fn clipboard_float_hdr_tiff_downsamples_cleanly_to_png() {
+        let mut buf = Cursor::new(Vec::new());
+        let floats: [f32; 8] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.5];
+        let raw_bytes: Vec<u8> = floats.iter().flat_map(|f| f.to_ne_bytes()).collect();
+        TiffEncoder::new(&mut buf)
+            .write_image(&raw_bytes, 2, 1, ExtendedColorType::Rgba32F)
+            .unwrap();
+        let payload = PastedImage::Tiff(buf.into_inner().into())
+            .into_payload()
+            .unwrap();
+        assert_eq!(payload.format, MediaFormat::Png);
+        let decoded = image::load_from_memory(&payload.bytes)
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(decoded.dimensions(), (2, 1));
+        assert_eq!(decoded.get_pixel(0, 0).0, [255, 0, 0, 255]);
+        assert_eq!(decoded.get_pixel(1, 0).0[2], 255);
     }
 }

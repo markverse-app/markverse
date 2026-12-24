@@ -133,7 +133,7 @@ pub(in crate::desktop) enum Panel {
     RenameFile(PathBuf),
     NewFolder(PathBuf),
     DeleteFile(PathBuf),
-    NewFile,
+    NewFile(PathBuf),
     Lightbox(crate::desktop::writer::LightboxContent),
     UpdateCenter,
     ExportPdf,
@@ -1011,8 +1011,9 @@ impl Workbench {
                     match s.panel.clone() {
                         Some(Panel::RenameFile(old)) => s.confirm_rename_file(old, w, c),
                         Some(Panel::NewFolder(parent)) => s.confirm_new_folder(parent, w, c),
+                        Some(Panel::NewFile(parent)) => s.create_folder_file(parent, w, c),
                         Some(Panel::RenameAiSession(id)) => s.confirm_rename_ai_session(id, w, c),
-                        _ => s.create_folder_file(w, c),
+                        _ => {}
                     }
                 }
             }),

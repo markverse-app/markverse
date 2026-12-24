@@ -548,7 +548,8 @@ impl Workbench {
                                 writer.base_dir = s.tabs[i]
                                     .path
                                     .as_ref()
-                                    .and_then(|p| p.parent().map(std::path::PathBuf::from));
+                                    .and_then(|p| p.parent().map(std::path::PathBuf::from))
+                                    .or_else(|| s.folder.clone());
                                 let scroll_y = if d.scroll.is_finite() {
                                     d.scroll.max(0.)
                                 } else {

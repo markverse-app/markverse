@@ -3507,6 +3507,7 @@ impl Workbench {
                         .map(std::path::Path::to_path_buf)
                         .unwrap_or_else(|| path.clone())
                 };
+                let p_new_file = p_new_folder.clone();
                 let p_reveal = path.clone();
                 let p_copy = path.clone();
                 let p_delete = path.clone();
@@ -3522,6 +3523,18 @@ impl Workbench {
                 )
                 .headerless()
                 .compact()
+                .child(
+                    UiMenuRow::new(
+                        "sb-new-file",
+                        crate::i18n::t(self.prefs.language).new_note_here,
+                        p,
+                    )
+                    .compact()
+                    .icon("plus")
+                    .on_click(cx.listener(move |s, _, w, c| {
+                        s.open_new_file_in(p_new_file.clone(), w, c);
+                    })),
+                )
                 .child(
                     UiMenuRow::new(
                         "sb-new-folder",
@@ -3935,54 +3948,74 @@ impl Workbench {
                 .into_any_element()
             }
 
-            Panel::NewFile => UiDialog::new(
-                crate::i18n::t(self.prefs.language).dlg_new_file_title,
-                p,
-                self.panel_focus.clone(),
-                progress,
-                interactive,
-                make_dismiss(),
-            )
-            .subtitle(crate::i18n::t(self.prefs.language).dlg_new_file_body)
-            .width(440.0)
-            .body_child(
-                UiTextField::new("new-file-field", &self.new_file_name, p)
-                    .icon("file")
-                    .height(34.)
-                    .clearable()
-                    .recessed()
-                    .invalid(self.entry_error.is_some())
-                    .aria_label(crate::i18n::t(self.prefs.language).dlg_new_file_label),
-            )
-            .body_when_some(self.entry_error.clone(), |d, error| {
-                d.body_child(
-                    div()
-                        .text_size(px(12.5))
-                        .text_color(rgb(p.danger()))
-                        .child(error),
-                )
-            })
-            .footer_right(
-                UiButton::new(
-                    "cancel-new-file",
-                    crate::i18n::t(self.prefs.language).cancel,
+            Panel::NewFile(parent_dir) => {
+                let parent_submit = parent_dir.clone();
+                let rel_hint = self
+                    .folder
+                    .as_ref()
+                    .and_then(|root| parent_dir.strip_prefix(root).ok())
+                    .map(|r| r.to_string_lossy().replace('\\', "/"))
+                    .filter(|s| !s.is_empty());
+                let subtitle = match rel_hint {
+                    Some(rel) => format!(
+                        "{} ({rel}/)",
+                        crate::i18n::t(self.prefs.language).dlg_new_file_body
+                    ),
+                    None => crate::i18n::t(self.prefs.language)
+                        .dlg_new_file_body
+                        .to_owned(),
+                };
+                UiDialog::new(
+                    crate::i18n::t(self.prefs.language).dlg_new_file_title,
                     p,
+                    self.panel_focus.clone(),
+                    progress,
+                    interactive,
+                    make_dismiss(),
                 )
-                .tone(ButtonTone::Secondary)
-                .scale(ButtonScale::Lg)
-                .on_click(cx.listener(|s, _, w, c| s.dismiss(w, c))),
-            )
-            .footer_right(
-                UiButton::new(
-                    "confirm-new-file",
-                    crate::i18n::t(self.prefs.language).create,
-                    p,
+                .subtitle(subtitle)
+                .width(440.0)
+                .body_child(
+                    UiTextField::new("new-file-field", &self.new_file_name, p)
+                        .icon("file")
+                        .height(34.)
+                        .clearable()
+                        .recessed()
+                        .invalid(self.entry_error.is_some())
+                        .aria_label(crate::i18n::t(self.prefs.language).dlg_new_file_label),
                 )
-                .tone(ButtonTone::Primary)
-                .scale(ButtonScale::Lg)
-                .on_click(cx.listener(|s, _, w, c| s.create_folder_file(w, c))),
-            )
-            .into_any_element(),
+                .body_when_some(self.entry_error.clone(), |d, error| {
+                    d.body_child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(rgb(p.danger()))
+                            .child(error),
+                    )
+                })
+                .footer_right(
+                    UiButton::new(
+                        "cancel-new-file",
+                        crate::i18n::t(self.prefs.language).cancel,
+                        p,
+                    )
+                    .tone(ButtonTone::Secondary)
+                    .scale(ButtonScale::Lg)
+                    .on_click(cx.listener(|s, _, w, c| s.dismiss(w, c))),
+                )
+                .footer_right(
+                    UiButton::new(
+                        "confirm-new-file",
+                        crate::i18n::t(self.prefs.language).create,
+                        p,
+                    )
+                    .tone(ButtonTone::Primary)
+                    .scale(ButtonScale::Lg)
+                    .on_click(cx.listener(move |s, _, w, c| {
+                        s.create_folder_file(parent_submit.clone(), w, c)
+                    })),
+                )
+                .into_any_element()
+            }
 
             Panel::Code { .. } => UiDialog::new(
                 crate::i18n::t(self.prefs.language).dlg_code_lang_title,

@@ -198,6 +198,20 @@ impl Workbench {
         })
         .detach();
     }
+    fn sync_untitled_tab_base_dirs(&self, c: &mut Context<Self>) {
+        for tab in &self.tabs {
+            if tab.path.is_none() {
+                let folder = self.folder.clone();
+                tab.writer.update(c, |writer, c| {
+                    if writer.base_dir != folder {
+                        writer.base_dir = folder;
+                        c.notify();
+                    }
+                });
+            }
+        }
+    }
+
     pub(in crate::desktop) fn close_folder(&mut self, c: &mut Context<Self>) {
         if self.folder.is_none() && self.files.is_empty() && !self.loading {
             return;
@@ -206,6 +220,7 @@ impl Workbench {
         self.loading = false;
         self.folder = None;
         self.sync_graph_folder(c);
+        self.sync_untitled_tab_base_dirs(c);
         self.files.clear();
         self.collapsed.clear();
         self.notice = Some(
@@ -251,9 +266,10 @@ impl Workbench {
         c.notify();
         let copy = path.clone();
         let prune_empty = self.prefs.prune_empty_dirs;
-        let worker = c
-            .background_executor()
-            .spawn(async move { storage::list_folder_with_options(&copy, prune_empty) });
+        let show_hidden = self.prefs.show_hidden_dirs;
+        let worker = c.background_executor().spawn(async move {
+            storage::list_folder_with_options(&copy, prune_empty, show_hidden)
+        });
         c.spawn_in(w, async move |this, c| {
             let result = worker.await;
             let _ = this.update_in(c, |s, w, c| {
@@ -266,12 +282,21 @@ impl Workbench {
                         // Start with subfolders tidily collapsed, but keep ancestor
                         // folders of the currently active document expanded.
                         s.collapsed.clear();
-                        let active_path = s.tabs.get(s.active).and_then(|t| t.path.clone());
+                        let active_path_key = s
+                            .tabs
+                            .get(s.active)
+                            .and_then(|t| t.path.as_ref())
+                            .map(|ap| crate::desktop::recent_path_key(&ap.to_string_lossy()));
                         for entry in &files {
                             if entry.directory {
-                                let is_ancestor = active_path
-                                    .as_ref()
-                                    .is_some_and(|ap| ap.starts_with(&entry.path));
+                                let mut dir_key =
+                                    crate::desktop::recent_path_key(&entry.path.to_string_lossy());
+                                if !dir_key.ends_with(std::path::MAIN_SEPARATOR) {
+                                    dir_key.push(std::path::MAIN_SEPARATOR);
+                                }
+                                let is_ancestor = active_path_key
+                                    .as_deref()
+                                    .is_some_and(|ak| ak.starts_with(&dir_key));
                                 if !is_ancestor {
                                     s.collapsed.insert(entry.path.clone());
                                 }
@@ -281,6 +306,7 @@ impl Workbench {
                         s.remember_folder(&path, reveal);
                         s.folder = Some(path);
                         s.sync_graph_folder(c);
+                        s.sync_untitled_tab_base_dirs(c);
                         if reveal {
                             s.sidebar = true;
                             s.outline = false;
@@ -544,6 +570,26 @@ impl Workbench {
                                 false,
                                 c,
                             );
+                            if let Some(dir) = s.folder.clone() {
+                                let saved_key =
+                                    crate::desktop::recent_path_key(&path.to_string_lossy());
+                                let mut root_key =
+                                    crate::desktop::recent_path_key(&dir.to_string_lossy());
+                                if !root_key.ends_with(std::path::MAIN_SEPARATOR) {
+                                    root_key.push(std::path::MAIN_SEPARATOR);
+                                }
+                                if saved_key.starts_with(&root_key) {
+                                    let already_listed = s.files.iter().any(|f| {
+                                        !f.directory
+                                            && crate::desktop::recent_path_key(
+                                                &f.path.to_string_lossy(),
+                                            ) == saved_key
+                                    });
+                                    if !already_listed || prev_path.as_ref() != Some(&path) {
+                                        s.load_folder_quiet(dir, w, c);
+                                    }
+                                }
+                            }
                         }
                         s.session_changed();
                         if let Some(all) = close {
@@ -704,15 +750,23 @@ impl Workbench {
         }
     }
     pub(in crate::desktop) fn open_new_file(&mut self, w: &mut Window, c: &mut Context<Self>) {
-        if self.folder.is_none() {
+        let Some(folder) = self.folder.clone() else {
             self.new_document(w, c);
             return;
-        }
+        };
+        self.open_new_file_in(folder, w, c);
+    }
+    pub(in crate::desktop) fn open_new_file_in(
+        &mut self,
+        parent: PathBuf,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
         self.cancel_input(w, c);
         self.entry_error = None;
         self.new_file_name
             .update(c, |input, c| input.set_value("", w, c));
-        self.panel = Some(Panel::NewFile);
+        self.panel = Some(Panel::NewFile(parent));
         w.focus(&self.new_file_name.focus_handle(c), c);
         c.notify();
     }
@@ -1181,10 +1235,12 @@ accent = "#88c0d0"
         })
         .detach();
     }
-    pub(in crate::desktop) fn create_folder_file(&mut self, w: &mut Window, c: &mut Context<Self>) {
-        let Some(folder) = self.folder.clone() else {
-            return;
-        };
+    pub(in crate::desktop) fn create_folder_file(
+        &mut self,
+        parent: PathBuf,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
         let raw = self.new_file_name.read(c).value().trim().to_owned();
         if raw.is_empty() || raw.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) {
             self.entry_error = Some(
@@ -1200,13 +1256,8 @@ accent = "#88c0d0"
         } else {
             format!("{raw}.md")
         };
-        let target = folder.join(&filename);
-        let title = filename
-            .trim_end_matches(".markdown")
-            .trim_end_matches(".md")
-            .to_owned();
-        let eol = self.prefs.line_ending.new_file_eol();
-        let initial: Arc<str> = Arc::from(format!("# {title}{eol}{eol}"));
+        let target = parent.join(&filename);
+        let initial: Arc<str> = Arc::from("");
         let worker = c
             .background_executor()
             .spawn(async move { storage::create(&target, initial) });
@@ -1305,15 +1356,27 @@ accent = "#88c0d0"
             .and_then(|tab| tab.path.as_ref())
             .and_then(|p| p.parent())
         {
-            candidates.push(base_dir.join(file_part));
+            candidates.push(storage::join_relative_path(
+                base_dir,
+                std::path::Path::new(file_part),
+            ));
             if !file_part.ends_with(".md") && !file_part.ends_with(".markdown") {
-                candidates.push(base_dir.join(format!("{file_part}.md")));
+                candidates.push(storage::join_relative_path(
+                    base_dir,
+                    std::path::Path::new(&format!("{file_part}.md")),
+                ));
             }
         }
         if let Some(folder) = &self.folder {
-            candidates.push(folder.join(file_part));
+            candidates.push(storage::join_relative_path(
+                folder,
+                std::path::Path::new(file_part),
+            ));
             if !file_part.ends_with(".md") && !file_part.ends_with(".markdown") {
-                candidates.push(folder.join(format!("{file_part}.md")));
+                candidates.push(storage::join_relative_path(
+                    folder,
+                    std::path::Path::new(&format!("{file_part}.md")),
+                ));
             }
         }
         let mut resolved = candidates.into_iter().find(|p| p.is_file());
