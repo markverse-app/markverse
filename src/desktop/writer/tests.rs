@@ -1,5 +1,19 @@
-use super::commands::transcode_bmp_to_png;
+use super::commands::{clipboard_tiff, transcode_bmp_to_png};
 use super::*;
+
+#[::core::prelude::v1::test]
+fn clipboard_tiff_is_only_a_fallback_for_single_image_entries() {
+    let tiff = Image::from_bytes(ImageFormat::Tiff, b"II*\0".to_vec());
+    let png = Image::from_bytes(ImageFormat::Png, b"\x89PNG\r\n\x1a\n".to_vec());
+    assert_eq!(
+        clipboard_tiff(ClipboardItem::new_image(&tiff)),
+        Some(tiff.bytes.clone())
+    );
+    let mixed = ClipboardItem {
+        entries: vec![tiff.into(), png.into()],
+    };
+    assert!(clipboard_tiff(mixed).is_none());
+}
 
 #[::core::prelude::v1::test]
 fn transcodes_windows_32bit_zero_alpha_bmp_screenshot_to_opaque_png() {

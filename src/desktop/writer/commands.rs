@@ -2,6 +2,7 @@
 
 use super::{BLOCKS, Changed, SLASH_ORDER, Writer};
 use crate::document::Selection;
+use crate::media::{ImagePayload, PastedImage};
 use gpui_kit::{prelude::*, *};
 use std::ops::Range;
 
@@ -632,12 +633,12 @@ impl Writer {
                 };
                 if let Some((bytes, format)) = payload {
                     self.slash = None;
-                    c.emit(Changed::PasteImage(crate::media::ImagePayload {
+                    c.emit(Changed::PasteImage(PastedImage::Ready(ImagePayload {
                         bytes,
                         format,
                         alt: String::new(),
                         original_name: None,
-                    }));
+                    })));
                     return;
                 }
             }
@@ -670,6 +671,9 @@ impl Writer {
             self.caret_placed = true;
             let _ = self.editor.insert(&text);
             self.changed(w, c);
+        } else if let Some(bytes) = clipboard_tiff(item) {
+            self.slash = None;
+            c.emit(Changed::PasteImage(PastedImage::Tiff(bytes.into())));
         }
     }
 
@@ -834,6 +838,18 @@ impl Writer {
         let _ = self.editor.enter();
         self.changed(window, cx);
     }
+}
+
+/// GPUI on macOS returns a single TIFF entry when no preferred representation is available.
+pub(super) fn clipboard_tiff(item: ClipboardItem) -> Option<Vec<u8>> {
+    if item.entries().len() == 1
+        && let Some(ClipboardEntry::Image(img)) = item.into_entries().next()
+        && img.format == ImageFormat::Tiff
+        && !img.bytes.is_empty()
+    {
+        return Some(img.bytes);
+    }
+    None
 }
 
 /// Transcode a Windows clipboard BMP (`CF_DIB` wrapped with a 14-byte `BM` header)
