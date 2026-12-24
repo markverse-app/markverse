@@ -124,7 +124,7 @@ pub enum Changed {
     Link,
     OpenTarget(String),
     ContextMenu(Point<Pixels>),
-    PasteImage(crate::media::ImagePayload),
+    PasteImage(crate::media::PastedImage),
     PasteImageFiles(Vec<std::path::PathBuf>),
     PickImage,
     Lightbox(LightboxContent),

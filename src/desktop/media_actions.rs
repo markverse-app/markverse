@@ -3,7 +3,7 @@
 
 use super::workbench::{Panel, Workbench};
 use crate::{
-    media::{ImagePayload, MediaManager, StoreContext, s3_preset},
+    media::{ImagePayload, MediaManager, PastedImage, StoreContext, s3_preset},
     preferences::{ImageNamingRule, ImageStorageMode, LocalImageLayout, S3PresetId},
     secrets::{MemorySecretStore, S3_SECRET_ACCESS_KEY, SecretStore},
 };
@@ -374,10 +374,10 @@ impl Workbench {
         self.finish_image_store_task(tab_id, is_remote, worker, w, c);
     }
 
-    /// Store an in-memory [`ImagePayload`] (e.g. pasted screenshot) on a background worker and insert it.
+    /// Prepare and store a pasted screenshot on a background worker and insert it.
     pub(super) fn insert_image_payload(
         &mut self,
-        payload: ImagePayload,
+        image: PastedImage,
         w: &mut Window,
         c: &mut Context<Self>,
     ) {
@@ -407,6 +407,10 @@ impl Workbench {
 
         let is_remote = prefs.storage != ImageStorageMode::Local;
         let worker = c.background_executor().spawn(async move {
+            let payload = match image.into_payload() {
+                Ok(payload) => payload,
+                Err(error) => return (Err(error), None),
+            };
             let res = MediaManager::store_image(&prefs, &secrets, &payload, &ctx);
             let keep = res.is_err().then_some(payload);
             (res, keep)

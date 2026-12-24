@@ -5,6 +5,8 @@
 //! or document transaction logic.
 
 pub mod cache;
+#[cfg(feature = "desktop")]
+mod clipboard;
 pub mod local;
 pub mod picgo;
 pub mod s3;
@@ -26,6 +28,8 @@ use std::{
 };
 
 pub use cache::{RemoteImageCache, RemoteImageState};
+#[cfg(feature = "desktop")]
+pub use clipboard::PastedImage;
 pub use local::{LocalMediaStore, default_local_media_dir};
 pub use picgo::PicGoMediaStore;
 pub use s3::{S3_PRESETS, S3MediaStore, S3Preset, s3_preset};
