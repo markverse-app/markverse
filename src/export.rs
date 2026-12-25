@@ -1059,13 +1059,26 @@ thead {{ display: table-header-group; }}
 @media print {{
   @page {{ size: {page_size_css}; margin: {page_margin_css}; background-color: {print_bg_css}; }}
   * {{ -webkit-print-color-adjust: exact; print-color-adjust: exact; }}
-  html, body {{ background: {print_bg_css}; font-size: 14.5px; line-height: 1.72; }}
+  html, body {{ background: {print_bg_css}; font-size: 12.5px; line-height: 1.6; }}
   aside.toc {{ display: none; }}
   .layout, .layout.has-toc {{ margin-left: 0; padding: 0; display: block; }}
   article {{ max-width: 100%; }}
+  h1 {{ margin: 0 0 0.5em; }}
+  h2 {{ margin: 1.25em 0 0.4em; }}
+  h3 {{ margin: 1.05em 0 0.35em; }}
+  h4 {{ margin: 0.9em 0 0.3em; }}
+  p {{ margin: 0 0 0.72em; }}
+  li {{ margin: 0.18em 0; }}
+  hr {{ margin: 1.2em 0; }}
+  blockquote {{ margin: 0.85em 0; }}
+  .code-card, .table-wrap, figure, .mermaid-card, .callout {{ margin: 0.85em 0; }}
+  .code-head {{ padding: 5px 12px; font-size: 10.5px; }}
+  .code-card pre {{ padding: 9px 12px; font-size: 11px; line-height: 1.48; white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: visible; }}
+  .math-block {{ margin: 0.8em 0; padding: 4px 2px; }}
+  th, td {{ padding: 6px 10px; }}
+  thead {{ display: table-header-group; }}
   h1, h2, h3, h4 {{ break-after: avoid; page-break-after: avoid; }}
-  .code-card, .mermaid-card, .math-block, .callout, blockquote, figure, img, tr {{ break-inside: avoid; page-break-inside: avoid; }}
-  .code-card pre {{ white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: visible; }}
+  .mermaid-card, .math-block, .callout, figure, img, tr {{ break-inside: avoid; page-break-inside: avoid; }}
   .mermaid-card svg {{ max-width: 100%; }}
   .table-wrap {{ overflow: visible; }}
   table {{ min-width: 0; }}
