@@ -229,15 +229,10 @@ impl Workbench {
                 CommandAction::InsertBlock(7),
             ),
             ("divider", t.insert_hr, "---", CommandAction::InsertBlock(9)),
-            ("file-text", t.dlg_copy_file, "", CommandAction::CopyFile),
+            ("file", t.dlg_copy_file, "", CommandAction::CopyFile),
             ("copy", t.copy_as_html, "", CommandAction::CopyAsHtml),
             ("read", t.cmd_export_pdf, "", CommandAction::ExportPdf),
-            (
-                "file-text",
-                t.cmd_export_docx,
-                "",
-                CommandAction::ExportDocx,
-            ),
+            ("file", t.cmd_export_docx, "", CommandAction::ExportDocx),
             ("image", t.cmd_export_image, "", CommandAction::ExportImage),
             (
                 "read",

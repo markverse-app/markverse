@@ -1016,7 +1016,7 @@ impl Workbench {
                             .child(card),
                     )
                 } else if self.view_export_submenu {
-                    let sub_w = 244.0_f32;
+                    let sub_w = 268.0_f32;
                     let sub_left = (f32::from(anchor.x) + width - 2.0)
                         .min((f32::from(viewport.width) - sub_w - 8.0).max(8.0));
                     // UiPopover clamps top to >= 48px; 8 compact rows (28px) + 1 separator (9px) + 9 gaps (1px) = 242px.
@@ -1063,7 +1063,7 @@ impl Workbench {
                                             p,
                                         )
                                         .compact()
-                                        .icon("file-text")
+                                        .icon("file")
                                         .on_click(cx.listener(|s, _, w, c| s.export_docx(w, c))),
                                     )
                                     .child(
@@ -1468,7 +1468,7 @@ impl Workbench {
                             .child(
                                 UiMenuRow::new("copy-file", t.dlg_copy_file, p)
                                     .compact()
-                                    .icon("file-text")
+                                    .icon("file")
                                     .highlighted(highlighted == Some(7))
                                     .on_hover(hover_sync(7))
                                     .on_click(cx.listener(move |s, _, w, c| {
@@ -3591,7 +3591,7 @@ impl Workbench {
                             p,
                         )
                         .compact()
-                        .icon("file-text")
+                        .icon("file")
                         .on_click(cx.listener(move |s, _, w, c| {
                             s.copy_file_to_clipboard(p_copy_file.clone(), c);
                             s.dismiss(w, c);

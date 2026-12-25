@@ -1696,7 +1696,7 @@ impl Workbench {
                                 let icon_name = match tr.tool.as_str() {
                                     "search_workspace" => "search",
                                     "list_files" => "folder",
-                                    _ => "file-text",
+                                    _ => "file",
                                 };
                                 let label = if tr.target.is_empty() {
                                     tr.tool.clone()
