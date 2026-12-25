@@ -445,6 +445,28 @@ impl ProseLayout {
         ))
     }
 
+    /// Screen rectangle for IME candidate window placement (`bounds_for_range`).
+    ///
+    /// On macOS (e.g. Squirrel / Rime), AppKit queries `firstRectForCharacterRange:`
+    /// synchronously right after `setMarkedText:`, before GPUI repaints the enlarged
+    /// block. When typing at the end of a line, `pos` can momentarily exceed the
+    /// previous frame's `block.content_end`; clamping to the active block's end
+    /// prevents returning `None` (which causes macOS to drop the candidate bar to
+    /// the bottom-left of the window).
+    pub fn ime_bounds_for_pos(&self, pos: usize, downstream: bool) -> Option<Bounds<Pixels>> {
+        if let Some(exact) = self.caret_bounds_with_affinity(pos, downstream) {
+            return Some(exact);
+        }
+        let fallback_block = self
+            .blocks
+            .iter()
+            .rev()
+            .find(|b| b.content_start <= pos)
+            .or_else(|| self.blocks.first())?;
+        let clamped = pos.clamp(fallback_block.content_start, fallback_block.content_end);
+        self.caret_bounds_with_affinity(clamped, false)
+    }
+
     /// Selection highlight rectangles spanning `from..to` (supports cross-block selections).
     pub fn selection_rects(&self, from: usize, to: usize) -> Vec<Bounds<Pixels>> {
         if from >= to {

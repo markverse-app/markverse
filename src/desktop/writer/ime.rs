@@ -267,11 +267,22 @@ impl EntityInputHandler for Writer {
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         if self.is_prose_mode() {
-            let head = self.prose.selection().head();
+            let target = if let Some((start, end, _)) = self.prose.active_textblock_snapshot() {
+                if let Some(pre) = self.prose.preedit() {
+                    let req = (start + range.start).clamp(start, end);
+                    req.clamp(pre.from, pre.to)
+                } else if range.start > 0 || range.end > 0 {
+                    (start + range.start).clamp(start, end)
+                } else {
+                    self.prose.selection().head()
+                }
+            } else {
+                self.prose.selection().head()
+            };
             return self
                 .prose_layout
                 .borrow()
-                .caret_bounds_with_affinity(head, self.caret_downstream);
+                .ime_bounds_for_pos(target, self.caret_downstream);
         }
         let range = self.editor.byte_range(range);
         self.caret(range.start)
