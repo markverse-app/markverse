@@ -1016,7 +1016,7 @@ impl Workbench {
                             .child(card),
                     )
                 } else if self.view_export_submenu {
-                    let sub_w = 268.0_f32;
+                    let sub_w = 220.0_f32;
                     let sub_left = (f32::from(anchor.x) + width - 2.0)
                         .min((f32::from(viewport.width) - sub_w - 8.0).max(8.0));
                     // UiPopover clamps top to >= 48px; 8 compact rows (28px) + 1 separator (9px) + 9 gaps (1px) = 242px.
@@ -1049,7 +1049,7 @@ impl Workbench {
                                     .flex_col()
                                     .gap(px(1.))
                                     .child(
-                                        UiMenuRow::new("submenu-export-pdf", t.menu_export_pdf, p)
+                                        UiMenuRow::new("submenu-export-pdf", t.export_fmt_pdf, p)
                                             .compact()
                                             .icon("export-pdf")
                                             .on_click(
@@ -1057,19 +1057,17 @@ impl Workbench {
                                             ),
                                     )
                                     .child(
-                                        UiMenuRow::new(
-                                            "submenu-export-docx",
-                                            t.menu_export_docx,
-                                            p,
-                                        )
-                                        .compact()
-                                        .icon("export-word")
-                                        .on_click(cx.listener(|s, _, w, c| s.export_docx(w, c))),
+                                        UiMenuRow::new("submenu-export-docx", t.export_fmt_docx, p)
+                                            .compact()
+                                            .icon("export-word")
+                                            .on_click(
+                                                cx.listener(|s, _, w, c| s.export_docx(w, c)),
+                                            ),
                                     )
                                     .child(
                                         UiMenuRow::new(
                                             "submenu-export-image",
-                                            t.menu_export_image,
+                                            t.export_fmt_image,
                                             p,
                                         )
                                         .compact()
@@ -1077,15 +1075,13 @@ impl Workbench {
                                         .on_click(cx.listener(|s, _, w, c| s.export_image(w, c))),
                                     )
                                     .child(
-                                        UiMenuRow::new(
-                                            "submenu-export-html",
-                                            t.export_themed_html,
-                                            p,
-                                        )
-                                        .compact()
-                                        .icon("export-html")
-                                        .shortcut(platform::shift_shortcut("E"))
-                                        .on_click(cx.listener(|s, _, w, c| s.export_html(w, c))),
+                                        UiMenuRow::new("submenu-export-html", t.export_fmt_html, p)
+                                            .compact()
+                                            .icon("export-html")
+                                            .shortcut(platform::shift_shortcut("E"))
+                                            .on_click(
+                                                cx.listener(|s, _, w, c| s.export_html(w, c)),
+                                            ),
                                     ),
                             ),
                     )
