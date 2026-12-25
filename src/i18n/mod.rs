@@ -113,6 +113,7 @@ define_strings!(
     menu_export,
     menu_export_html,
     menu_export_pdf,
+    menu_export_docx,
     menu_export_image,
     pdf_export_title,
     pdf_export_subtitle,
@@ -126,7 +127,9 @@ define_strings!(
     pdf_color_theme,
     pdf_export_confirm,
     pdf_exporting,
+    docx_exporting,
     notice_preview_pdf_disabled,
+    notice_preview_docx_disabled,
     img_upload_failed_title,
     img_upload_failed_hint,
     img_upload_open_settings,
@@ -323,6 +326,7 @@ define_strings!(
     cmd_enable_typewriter,
     cmd_insert_image,
     cmd_export_pdf,
+    cmd_export_docx,
     cmd_export_image,
     cmd_print_browser,
     cmd_close_ai_drawer,
@@ -1775,6 +1779,26 @@ impl I18n {
             UiLanguage::En => format!("Failed to export PDF: {err}"),
             UiLanguage::Ja => format!("PDF の書き出しに失敗しました：{err}"),
             UiLanguage::Ko => format!("PDF 내보내기 실패: {err}"),
+        }
+    }
+
+    pub fn exported_docx(self, name: &str) -> String {
+        match self.0 {
+            UiLanguage::ZhCn => format!("已导出 Word：{name}"),
+            UiLanguage::ZhTw => format!("已匯出 Word：{name}"),
+            UiLanguage::En => format!("Exported Word: {name}"),
+            UiLanguage::Ja => format!("Word を書き出しました：{name}"),
+            UiLanguage::Ko => format!("Word 내보내기 완료: {name}"),
+        }
+    }
+
+    pub fn export_docx_failed(self, err: &str) -> String {
+        match self.0 {
+            UiLanguage::ZhCn => format!("导出 Word 失败：{err}"),
+            UiLanguage::ZhTw => format!("匯出 Word 失敗：{err}"),
+            UiLanguage::En => format!("Failed to export Word: {err}"),
+            UiLanguage::Ja => format!("Word の書き出しに失敗しました：{err}"),
+            UiLanguage::Ko => format!("Word 내보내기 실패: {err}"),
         }
     }
 

@@ -1058,6 +1058,16 @@ impl Workbench {
                                     )
                                     .child(
                                         UiMenuRow::new(
+                                            "submenu-export-docx",
+                                            t.menu_export_docx,
+                                            p,
+                                        )
+                                        .compact()
+                                        .icon("file-text")
+                                        .on_click(cx.listener(|s, _, w, c| s.export_docx(w, c))),
+                                    )
+                                    .child(
+                                        UiMenuRow::new(
                                             "submenu-export-image",
                                             t.menu_export_image,
                                             p,

@@ -3,6 +3,7 @@ mod ai_drawer;
 mod ai_history;
 pub mod assets;
 mod controls;
+mod docx_export;
 mod graph_view;
 mod highlight;
 mod html_preview;
@@ -156,6 +157,7 @@ actions!(
         ToggleFocusMode,
         ExportHtml,
         ExportPdf,
+        ExportDocx,
         ExportImage,
         ZoomIn,
         ZoomOut,
@@ -541,6 +543,7 @@ pub(super) fn apply_menus(lang: crate::preferences::UiLanguage, cx: &mut App) {
             MenuItem::action(t.menu_save_as, SaveAsDocument),
             MenuItem::action(t.menu_export_html, ExportHtml),
             MenuItem::action(t.menu_export_pdf, ExportPdf),
+            MenuItem::action(t.menu_export_docx, ExportDocx),
             MenuItem::action(t.menu_export_image, ExportImage),
             MenuItem::separator(),
             MenuItem::action(t.menu_close_doc, CloseDocument),

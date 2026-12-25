@@ -4262,6 +4262,9 @@ impl Render for Workbench {
             .on_action(cx.listener(|s, _: &ExportPdf, w, c| {
                 s.open_export_pdf(w, c);
             }))
+            .on_action(cx.listener(|s, _: &ExportDocx, w, c| {
+                s.export_docx(w, c);
+            }))
             .on_action(cx.listener(|s, _: &ExportImage, w, c| {
                 s.export_image(w, c);
             }))

@@ -65,6 +65,10 @@ fn highlight(language: &str, code: &str, dark: bool) -> Vec<Token> {
     tokens
 }
 
+pub(super) fn highlight_tokens(language: &str, code: &str, dark: bool) -> Vec<Token> {
+    highlight(language, code, dark)
+}
+
 /// Render a fenced code block into static HTML `<span style="...">` markup for HTML/PDF export.
 pub fn highlight_html(language: &str, code: &str, dark: bool) -> Option<String> {
     if language.trim().is_empty() || code.len() > MAX_BODY {

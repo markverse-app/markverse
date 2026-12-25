@@ -470,6 +470,86 @@ impl Workbench {
         })
         .detach();
     }
+
+    pub(in crate::desktop) fn export_docx(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        self.flush_active_prose(c);
+        let Some(tab) = self.active_tab() else {
+            self.dismiss(w, c);
+            return;
+        };
+        if self.ephemeral {
+            self.notice = Some(
+                crate::i18n::t(self.prefs.language)
+                    .notice_preview_docx_disabled
+                    .into(),
+            );
+            self.dismiss(w, c);
+            return;
+        }
+        let title = tab.name.clone();
+        let source = tab.writer.read(c).editor.document.source().to_owned();
+        let base_dir = tab
+            .path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(PathBuf::from)
+            .or_else(|| self.folder.clone());
+        let remote_cache = self.image_cache.clone();
+        let export_lang = self.prefs.language;
+        let stem = crate::export::strip_markdown_extension(&title);
+        let default_name = format!("{stem}.docx");
+        let directory = base_dir
+            .clone()
+            .or_else(|| self.folder.clone())
+            .unwrap_or_else(default_user_dir);
+        self.dismiss(w, c);
+        let receiver = c.prompt_for_new_path(&directory, Some(&default_name));
+        c.spawn_in(w, async move |this, c| {
+            if let Ok(Ok(Some(mut path))) = receiver.await {
+                if path
+                    .extension()
+                    .is_none_or(|ext| !ext.eq_ignore_ascii_case("docx"))
+                {
+                    path.set_extension("docx");
+                }
+                let _ = this.update(c, |s, c| {
+                    s.notice = Some(crate::i18n::t(s.prefs.language).docx_exporting.into());
+                    c.notify();
+                });
+                let dest = path.clone();
+                let worker = c.background_executor().spawn(async move {
+                    crate::desktop::docx_export::export_docx_to_path(
+                        &title,
+                        &source,
+                        base_dir.as_deref(),
+                        Some(&remote_cache),
+                        &dest,
+                        export_lang,
+                    )
+                });
+                let result = worker.await;
+                let _ = this.update_in(c, |s, w, c| match result {
+                    Ok(saved_path) => {
+                        let fname = saved_path.file_name().unwrap_or_default().to_string_lossy();
+                        s.notice = Some(crate::i18n::t(s.prefs.language).exported_docx(&fname));
+                        c.notify();
+                    }
+                    Err(error) => {
+                        s.notice = None;
+                        s.show_panel(
+                            Panel::Error(
+                                crate::i18n::t(s.prefs.language)
+                                    .export_docx_failed(&error.to_string()),
+                            ),
+                            w,
+                            c,
+                        );
+                    }
+                });
+            }
+        })
+        .detach();
+    }
 }
 
 fn write_private_temp_file(path: &std::path::Path, contents: &str) -> std::io::Result<()> {
