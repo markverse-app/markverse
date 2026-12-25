@@ -116,7 +116,21 @@ impl AssetSource for Assets {
             "window-minimize",
             "window-maximize",
             "window-restore",
-            "window-close"
+            "window-close",
+            "ai-deepseek",
+            "ai-openai",
+            "ai-claude",
+            "ai-gemini",
+            "ai-qwen",
+            "ai-kimi",
+            "ai-openrouter",
+            "ai-ollama",
+            "ai-claude-cli",
+            "ai-codex-cli",
+            "ai-gemini-cli",
+            "ai-antigravity-cli",
+            "ai-opencode-cli",
+            "ai-custom"
         );
         gpui_kit::assets::Assets.load(path)
     }
@@ -126,4 +140,22 @@ impl AssetSource for Assets {
 }
 pub fn icon(name: &str) -> Icon {
     Icon::default().path(format!("markverse/{name}.svg"))
+}
+
+/// Theme-aware brand tint color for AI provider preset marks (`None` = inherit theme ink).
+pub fn ai_preset_icon_color(
+    preset: crate::preferences::AiProviderPresetId,
+    dark: bool,
+) -> Option<u32> {
+    use crate::preferences::AiProviderPresetId as P;
+    match preset {
+        P::DeepSeek => Some(if dark { 0x7599FF } else { 0x5786FE }),
+        P::ClaudeCli => Some(if dark { 0xE58B6D } else { 0xD97757 }),
+        P::Gemini | P::GeminiCli => Some(if dark { 0xA892CE } else { 0x8E75B2 }),
+        P::Qwen => Some(if dark { 0xFF8533 } else { 0xFF6A00 }),
+        P::CodexCli => Some(if dark { 0x8C9EFF } else { 0x6D82FF }),
+        P::AntigravityCli => Some(if dark { 0x60A5FA } else { 0x4285F4 }),
+        P::OpenRouter => Some(if dark { 0x94A3B8 } else { 0x475569 }),
+        P::Anthropic | P::OpenAi | P::Moonshot | P::Ollama | P::OpenCodeCli | P::Custom => None,
+    }
 }

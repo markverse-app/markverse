@@ -181,12 +181,21 @@ impl Workbench {
             && let Some(ch) = self.prefs.ai.channel(&ch_id).cloned()
         {
             let name = ch.display_name().to_owned();
-            let url = ch.effective_base_url().to_owned();
-            let default_url = ch.preset.default_base_url();
+            let (placeholder, url) = if ch.is_local_cli() {
+                (
+                    ch.preset.default_cli_command().unwrap_or("claude"),
+                    ch.base_url.trim().to_owned(),
+                )
+            } else {
+                (
+                    ch.preset.default_base_url(),
+                    ch.effective_base_url().to_owned(),
+                )
+            };
             self.ai_channel_name
                 .update(c, |i, c| i.set_value(name, w, c));
             self.ai_base_url.update(c, |i, c| {
-                i.set_placeholder(default_url, w, c);
+                i.set_placeholder(placeholder, w, c);
                 i.set_value(url, w, c);
             });
             self.ai_api_key.update(c, |i, c| i.set_value("", w, c));
@@ -362,6 +371,7 @@ impl Workbench {
         c: &mut Context<Self>,
     ) {
         if let Some(ch) = self.prefs.ai.channel_mut(&channel_id)
+            && ch.preset == AiProviderPresetId::Custom
             && ch.protocol != protocol
         {
             ch.protocol = protocol;

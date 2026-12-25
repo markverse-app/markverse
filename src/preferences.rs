@@ -612,46 +612,96 @@ impl Default for MediaPreferences {
 pub enum AiProtocol {
     /// OpenAI Chat Completions SSE (`POST /chat/completions`).
     OpenAiCompat,
+    /// OpenAI Responses API SSE (`POST /responses`).
+    OpenAiResponses,
     /// Anthropic Messages API SSE (`POST /v1/messages`).
     Anthropic,
     /// Google Gemini Generative Language API SSE (`POST /models/{model}:streamGenerateContent?alt=sse`).
     Gemini,
+    /// Local CLI agent subprocess streaming NDJSON (`claude`, `codex`, `gemini`, `opencode`).
+    LocalCli,
 }
 
 impl AiProtocol {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::OpenAiCompat => "openai-compat",
+            Self::OpenAiResponses => "openai-responses",
             Self::Anthropic => "anthropic",
             Self::Gemini => "gemini",
+            Self::LocalCli => "local-cli",
         }
     }
 
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
-            "openai" | "openai-compat" | "openai_compat" => Some(Self::OpenAiCompat),
-            "anthropic" | "claude" => Some(Self::Anthropic),
+            "openai" | "openai-compat" | "openai_compat" | "chat" | "chat/completions" => {
+                Some(Self::OpenAiCompat)
+            }
+            "openai-responses" | "openai_responses" | "responses" => Some(Self::OpenAiResponses),
+            "anthropic" | "claude" | "messages" => Some(Self::Anthropic),
             "gemini" | "google" => Some(Self::Gemini),
+            "local-cli" | "local_cli" | "cli" => Some(Self::LocalCli),
             _ => None,
         }
     }
 
     pub fn short_label(self) -> &'static str {
         match self {
-            Self::OpenAiCompat => "OpenAI",
-            Self::Anthropic => "Anthropic",
+            Self::OpenAiCompat => "/chat/completions",
+            Self::OpenAiResponses => "/responses",
+            Self::Anthropic => "/messages",
             Self::Gemini => "Gemini",
+            Self::LocalCli => "CLI",
         }
     }
 
     pub fn badge_label(self) -> &'static str {
         match self {
-            Self::OpenAiCompat => "OpenAI Chat SSE",
-            Self::Anthropic => "Anthropic Messages SSE",
-            Self::Gemini => "Gemini Stream SSE",
+            Self::OpenAiCompat => "OpenAI /chat/completions",
+            Self::OpenAiResponses => "OpenAI /responses",
+            Self::Anthropic => "Anthropic /messages",
+            Self::Gemini => "Gemini :streamGenerateContent",
+            Self::LocalCli => "Local CLI",
+        }
+    }
+
+    /// Preview of the exact request URL that will be called for `base_url`.
+    pub fn preview_endpoint_url(self, base_url: &str) -> String {
+        let base = base_url.trim().trim_end_matches('/');
+        match self {
+            Self::OpenAiCompat => {
+                if base.ends_with("/chat/completions") {
+                    base.to_owned()
+                } else {
+                    format!("{base}/chat/completions")
+                }
+            }
+            Self::OpenAiResponses => {
+                if base.ends_with("/responses") {
+                    base.to_owned()
+                } else {
+                    format!("{base}/responses")
+                }
+            }
+            Self::Anthropic => {
+                if base.ends_with("/messages") {
+                    base.to_owned()
+                } else if base.ends_with("/v1") {
+                    format!("{base}/messages")
+                } else {
+                    format!("{base}/v1/messages")
+                }
+            }
+            Self::Gemini => format!("{base}/models/{{model}}:streamGenerateContent"),
+            Self::LocalCli => "local-cli".to_owned(),
         }
     }
 }
+
+/// Sentinel model ID for Local CLI channels meaning "omit `--model` and follow the CLI's own
+/// configured default (e.g. managed by `ccs` or `magpie`)".
+pub const LOCAL_CLI_DEFAULT_MODEL: &str = "default";
 
 /// Curated AI provider preset identifiers (non-secret; API keys live in [`crate::secrets::SecretStore`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -664,6 +714,11 @@ pub enum AiProviderPresetId {
     Moonshot,
     OpenRouter,
     Ollama,
+    ClaudeCli,
+    CodexCli,
+    GeminiCli,
+    AntigravityCli,
+    OpenCodeCli,
     Custom,
 }
 
@@ -678,6 +733,11 @@ impl AiProviderPresetId {
             Self::Moonshot => "moonshot",
             Self::OpenRouter => "openrouter",
             Self::Ollama => "ollama",
+            Self::ClaudeCli => "claude-cli",
+            Self::CodexCli => "codex-cli",
+            Self::GeminiCli => "gemini-cli",
+            Self::AntigravityCli => "antigravity-cli",
+            Self::OpenCodeCli => "opencode-cli",
             Self::Custom => "custom",
         }
     }
@@ -692,8 +752,55 @@ impl AiProviderPresetId {
             "moonshot" | "kimi" => Some(Self::Moonshot),
             "openrouter" => Some(Self::OpenRouter),
             "ollama" | "local" => Some(Self::Ollama),
+            "claude-cli" | "claude_cli" => Some(Self::ClaudeCli),
+            "codex-cli" | "codex_cli" => Some(Self::CodexCli),
+            "gemini-cli" | "gemini_cli" => Some(Self::GeminiCli),
+            "antigravity-cli" | "antigravity_cli" | "agy" => Some(Self::AntigravityCli),
+            "opencode-cli" | "opencode_cli" => Some(Self::OpenCodeCli),
             "custom" => Some(Self::Custom),
             _ => None,
+        }
+    }
+
+    pub fn is_local_cli(self) -> bool {
+        matches!(
+            self,
+            Self::ClaudeCli
+                | Self::CodexCli
+                | Self::GeminiCli
+                | Self::AntigravityCli
+                | Self::OpenCodeCli
+        )
+    }
+
+    pub fn default_cli_command(self) -> Option<&'static str> {
+        match self {
+            Self::ClaudeCli => Some("claude"),
+            Self::CodexCli => Some("codex"),
+            Self::GeminiCli => Some("gemini"),
+            Self::AntigravityCli => Some("agy"),
+            Self::OpenCodeCli => Some("opencode"),
+            _ => None,
+        }
+    }
+
+    /// Embedded SVG icon name (`assets/icons/<name>.svg`) representing this provider.
+    pub fn icon_name(self) -> &'static str {
+        match self {
+            Self::DeepSeek => "ai-deepseek",
+            Self::OpenAi => "ai-openai",
+            Self::Anthropic => "ai-claude",
+            Self::Gemini => "ai-gemini",
+            Self::Qwen => "ai-qwen",
+            Self::Moonshot => "ai-kimi",
+            Self::OpenRouter => "ai-openrouter",
+            Self::Ollama => "ai-ollama",
+            Self::ClaudeCli => "ai-claude-cli",
+            Self::CodexCli => "ai-codex-cli",
+            Self::GeminiCli => "ai-gemini-cli",
+            Self::AntigravityCli => "ai-antigravity-cli",
+            Self::OpenCodeCli => "ai-opencode-cli",
+            Self::Custom => "ai-custom",
         }
     }
 
@@ -701,6 +808,11 @@ impl AiProviderPresetId {
         match self {
             Self::Anthropic => AiProtocol::Anthropic,
             Self::Gemini => AiProtocol::Gemini,
+            Self::ClaudeCli
+            | Self::CodexCli
+            | Self::GeminiCli
+            | Self::AntigravityCli
+            | Self::OpenCodeCli => AiProtocol::LocalCli,
             _ => AiProtocol::OpenAiCompat,
         }
     }
@@ -715,6 +827,11 @@ impl AiProviderPresetId {
             Self::Moonshot => "https://api.moonshot.cn/v1",
             Self::OpenRouter => "https://openrouter.ai/api/v1",
             Self::Ollama => "http://127.0.0.1:11434/v1",
+            Self::ClaudeCli
+            | Self::CodexCli
+            | Self::GeminiCli
+            | Self::AntigravityCli
+            | Self::OpenCodeCli => "",
             Self::Custom => "https://api.openai.com/v1",
         }
     }
@@ -729,6 +846,11 @@ impl AiProviderPresetId {
             Self::Moonshot => "kimi-k2-0711-preview",
             Self::OpenRouter => "anthropic/claude-sonnet-4",
             Self::Ollama => "qwen2.5:7b",
+            Self::ClaudeCli
+            | Self::CodexCli
+            | Self::GeminiCli
+            | Self::AntigravityCli
+            | Self::OpenCodeCli => LOCAL_CLI_DEFAULT_MODEL,
             Self::Custom => "gpt-4.1-mini",
         }
     }
@@ -743,12 +865,26 @@ impl AiProviderPresetId {
             Self::Moonshot => "Kimi",
             Self::OpenRouter => "OpenRouter",
             Self::Ollama => "Ollama 本地",
+            Self::ClaudeCli => "Claude Code CLI",
+            Self::CodexCli => "Codex CLI",
+            Self::GeminiCli => "Gemini CLI",
+            Self::AntigravityCli => "Antigravity CLI",
+            Self::OpenCodeCli => "OpenCode CLI",
             Self::Custom => "自定义兼容",
         }
     }
 
     pub fn requires_api_key_by_default(self) -> bool {
-        !matches!(self, Self::Ollama | Self::Custom)
+        !matches!(
+            self,
+            Self::Ollama
+                | Self::Custom
+                | Self::ClaudeCli
+                | Self::CodexCli
+                | Self::GeminiCli
+                | Self::AntigravityCli
+                | Self::OpenCodeCli
+        )
     }
 }
 
@@ -783,6 +919,11 @@ impl AiChannelConfig {
         name: impl Into<String>,
         preset: AiProviderPresetId,
     ) -> Self {
+        let models = if preset.is_local_cli() {
+            vec![LOCAL_CLI_DEFAULT_MODEL.to_owned()]
+        } else {
+            Vec::new()
+        };
         Self {
             id: id.into(),
             name: name.into(),
@@ -790,7 +931,23 @@ impl AiChannelConfig {
             protocol: preset.default_protocol(),
             base_url: String::new(),
             enabled: true,
-            models: Vec::new(),
+            models,
+        }
+    }
+
+    pub fn is_local_cli(&self) -> bool {
+        self.protocol == AiProtocol::LocalCli || self.preset.is_local_cli()
+    }
+
+    /// Effective CLI binary name or user-overridden executable path for Local CLI channels.
+    /// Reuses `base_url` as the optional path override to stay backwards-compatible with
+    /// existing `appearance.conf` schemas.
+    pub fn effective_cli_command(&self) -> &str {
+        let trimmed = self.base_url.trim();
+        if trimmed.is_empty() {
+            self.preset.default_cli_command().unwrap_or("claude")
+        } else {
+            trimmed
         }
     }
 
@@ -813,6 +970,9 @@ impl AiChannelConfig {
     }
 
     pub fn is_local_endpoint(&self) -> bool {
+        if self.is_local_cli() {
+            return true;
+        }
         let url = self.effective_base_url().to_ascii_lowercase();
         url.starts_with("http://127.0.0.1")
             || url.starts_with("http://localhost")
@@ -822,7 +982,9 @@ impl AiChannelConfig {
     }
 
     pub fn requires_api_key(&self) -> bool {
-        self.preset.requires_api_key_by_default() && !self.is_local_endpoint()
+        !self.is_local_cli()
+            && self.preset.requires_api_key_by_default()
+            && !self.is_local_endpoint()
     }
 
     pub fn has_model(&self, model: &str) -> bool {
@@ -2012,8 +2174,12 @@ fn decode_ai_channels(value: &str) -> Option<Vec<AiChannelConfig>> {
             continue;
         }
         let preset = AiProviderPresetId::parse(&item.preset).unwrap_or(AiProviderPresetId::Custom);
-        let protocol =
-            AiProtocol::parse(&item.protocol).unwrap_or_else(|| preset.default_protocol());
+        // Built-in providers own a fixed wire protocol; only `Custom` allows protocol selection.
+        let protocol = if preset == AiProviderPresetId::Custom {
+            AiProtocol::parse(&item.protocol).unwrap_or_else(|| preset.default_protocol())
+        } else {
+            preset.default_protocol()
+        };
         let name = sanitize_setting_str(&item.name);
         let base_url = sanitize_setting_str(&item.base_url);
         let mut models = Vec::new();
@@ -2022,6 +2188,9 @@ fn decode_ai_channels(value: &str) -> Option<Vec<AiChannelConfig>> {
             if !clean.is_empty() && !models.iter().any(|x| x == &clean) {
                 models.push(clean);
             }
+        }
+        if preset.is_local_cli() && models.is_empty() {
+            models.push(LOCAL_CLI_DEFAULT_MODEL.to_owned());
         }
         channels.push(AiChannelConfig {
             id,
@@ -2606,5 +2775,32 @@ mod tests {
         assert!(WindowBoundsPref::parse("0,0,200,200,0").is_none());
         assert!(WindowBoundsPref::parse("100,100,1200,800,maybe").is_none());
         assert!(WindowBoundsPref::parse("100,100,1200,800,0,extra").is_none());
+    }
+
+    #[test]
+    fn local_cli_channels_round_trip_and_builtin_protocols_stay_locked() {
+        let mut prefs = Preferences::default();
+        let cli_id = prefs
+            .ai
+            .add_channel_from_preset(AiProviderPresetId::ClaudeCli, "Claude Code CLI")
+            .expect("add claude cli");
+        let ch = prefs.ai.channel(&cli_id).unwrap();
+        assert!(ch.is_local_cli());
+        assert!(!ch.requires_api_key());
+        assert_eq!(ch.protocol, AiProtocol::LocalCli);
+        assert_eq!(ch.effective_cli_command(), "claude");
+        assert_eq!(ch.models, vec![LOCAL_CLI_DEFAULT_MODEL.to_owned()]);
+
+        // Tamper with a built-in preset's protocol before encoding: reload must lock it back.
+        prefs.ai.channels[0].protocol = AiProtocol::Gemini;
+        let encoded = prefs.encode();
+        let parsed = Preferences::parse(&encoded).unwrap();
+        assert_eq!(parsed.ai.channels[0].preset, AiProviderPresetId::DeepSeek);
+        assert_eq!(parsed.ai.channels[0].protocol, AiProtocol::OpenAiCompat);
+
+        let parsed_cli = parsed.ai.channel(&cli_id).unwrap();
+        assert_eq!(parsed_cli.preset, AiProviderPresetId::ClaudeCli);
+        assert_eq!(parsed_cli.protocol, AiProtocol::LocalCli);
+        assert!(!parsed_cli.requires_api_key());
     }
 }

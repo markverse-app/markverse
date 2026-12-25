@@ -16,10 +16,14 @@ pub(crate) type SelectHoverCallback = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 type ToggleCallback = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 pub(crate) enum SelectEntry {
-    Section(SharedString),
+    Section {
+        title: SharedString,
+        icon: Option<(&'static str, Option<u32>)>,
+    },
     Item {
         label: SharedString,
         hint: Option<SharedString>,
+        icon: Option<(&'static str, Option<u32>)>,
         preview_font: Option<SharedString>,
         selected: bool,
         on_select: SelectCallback,
@@ -36,6 +40,7 @@ pub(crate) enum SelectEntry {
 pub(crate) struct UiSelectTrigger {
     id: ElementId,
     label: SharedString,
+    icon: Option<(&'static str, Option<u32>)>,
     preview_font: Option<SharedString>,
     open: bool,
     placeholder: bool,
@@ -56,6 +61,7 @@ impl UiSelectTrigger {
         Self {
             id: id.into(),
             label: label.into(),
+            icon: None,
             preview_font: None,
             open,
             placeholder: false,
@@ -64,6 +70,11 @@ impl UiSelectTrigger {
             anchor_bounds,
             on_toggle: None,
         }
+    }
+
+    pub fn icon(mut self, name: &'static str, color: Option<u32>) -> Self {
+        self.icon = Some((name, color));
+        self
     }
 
     pub fn preview_font(mut self, family: SharedString) -> Self {
@@ -133,7 +144,17 @@ impl RenderOnce for UiSelectTrigger {
                             .min_w_0()
                             .flex()
                             .items_center()
-                            .gap(px(8.))
+                            .gap(px(7.))
+                            .when_some(self.icon, |d, (ic, col)| {
+                                d.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .text_color(rgb(col.unwrap_or(p.ink)))
+                                        .child(icon(ic).with_size(px(14.))),
+                                )
+                            })
                             .child(
                                 div()
                                     .flex_1()
@@ -269,18 +290,37 @@ impl RenderOnce for UiSelectPopover {
         let mut item_index = 0usize;
         for entry in self.entries {
             match entry {
-                SelectEntry::Section(title) => {
+                SelectEntry::Section {
+                    title,
+                    icon: sec_icon,
+                } => {
                     list = list.child(
                         div()
                             .pt(px(7.))
                             .pb(px(3.))
                             .px(px(10.))
-                            .text_size(px(11.))
-                            .text_color(Hsla {
-                                a: 0.65,
-                                ..rgb(p.muted).into()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .when_some(sec_icon, |d, (ic, col)| {
+                                d.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .text_color(rgb(col.unwrap_or(p.muted)))
+                                        .child(icon(ic).with_size(px(13.))),
+                                )
                             })
-                            .child(title),
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(Hsla {
+                                        a: 0.65,
+                                        ..rgb(p.muted).into()
+                                    })
+                                    .child(title),
+                            ),
                     );
                 }
                 SelectEntry::Hint(text) => {
@@ -299,6 +339,7 @@ impl RenderOnce for UiSelectPopover {
                 SelectEntry::Item {
                     label,
                     hint,
+                    icon: item_icon,
                     preview_font,
                     selected,
                     on_select,
@@ -340,6 +381,16 @@ impl RenderOnce for UiSelectPopover {
                                     d.text_color(rgb(p.accent))
                                         .child(icon("check").with_size(px(13.)))
                                 }))
+                                .when_some(item_icon, |d, (ic, col)| {
+                                    d.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .flex()
+                                            .items_center()
+                                            .text_color(rgb(col.unwrap_or(p.ink)))
+                                            .child(icon(ic).with_size(px(15.))),
+                                    )
+                                })
                                 .child(
                                     div()
                                         .flex_1()

@@ -51,13 +51,14 @@ enum FontOptionAction {
 struct FontOptionItem {
     label: SharedString,
     hint: Option<SharedString>,
+    icon: Option<(&'static str, Option<u32>)>,
     preview_font: Option<SharedString>,
     selected: bool,
     action: FontOptionAction,
 }
 
 enum FontMenuRow {
-    Section(SharedString),
+    Section(SharedString, Option<(&'static str, Option<u32>)>),
     Item(FontOptionItem),
     Hint(SharedString),
 }
@@ -175,6 +176,7 @@ impl Workbench {
                         rows.push(FontMenuRow::Item(FontOptionItem {
                             label: lbl.into(),
                             hint: Some(hint.into()),
+                            icon: None,
                             preview_font: None,
                             selected: committed == lang,
                             action: FontOptionAction::Language(lang),
@@ -192,6 +194,7 @@ impl Workbench {
                         rows.push(FontMenuRow::Item(FontOptionItem {
                             label: lbl.into(),
                             hint: Some(hint.into()),
+                            icon: None,
                             preview_font: None,
                             selected: self.prefs.media.s3.preset == preset.id,
                             action: FontOptionAction::S3Preset(preset.id),
@@ -201,11 +204,14 @@ impl Workbench {
                 return rows;
             }
             FontPickerTarget::AiAddChannel => {
+                let dark = self.p().dark;
                 let mut rows = Vec::new();
                 let proto_label = |p: AiProtocol| match p {
-                    AiProtocol::OpenAiCompat => "OpenAI SSE",
-                    AiProtocol::Anthropic => "Anthropic",
+                    AiProtocol::OpenAiCompat => "/chat/completions",
+                    AiProtocol::OpenAiResponses => "/responses",
+                    AiProtocol::Anthropic => "/messages",
                     AiProtocol::Gemini => "Gemini",
+                    AiProtocol::LocalCli => "CLI",
                 };
                 let cloud: Vec<_> = AI_PRESETS
                     .iter()
@@ -216,12 +222,42 @@ impl Workbench {
                     })
                     .collect();
                 if !cloud.is_empty() {
-                    rows.push(FontMenuRow::Section(t.set_ai_cloud_providers.into()));
+                    rows.push(FontMenuRow::Section(t.set_ai_cloud_providers.into(), None));
                     for preset in cloud {
                         let lbl = t.ai_preset_label(preset.id);
                         rows.push(FontMenuRow::Item(FontOptionItem {
                             label: lbl.into(),
-                            hint: Some(proto_label(preset.protocol).into()),
+                            hint: None,
+                            icon: Some((
+                                preset.id.icon_name(),
+                                super::assets::ai_preset_icon_color(preset.id, dark),
+                            )),
+                            preview_font: None,
+                            selected: false,
+                            action: FontOptionAction::AiAddChannel(preset.id),
+                        }));
+                    }
+                }
+                let cli_presets: Vec<_> = AI_PRESETS
+                    .iter()
+                    .filter(|p| p.id.is_local_cli())
+                    .filter(|p| {
+                        let lbl = t.ai_preset_label(p.id);
+                        matches_query(lbl, "cli")
+                    })
+                    .collect();
+                if !cli_presets.is_empty() {
+                    rows.push(FontMenuRow::Section(t.set_ai_cli_providers.into(), None));
+                    for preset in cli_presets {
+                        let lbl = t.ai_preset_label(preset.id);
+                        let cmd = preset.id.default_cli_command().unwrap_or("cli");
+                        rows.push(FontMenuRow::Item(FontOptionItem {
+                            label: lbl.into(),
+                            hint: Some(cmd.into()),
+                            icon: Some((
+                                preset.id.icon_name(),
+                                super::assets::ai_preset_icon_color(preset.id, dark),
+                            )),
                             preview_font: None,
                             selected: false,
                             action: FontOptionAction::AiAddChannel(preset.id),
@@ -230,19 +266,23 @@ impl Workbench {
                 }
                 let local: Vec<_> = AI_PRESETS
                     .iter()
-                    .filter(|p| !p.requires_api_key)
+                    .filter(|p| !p.requires_api_key && !p.id.is_local_cli())
                     .filter(|p| {
                         let lbl = t.ai_preset_label(p.id);
                         matches_query(lbl, proto_label(p.protocol))
                     })
                     .collect();
                 if !local.is_empty() {
-                    rows.push(FontMenuRow::Section(t.set_ai_local_custom.into()));
+                    rows.push(FontMenuRow::Section(t.set_ai_local_custom.into(), None));
                     for preset in local {
                         let lbl = t.ai_preset_label(preset.id);
                         rows.push(FontMenuRow::Item(FontOptionItem {
                             label: lbl.into(),
-                            hint: Some(proto_label(preset.protocol).into()),
+                            hint: None,
+                            icon: Some((
+                                preset.id.icon_name(),
+                                super::assets::ai_preset_icon_color(preset.id, dark),
+                            )),
                             preview_font: None,
                             selected: false,
                             action: FontOptionAction::AiAddChannel(preset.id),
@@ -252,6 +292,7 @@ impl Workbench {
                 return rows;
             }
             FontPickerTarget::AiPrimaryModel | FontPickerTarget::AiFastModel => {
+                let dark = self.p().dark;
                 let is_fast = target == FontPickerTarget::AiFastModel;
                 let (cur_ch, cur_model): (String, String) = if is_fast {
                     self.prefs
@@ -274,6 +315,7 @@ impl Workbench {
                         rows.push(FontMenuRow::Item(FontOptionItem {
                             label: lbl.into(),
                             hint: None,
+                            icon: None,
                             preview_font: None,
                             selected: cur_model.is_empty(),
                             action: FontOptionAction::AiFastModel(String::new(), String::new()),
@@ -297,18 +339,29 @@ impl Workbench {
                         continue;
                     }
                     any_models = true;
+                    let ch_icon = Some((
+                        ch.preset.icon_name(),
+                        super::assets::ai_preset_icon_color(ch.preset, dark),
+                    ));
                     let proto = ch.protocol.short_label();
                     let section_label: SharedString = if ch_name.eq_ignore_ascii_case(proto) {
                         ch_name.to_owned().into()
                     } else {
                         format!("{ch_name} · {proto}").into()
                     };
-                    rows.push(FontMenuRow::Section(section_label));
+                    rows.push(FontMenuRow::Section(section_label, ch_icon));
                     for m in matched {
                         let is_sel = cur_ch == ch.id && cur_model == *m;
+                        let display_m: SharedString =
+                            if ch.is_local_cli() && crate::ai::is_cli_default_model(m) {
+                                t.set_ai_cli_default_model.into()
+                            } else {
+                                m.clone().into()
+                            };
                         rows.push(FontMenuRow::Item(FontOptionItem {
-                            label: m.clone().into(),
+                            label: display_m,
                             hint: None,
+                            icon: ch_icon,
                             preview_font: None,
                             selected: is_sel,
                             action: if is_fast {
@@ -329,9 +382,14 @@ impl Workbench {
                         .or_else(|| self.prefs.ai.channels.iter().find(|c| c.enabled))
                         .or_else(|| self.prefs.ai.channels.first());
                     if let Some(ch) = target_ch {
+                        let ch_icon = Some((
+                            ch.preset.icon_name(),
+                            super::assets::ai_preset_icon_color(ch.preset, dark),
+                        ));
                         rows.push(FontMenuRow::Item(FontOptionItem {
                             label: t.set_ai_use_custom_model(&raw_query).into(),
                             hint: Some(ch.display_name().to_owned().into()),
+                            icon: ch_icon,
                             preview_font: None,
                             selected: false,
                             action: if is_fast {
@@ -368,6 +426,7 @@ impl Workbench {
                     rows.push(FontMenuRow::Item(FontOptionItem {
                         label: lbl.into(),
                         hint: Some(def.clone()),
+                        icon: None,
                         preview_font: Some(def),
                         selected: self.prefs.ui_font.is_empty(),
                         action: FontOptionAction::Ui(String::new()),
@@ -393,6 +452,7 @@ impl Workbench {
                         rows.push(FontMenuRow::Item(FontOptionItem {
                             label: lbl.into(),
                             hint: Some(fam.clone()),
+                            icon: None,
                             preview_font: Some(fam),
                             selected: self.prefs.prose_font_family.is_empty()
                                 && self.prefs.prose_font == preset,
@@ -408,6 +468,7 @@ impl Workbench {
                     rows.push(FontMenuRow::Item(FontOptionItem {
                         label: lbl.into(),
                         hint: Some(def.clone()),
+                        icon: None,
                         preview_font: Some(def),
                         selected: self.prefs.code_font_family.is_empty(),
                         action: FontOptionAction::Code(String::new()),
@@ -436,12 +497,13 @@ impl Workbench {
             .filter(|name| query.is_empty() || name.to_lowercase().contains(&query))
             .collect();
         if !matched_curated.is_empty() {
-            rows.push(FontMenuRow::Section(t.set_font_recommended.into()));
+            rows.push(FontMenuRow::Section(t.set_font_recommended.into(), None));
             for name in matched_curated {
                 let owned = name.to_owned();
                 rows.push(FontMenuRow::Item(FontOptionItem {
                     label: owned.clone().into(),
                     hint: None,
+                    icon: None,
                     preview_font: Some(owned.clone().into()),
                     selected: is_selected(name),
                     action: make_action(owned),
@@ -462,11 +524,13 @@ impl Workbench {
         if !remaining.is_empty() {
             rows.push(FontMenuRow::Section(
                 t.set_all_system_fonts(all_installed.len()).into(),
+                None,
             ));
             for name in remaining.into_iter().take(cap) {
                 rows.push(FontMenuRow::Item(FontOptionItem {
                     label: name.clone().into(),
                     hint: None,
+                    icon: None,
                     preview_font: Some(name.clone().into()),
                     selected: is_selected(name),
                     action: make_action(name.clone()),
@@ -2491,6 +2555,27 @@ impl Workbench {
                                                     .min_w_0()
                                                     .child(
                                                         div()
+                                                            .flex_shrink_0()
+                                                            .flex()
+                                                            .items_center()
+                                                            .text_color(rgb(
+                                                                super::assets::ai_preset_icon_color(
+                                                                    ch.preset,
+                                                                    fp.dark,
+                                                                )
+                                                                .unwrap_or(if ch.enabled {
+                                                                    fp.ink
+                                                                } else {
+                                                                    fp.muted
+                                                                }),
+                                                            ))
+                                                            .child(
+                                                                icon(ch.preset.icon_name())
+                                                                    .with_size(px(15.)),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        div()
                                                             .text_size(px(13.))
                                                             .font_weight(if is_expanded {
                                                                 FontWeight::MEDIUM
@@ -2592,7 +2677,12 @@ impl Workbench {
                                 .filter(|(id, _, _)| id == &ch.id)
                                 .map(|(_, ok, msg)| (*ok, msg.clone()));
 
-                            let expanded_body = div()
+                            let is_custom_preset = ch.preset == AiProviderPresetId::Custom;
+                            let is_cli_channel = ch.is_local_cli();
+                            let cli_detected_path = is_cli_channel
+                                .then(|| crate::ai::detect_cli_binary(ch.effective_cli_command()));
+
+                            let mut expanded_body = div()
                                 .w_full()
                                 .px(px(14.))
                                 .py(px(12.))
@@ -2604,79 +2694,44 @@ impl Workbench {
                                 .flex()
                                 .flex_col()
                                 .gap(px(12.))
-                                // 1. Name + Protocol
+                                // 1. Name
                                 .child(
                                     div()
+                                        .id("ai-channel-name-block")
                                         .w_full()
-                                        .flex()
-                                        .items_start()
-                                        .gap(px(10.))
-                                        .child(
-                                            div()
-                                                .id("ai-channel-name-block")
-                                                .flex_1()
-                                                .min_w_0()
-                                                .child(field_block(
-                                                    t.set_ai_channel_name,
-                                                    None,
-                                                    UiTextField::new(
-                                                        "ai-channel-name-field",
-                                                        &self.ai_channel_name,
-                                                        fp,
-                                                    )
-                                                    .height(32.)
-                                                    .recessed()
-                                                    .aria_label(t.set_ai_channel_name)
-                                                    .into_any_element(),
-                                                )),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .flex()
-                                                .flex_col()
-                                                .gap(px(5.))
-                                                .child(
-                                                    div()
-                                                        .text_size(px(12.))
-                                                        .text_color(rgb(fp.ink))
-                                                        .child(t.set_ai_channel_protocol),
-                                                )
-                                                .child(
-                                                    div().h(px(32.)).flex().items_center().child(
-                                                        UiSegmented::render(
-                                                            "ai-channel-protocol",
-                                                            &[
-                                                                (
-                                                                    "OpenAI",
-                                                                    AiProtocol::OpenAiCompat,
-                                                                ),
-                                                                (
-                                                                    "Anthropic",
-                                                                    AiProtocol::Anthropic,
-                                                                ),
-                                                                ("Gemini", AiProtocol::Gemini),
-                                                            ],
-                                                            ch.protocol,
-                                                            fp,
-                                                            move |s, proto, _, c| {
-                                                                s.set_ai_channel_protocol(
-                                                                    proto_ch_id.clone(),
-                                                                    proto,
-                                                                    c,
-                                                                );
-                                                            },
-                                                            window,
-                                                            cx,
-                                                        ),
-                                                    ),
-                                                ),
+                                        .child(field_block(
+                                            t.set_ai_channel_name,
+                                            None,
+                                            UiTextField::new(
+                                                "ai-channel-name-field",
+                                                &self.ai_channel_name,
+                                                fp,
+                                            )
+                                            .height(32.)
+                                            .recessed()
+                                            .aria_label(t.set_ai_channel_name)
+                                            .into_any_element(),
+                                        )),
+                                );
+
+                            if is_cli_channel {
+                                // 2. Local CLI Command Path (Optional) + Detection Status
+                                let (det_ok, det_label): (bool, SharedString) =
+                                    match cli_detected_path.flatten() {
+                                        Some(path) => (
+                                            true,
+                                            format!(
+                                                "{}: {}",
+                                                t.set_ai_cli_detected,
+                                                path.display()
+                                            )
+                                            .into(),
                                         ),
-                                )
-                                // 2. Base URL
-                                .child(
+                                        None => (false, t.set_ai_cli_not_found.into()),
+                                    };
+                                expanded_body = expanded_body.child(
                                     div()
-                                        .id("ai-base-url-block")
+                                        .id("ai-cli-cmd-block")
                                         .w_full()
                                         .flex()
                                         .flex_col()
@@ -2690,7 +2745,7 @@ impl Workbench {
                                                     div()
                                                         .text_size(px(12.))
                                                         .text_color(rgb(fp.ink))
-                                                        .child(t.set_ai_base_url),
+                                                        .child(t.set_ai_cli_cmd),
                                                 )
                                                 .when(has_custom_url, |d| {
                                                     d.child(
@@ -2720,65 +2775,225 @@ impl Workbench {
                                             .height(34.)
                                             .clearable()
                                             .recessed()
-                                            .aria_label(t.set_ai_base_url),
-                                        ),
-                                )
-                                // 3. API Key
-                                .child(
-                                    div().id("ai-api-key-block").child(field_block(
-                                        "API Key",
-                                        Some(key_hint),
-                                        UiTextField::new("ai-api-key-field", &self.ai_api_key, fp)
+                                            .aria_label(t.set_ai_cli_cmd),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.))
+                                                .text_color(Hsla {
+                                                    a: 0.78,
+                                                    ..rgb(fp.muted).into()
+                                                })
+                                                .child(t.set_ai_cli_cmd_hint),
+                                        )
+                                        .child({
+                                            let status_color = if det_ok {
+                                                if fp.dark { 0x34D399 } else { 0x15803D }
+                                            } else if fp.dark {
+                                                0xFBBF24
+                                            } else {
+                                                0xB45309
+                                            };
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(5.))
+                                                .text_size(px(11.))
+                                                .text_color(rgb(status_color))
+                                                .when(det_ok, |d| {
+                                                    d.child(
+                                                        div()
+                                                            .flex_shrink_0()
+                                                            .flex()
+                                                            .items_center()
+                                                            .child(
+                                                                icon("check").with_size(px(12.)),
+                                                            ),
+                                                    )
+                                                })
+                                                .child(div().min_w_0().truncate().child(det_label))
+                                        }),
+                                );
+                            } else {
+                                // 2. Base URL
+                                expanded_body = expanded_body
+                                    .child(
+                                        div()
+                                            .id("ai-base-url-block")
+                                            .w_full()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(5.))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.))
+                                                            .text_color(rgb(fp.ink))
+                                                            .child(t.set_ai_base_url),
+                                                    )
+                                                    .when(has_custom_url, |d| {
+                                                        d.child(
+                                                            UiButton::new(
+                                                                "ai-reset-url",
+                                                                t.set_ai_reset_base_url,
+                                                                fp,
+                                                            )
+                                                            .scale(ButtonScale::Sm)
+                                                            .tone(ButtonTone::Ghost)
+                                                            .on_click(cx.listener(
+                                                                move |s, _, w, c| {
+                                                                    s.reset_ai_channel_base_url(
+                                                                        reset_url_ch_id.clone(),
+                                                                        w,
+                                                                        c,
+                                                                    );
+                                                                },
+                                                            )),
+                                                        )
+                                                    }),
+                                            )
+                                            .child(
+                                                UiTextField::new(
+                                                    "ai-base-url-field",
+                                                    &self.ai_base_url,
+                                                    fp,
+                                                )
+                                                .height(34.)
+                                                .clearable()
+                                                .recessed()
+                                                .aria_label(t.set_ai_base_url),
+                                            ),
+                                    )
+                                    // 3. API Key
+                                    .child(
+                                        div().id("ai-api-key-block").child(field_block(
+                                            "API Key",
+                                            Some(key_hint),
+                                            UiTextField::new(
+                                                "ai-api-key-field",
+                                                &self.ai_api_key,
+                                                fp,
+                                            )
                                             .height(34.)
                                             .mask_toggle()
                                             .recessed()
                                             .aria_label("AI API Key")
                                             .into_any_element(),
-                                    )),
-                                )
-                                // 4. Test Connection button
-                                .child(
-                                    div().flex().items_center().gap(px(8.)).child(
-                                        UiButton::new(
-                                            "ai-probe-btn",
-                                            if is_probing_this {
-                                                t.set_ai_testing
-                                            } else {
-                                                t.set_ai_test_btn
-                                            },
-                                            fp,
+                                        )),
+                                    )
+                                    // 3b. Endpoint Path Selector (ONLY for Custom channels)
+                                    .when(is_custom_preset, |d| {
+                                        let preview_url = format!(
+                                            "POST {}",
+                                            ch.protocol
+                                                .preview_endpoint_url(ch.effective_base_url())
+                                        );
+                                        d.child(
+                                            div()
+                                                .id("ai-channel-protocol-block")
+                                                .w_full()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(5.))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(12.))
+                                                        .text_color(rgb(fp.ink))
+                                                        .child(t.set_ai_channel_protocol),
+                                                )
+                                                .child(div().w_full().flex().items_center().child(
+                                                    UiSegmented::render(
+                                                        "ai-channel-protocol",
+                                                        &[
+                                                            (
+                                                                "/chat/completions",
+                                                                AiProtocol::OpenAiCompat,
+                                                            ),
+                                                            (
+                                                                "/responses",
+                                                                AiProtocol::OpenAiResponses,
+                                                            ),
+                                                            ("/messages", AiProtocol::Anthropic),
+                                                            ("Gemini", AiProtocol::Gemini),
+                                                        ],
+                                                        ch.protocol,
+                                                        fp,
+                                                        move |s, proto, _, c| {
+                                                            s.set_ai_channel_protocol(
+                                                                proto_ch_id.clone(),
+                                                                proto,
+                                                                c,
+                                                            );
+                                                        },
+                                                        window,
+                                                        cx,
+                                                    ),
+                                                ))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.))
+                                                        .font_family(resolve_code_font(
+                                                            &self.prefs.code_font_family,
+                                                            cx,
+                                                        ))
+                                                        .text_color(Hsla {
+                                                            a: 0.72,
+                                                            ..rgb(fp.muted).into()
+                                                        })
+                                                        .truncate()
+                                                        .child(preview_url),
+                                                ),
                                         )
-                                        .tone(ButtonTone::Primary)
-                                        .scale(ButtonScale::Md)
-                                        .icon("sparkles")
-                                        .loading(is_probing_this)
-                                        .on_click(
-                                            cx.listener(move |s, _, _, c| {
-                                                s.probe_ai_channel(probe_ch_id.clone(), c);
-                                            }),
-                                        ),
-                                    ),
-                                )
-                                .when_some(probe_notice, |d, (ok, msg)| {
-                                    d.child(
-                                        UiInlineNotice::new(
-                                            "ai-probe-notice",
-                                            if ok {
-                                                FeedbackTone::Success
-                                            } else {
-                                                FeedbackTone::Error
-                                            },
-                                            msg,
-                                            fp,
-                                        )
-                                        .on_dismiss(
-                                            cx.listener(|s, _, _, c| {
-                                                s.ai_probe_status = None;
-                                                c.notify();
-                                            }),
+                                    });
+                            }
+
+                            // 4. Test Connection button
+                            expanded_body =
+                                expanded_body
+                                    .child(
+                                        div().flex().items_center().gap(px(8.)).child(
+                                            UiButton::new(
+                                                "ai-probe-btn",
+                                                if is_probing_this {
+                                                    t.set_ai_testing
+                                                } else {
+                                                    t.set_ai_test_btn
+                                                },
+                                                fp,
+                                            )
+                                            .tone(ButtonTone::Primary)
+                                            .scale(ButtonScale::Md)
+                                            .icon("sparkles")
+                                            .loading(is_probing_this)
+                                            .on_click(
+                                                cx.listener(move |s, _, _, c| {
+                                                    s.probe_ai_channel(probe_ch_id.clone(), c);
+                                                }),
+                                            ),
                                         ),
                                     )
-                                });
+                                    .when_some(probe_notice, |d, (ok, msg)| {
+                                        d.child(
+                                            UiInlineNotice::new(
+                                                "ai-probe-notice",
+                                                if ok {
+                                                    FeedbackTone::Success
+                                                } else {
+                                                    FeedbackTone::Error
+                                                },
+                                                msg,
+                                                fp,
+                                            )
+                                            .on_dismiss(cx.listener(|s, _, _, c| {
+                                                s.ai_probe_status = None;
+                                                c.notify();
+                                            })),
+                                        )
+                                    });
 
                             card = card.child(expanded_body);
                         }
@@ -2787,22 +3002,28 @@ impl Workbench {
                     }
 
                     // ── Cross-Channel Model Binding Triggers ──────────────────────────
-                    let primary_label: SharedString = match &resolved_primary {
-                        Some((ch, m)) if multi_channel => {
-                            format!("{} · {m}", ch.display_name()).into()
+                    let fmt_model = |ch: &crate::preferences::AiChannelConfig, m: &str| -> String {
+                        let m_label = if ch.is_local_cli() && crate::ai::is_cli_default_model(m) {
+                            t.set_ai_cli_default_model
+                        } else {
+                            m
+                        };
+                        if multi_channel {
+                            format!("{} · {m_label}", ch.display_name())
+                        } else {
+                            m_label.to_owned()
                         }
-                        Some((_, m)) => m.clone().into(),
+                    };
+                    let primary_label: SharedString = match &resolved_primary {
+                        Some((ch, m)) => fmt_model(ch, m).into(),
                         None => t.set_ai_select_model_ph().into(),
                     };
                     let fast_label: SharedString = match &resolved_fast {
-                        Some((ch, m)) if multi_channel => {
-                            format!("{} · {m}", ch.display_name()).into()
-                        }
-                        Some((_, m)) => m.clone().into(),
+                        Some((ch, m)) => fmt_model(ch, m).into(),
                         None => t.set_ai_same_as_primary.into(),
                     };
 
-                    let primary_model_trigger = UiSelectTrigger::new(
+                    let mut primary_model_trigger = UiSelectTrigger::new(
                         "ai-primary-model-select",
                         primary_label,
                         self.font_picker == Some(FontPickerTarget::AiPrimaryModel),
@@ -2814,8 +3035,14 @@ impl Workbench {
                     .on_click(cx.listener(|s, _, w, c| {
                         s.toggle_font_picker(FontPickerTarget::AiPrimaryModel, w, c);
                     }));
+                    if let Some((ch, _)) = &resolved_primary {
+                        primary_model_trigger = primary_model_trigger.icon(
+                            ch.preset.icon_name(),
+                            super::assets::ai_preset_icon_color(ch.preset, fp.dark),
+                        );
+                    }
 
-                    let fast_model_trigger = UiSelectTrigger::new(
+                    let mut fast_model_trigger = UiSelectTrigger::new(
                         "ai-fast-model-select",
                         fast_label,
                         self.font_picker == Some(FontPickerTarget::AiFastModel),
@@ -2826,6 +3053,12 @@ impl Workbench {
                     .on_click(cx.listener(|s, _, w, c| {
                         s.toggle_font_picker(FontPickerTarget::AiFastModel, w, c);
                     }));
+                    if let Some((ch, _)) = &resolved_fast {
+                        fast_model_trigger = fast_model_trigger.icon(
+                            ch.preset.icon_name(),
+                            super::assets::ai_preset_icon_color(ch.preset, fp.dark),
+                        );
+                    }
 
                     let temp_bucket: u16 = if ai.temperature_x100 <= 45 {
                         30
@@ -3927,7 +4160,7 @@ impl Workbench {
                 .build_font_menu_rows(target, cx)
                 .into_iter()
                 .map(|row| match row {
-                    FontMenuRow::Section(s) => SelectEntry::Section(s),
+                    FontMenuRow::Section(title, icon) => SelectEntry::Section { title, icon },
                     FontMenuRow::Hint(h) => SelectEntry::Hint(h),
                     FontMenuRow::Item(item) => {
                         let weak_item = weak.clone();
@@ -3950,6 +4183,7 @@ impl Workbench {
                         SelectEntry::Item {
                             label: item.label,
                             hint: item.hint,
+                            icon: item.icon,
                             preview_font: item.preview_font,
                             selected: item.selected,
                             on_select: Rc::new(move |w, c| {

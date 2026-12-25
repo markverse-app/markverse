@@ -2715,6 +2715,8 @@ impl Workbench {
                     continue;
                 }
                 any_rendered = true;
+                let ch_icon = ch.preset.icon_name();
+                let ch_icon_color = super::assets::ai_preset_icon_color(ch.preset, fp.dark);
                 list = list.child(
                     div()
                         .flex_shrink_0()
@@ -2727,11 +2729,27 @@ impl Workbench {
                         .gap(px(6.))
                         .child(
                             div()
-                                .text_size(px(10.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(fp.muted))
-                                .truncate()
-                                .child(ch.display_name().to_owned()),
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.))
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .text_color(rgb(ch_icon_color.unwrap_or(fp.ink)))
+                                        .child(icon(ch_icon).with_size(px(12.5))),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(fp.muted))
+                                        .truncate()
+                                        .child(ch.display_name().to_owned()),
+                                ),
                         )
                         .when(
                             !ch.display_name()
@@ -2759,6 +2777,12 @@ impl Workbench {
                     };
                     let chosen_ch = ch.id.clone();
                     let chosen_model = model_name.clone();
+                    let display_model: String =
+                        if ch.is_local_cli() && crate::ai::is_cli_default_model(&model_name) {
+                            t.set_ai_cli_default_model.to_owned()
+                        } else {
+                            model_name.clone()
+                        };
                     let idx = row_idx;
                     row_idx += 1;
                     list = list.child(
@@ -2801,7 +2825,7 @@ impl Workbench {
                                             } else {
                                                 fp.ink
                                             }))
-                                            .child(model_name),
+                                            .child(display_model),
                                     )
                                     .when(is_selected, |d| {
                                         d.child(
@@ -3255,15 +3279,30 @@ impl Workbench {
                                                     .flex()
                                                     .items_center()
                                                     .gap(px(5.))
-                                                    .child(
+                                                    .child({
+                                                        let (pill_icon, pill_col) = resolved_primary
+                                                            .as_ref()
+                                                            .map(|(ch, _)| {
+                                                                (
+                                                                    ch.preset.icon_name(),
+                                                                    super::assets::ai_preset_icon_color(
+                                                                        ch.preset,
+                                                                        p.dark,
+                                                                    )
+                                                                    .unwrap_or(p.ink),
+                                                                )
+                                                            })
+                                                            .unwrap_or(("sparkles", p.accent));
                                                         div()
                                                             .flex_shrink_0()
-                                                            .text_color(rgb(p.accent))
+                                                            .flex()
+                                                            .items_center()
+                                                            .text_color(rgb(pill_col))
                                                             .child(
-                                                                icon("sparkles")
-                                                                    .with_size(px(11.5)),
-                                                            ),
-                                                    )
+                                                                icon(pill_icon)
+                                                                    .with_size(px(12.)),
+                                                            )
+                                                    })
                                                     .child(
                                                         div()
                                                             .flex_1()
@@ -3272,7 +3311,26 @@ impl Workbench {
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(rgb(p.ink))
                                                             .truncate()
-                                                            .child(active_model.clone()),
+                                                            .child(
+                                                                if resolved_primary
+                                                                    .as_ref()
+                                                                    .is_some_and(|(ch, m)| {
+                                                                        ch.is_local_cli()
+                                                                            && crate::ai::is_cli_default_model(m)
+                                                                    })
+                                                                {
+                                                                    resolved_primary
+                                                                        .as_ref()
+                                                                        .map(|(ch, _)| {
+                                                                            ch.display_name().to_owned()
+                                                                        })
+                                                                        .unwrap_or_else(|| {
+                                                                            active_model.clone()
+                                                                        })
+                                                                } else {
+                                                                    active_model.clone()
+                                                                },
+                                                            ),
                                                     )
                                                     .child(
                                                         div()

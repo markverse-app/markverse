@@ -8,6 +8,7 @@
 //! - Bounded, transparent context assembly in [`context`].
 
 pub mod chat;
+pub mod cli_provider;
 pub mod context;
 pub mod history;
 pub mod inline;
@@ -24,6 +25,7 @@ pub use chat::{
     apply_selected_hunks, compute_line_diff, extract_insertable_markdown, parse_assistant_reply,
     parse_assistant_reply_with_base, strip_think_blocks,
 };
+pub use cli_provider::{CliAiProvider, LocalCliKind, detect_cli_binary, is_cli_default_model};
 pub use context::{ContextBudget, ContextItem, ContextKind, assemble_context_block};
 pub use history::{
     ChatHistoryStore, ChatSessionMeta, HISTORY_SCHEMA, HistoryIndex, MAX_HISTORY_SESSIONS,
@@ -261,21 +263,28 @@ impl AiManager {
     pub fn build_provider_for_channel(
         &self,
         ch: &AiChannelConfig,
-    ) -> Result<HttpAiProvider, AiError> {
+    ) -> Result<Box<dyn AiProvider>, AiError> {
         if !self.prefs.enabled {
             return Err(AiError::Disabled);
         }
+        if ch.is_local_cli() {
+            let kind = LocalCliKind::from_preset(ch.preset).unwrap_or(LocalCliKind::Claude);
+            return Ok(Box::new(CliAiProvider {
+                kind,
+                command: ch.base_url.clone(),
+            }));
+        }
         let key_name = ai_api_key_secret_name(&ch.id);
         let api_key = self.secrets.get(&key_name).map_err(AiError::Config)?;
-        Ok(HttpAiProvider {
+        Ok(Box::new(HttpAiProvider {
             protocol: ch.protocol,
             base_url: ch.effective_base_url().to_owned(),
             api_key,
             requires_api_key: ch.requires_api_key(),
-        })
+        }))
     }
 
-    pub fn build_provider(&self) -> Result<HttpAiProvider, AiError> {
+    pub fn build_provider(&self) -> Result<Box<dyn AiProvider>, AiError> {
         let (ch, _) = self.prefs.resolved_primary().ok_or_else(|| {
             AiError::Config("请先在「设置 → AI 助手」中配置至少一个 AI 渠道".into())
         })?;

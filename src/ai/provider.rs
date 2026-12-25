@@ -155,8 +155,10 @@ impl HttpAiProvider {
             .filter(|k| !k.is_empty());
 
         let (url, mut headers) = match self.protocol {
-            AiProtocol::OpenAiCompat => {
-                let root = base.trim_end_matches("/chat/completions");
+            AiProtocol::OpenAiCompat | AiProtocol::OpenAiResponses => {
+                let root = base
+                    .trim_end_matches("/chat/completions")
+                    .trim_end_matches("/responses");
                 let mut h = vec![
                     ("Accept".into(), "application/json".into()),
                     ("X-Title".into(), AI_CLIENT_NAME.into()),
@@ -186,6 +188,11 @@ impl HttpAiProvider {
                 }
                 (format!("{base}/models?pageSize=100"), h)
             }
+            AiProtocol::LocalCli => {
+                return Err(AiError::Config(
+                    "Local CLI channel does not use HTTP /models requests".into(),
+                ));
+            }
         };
         headers.push(("User-Agent".into(), AI_USER_AGENT.into()));
         Ok(PreparedRequest {
@@ -207,8 +214,12 @@ impl HttpAiProvider {
 
         match self.protocol {
             AiProtocol::OpenAiCompat => Ok(build_openai_request(base, key, req)),
+            AiProtocol::OpenAiResponses => Ok(build_openai_responses_request(base, key, req)),
             AiProtocol::Anthropic => Ok(build_anthropic_request(base, key, req)),
             AiProtocol::Gemini => Ok(build_gemini_request(base, key, req)),
+            AiProtocol::LocalCli => Err(AiError::Config(
+                "Local CLI channel does not use HTTP streaming".into(),
+            )),
         }
     }
 }
@@ -217,8 +228,10 @@ impl AiProvider for HttpAiProvider {
     fn protocol_name(&self) -> &'static str {
         match self.protocol {
             AiProtocol::OpenAiCompat => "openai-compat",
+            AiProtocol::OpenAiResponses => "openai-responses",
             AiProtocol::Anthropic => "anthropic",
             AiProtocol::Gemini => "gemini",
+            AiProtocol::LocalCli => "local-cli",
         }
     }
 
@@ -266,6 +279,58 @@ impl AiProvider for HttpAiProvider {
             ))
         }
     }
+}
+
+/// Build an OpenAI Responses API streaming request (`POST /responses`).
+pub fn build_openai_responses_request(
+    base_url: &str,
+    api_key: Option<&str>,
+    req: &ChatRequest,
+) -> PreparedRequest {
+    let url = if base_url.ends_with("/responses") {
+        base_url.to_owned()
+    } else {
+        format!("{base_url}/responses")
+    };
+    let mut input = Vec::with_capacity(req.messages.len());
+    for m in &req.messages {
+        input.push(json!({
+            "role": match m.role {
+                ChatRole::System => "developer",
+                ChatRole::User => "user",
+                ChatRole::Assistant => "assistant",
+            },
+            "content": m.content,
+        }));
+    }
+    let mut body = json!({
+        "model": req.model.trim(),
+        "input": input,
+        "stream": true,
+    });
+    if let Some(sys) = req
+        .system_prompt
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        body["instructions"] = json!(sys);
+    }
+    if let Some(t) = req.temperature {
+        body["temperature"] = json!(t.clamp(0.0, 2.0));
+    }
+    if let Some(max) = req.max_tokens {
+        body["max_output_tokens"] = json!(max);
+    }
+    let mut headers = vec![
+        ("Content-Type".into(), "application/json".into()),
+        ("Accept".into(), "text/event-stream".into()),
+        ("User-Agent".into(), AI_USER_AGENT.into()),
+        ("X-Title".into(), AI_CLIENT_NAME.into()),
+    ];
+    if let Some(k) = api_key {
+        headers.push(("Authorization".into(), format!("Bearer {k}")));
+    }
+    PreparedRequest { url, headers, body }
 }
 
 /// Build an OpenAI Chat Completions streaming request (also used by DeepSeek, Qwen, Kimi, OpenRouter, Ollama).
@@ -519,6 +584,61 @@ pub fn parse_protocol_sse_frame(
             }
             Ok(true)
         }
+        AiProtocol::OpenAiResponses => {
+            let ev_type = val
+                .get("type")
+                .and_then(Value::as_str)
+                .or(frame.event.as_deref())
+                .unwrap_or("");
+            match ev_type {
+                "response.output_text.delta" => {
+                    if let Some(text) = val.get("delta").and_then(Value::as_str)
+                        && !text.is_empty()
+                    {
+                        on_event(StreamEvent::Delta(text.to_owned()));
+                    }
+                }
+                "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
+                    if let Some(text) = val.get("delta").and_then(Value::as_str)
+                        && !text.is_empty()
+                    {
+                        on_event(StreamEvent::ReasoningDelta(text.to_owned()));
+                    }
+                }
+                "response.completed" => {
+                    if let Some(u) = val.pointer("/response/usage") {
+                        if let Some(i) = u.get("input_tokens").and_then(Value::as_u64) {
+                            usage.input_tokens = i;
+                        }
+                        if let Some(o) = u.get("output_tokens").and_then(Value::as_u64) {
+                            usage.output_tokens = o;
+                        }
+                        if let Some(c) = u
+                            .pointer("/input_tokens_details/cached_tokens")
+                            .and_then(Value::as_u64)
+                        {
+                            usage.cached_input_tokens = c;
+                        }
+                        if let Some(r) = u
+                            .pointer("/output_tokens_details/reasoning_tokens")
+                            .and_then(Value::as_u64)
+                        {
+                            usage.reasoning_tokens = r;
+                        }
+                    }
+                    return Ok(false);
+                }
+                "response.failed" => {
+                    let msg = val
+                        .pointer("/response/error/message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Responses API 请求失败");
+                    return Err(AiError::Api(redact_secrets(msg)));
+                }
+                _ => {}
+            }
+            Ok(true)
+        }
         AiProtocol::Anthropic => {
             let kind = frame
                 .event
@@ -632,6 +752,7 @@ pub fn parse_protocol_sse_frame(
             }
             Ok(true)
         }
+        AiProtocol::LocalCli => Ok(true),
     }
 }
 
@@ -725,7 +846,7 @@ pub fn parse_models_list_response(
 
     let mut models: Vec<String> = Vec::new();
     match protocol {
-        AiProtocol::OpenAiCompat | AiProtocol::Anthropic => {
+        AiProtocol::OpenAiCompat | AiProtocol::OpenAiResponses | AiProtocol::Anthropic => {
             if let Some(arr) = val
                 .get("data")
                 .and_then(Value::as_array)
@@ -769,6 +890,7 @@ pub fn parse_models_list_response(
                 }
             }
         }
+        AiProtocol::LocalCli => {}
     }
 
     models.sort();
@@ -1451,5 +1573,52 @@ mod tests {
         let (local_proxy, allow_fallback) = resolve_ai_proxy("http://127.0.0.1:3425/v1/models");
         assert!(local_proxy.is_none());
         assert!(!allow_fallback);
+    }
+
+    #[test]
+    fn openai_responses_request_and_sse_decoding() {
+        let req = ChatRequest {
+            model: "gpt-5.4".into(),
+            messages: vec![ChatMessage::user("Hi")],
+            system_prompt: Some("Be brief.".into()),
+            temperature: Some(0.2),
+            max_tokens: Some(128),
+        };
+        let prep =
+            build_openai_responses_request("https://api.openai.com/v1", Some("sk-test"), &req);
+        assert_eq!(prep.url, "https://api.openai.com/v1/responses");
+        assert_eq!(prep.body["instructions"], "Be brief.");
+        assert_eq!(prep.body["max_output_tokens"], 128);
+
+        let sse = concat!(
+            "event: response.reasoning_summary_text.delta\n",
+            "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"think\"}\n\n",
+            "event: response.output_text.delta\n",
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello \"}\n\n",
+            "event: response.output_text.delta\n",
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Responses\"}\n\n",
+            "event: response.completed\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":14,\"output_tokens\":7,\"input_tokens_details\":{\"cached_tokens\":3}}}}\n\n",
+        );
+        let mut cursor = std::io::Cursor::new(sse.as_bytes());
+        let abort = AbortHandle::new();
+        let mut text = String::new();
+        let mut reasoning = String::new();
+        let usage = decode_protocol_sse_stream(
+            AiProtocol::OpenAiResponses,
+            &mut cursor,
+            &abort,
+            &mut |ev| match ev {
+                StreamEvent::Delta(s) => text.push_str(&s),
+                StreamEvent::ReasoningDelta(s) => reasoning.push_str(&s),
+                StreamEvent::Done(_) => {}
+            },
+        )
+        .unwrap();
+        assert_eq!(reasoning, "think");
+        assert_eq!(text, "Hello Responses");
+        assert_eq!(usage.input_tokens, 14);
+        assert_eq!(usage.output_tokens, 7);
+        assert_eq!(usage.cached_input_tokens, 3);
     }
 }
