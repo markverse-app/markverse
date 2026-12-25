@@ -826,7 +826,19 @@ pub(super) fn render_block_node(
                 );
             }
 
-            let soft_wrap = raw_kind.is_some();
+            let soft_wrap = raw_kind.is_some() || writer.code_soft_wrap;
+            let wrap_gutter_w = if raw_kind.is_none() {
+                if line_count >= 100 { px(38.) } else { px(32.) }
+            } else {
+                px(0.)
+            };
+            let wrap_label = match writer.language {
+                crate::preferences::UiLanguage::ZhCn => "自动换行",
+                crate::preferences::UiLanguage::ZhTw => "自動換行",
+                crate::preferences::UiLanguage::Ja => "折り返し",
+                crate::preferences::UiLanguage::Ko => "줄바꿈",
+                crate::preferences::UiLanguage::En => "Wrap",
+            };
             let code_group = SharedString::from(format!("code-card-{block_id}"));
             let sel_head = writer.prose.selection().head();
             let caret_in_code = sel_head >= content_start && sel_head <= content_end;
@@ -901,6 +913,28 @@ pub(super) fn render_block_node(
                                 .gap(px(2.))
                                 .opacity(if show_code_actions { 1. } else { 0. })
                                 .group_hover(code_group, |s| s.opacity(1.))
+                                .when(raw_kind.is_none(), |d| {
+                                    d.child(
+                                        Button::new(("wrap-code", block_id))
+                                            .cursor_pointer()
+                                            .ghost()
+                                            .h(px(24.))
+                                            .px(px(7.))
+                                            .rounded(px(5.))
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(if writer.code_soft_wrap {
+                                                p.accent
+                                            } else {
+                                                p.muted
+                                            }))
+                                            .label(wrap_label)
+                                            .on_click(cx.listener(move |s, _, w, c| {
+                                                s.code_soft_wrap = !s.code_soft_wrap;
+                                                c.notify();
+                                                s.focus(w, c);
+                                            })),
+                                    )
+                                })
                                 .child(
                                     Button::new(("copy-code", block_id))
                                         .cursor_pointer()
@@ -985,7 +1019,7 @@ pub(super) fn render_block_node(
                                     is_code: true,
                                     tabular_numerals: true,
                                     soft_wrap: true,
-                                    gutter_width: px(0.),
+                                    gutter_width: wrap_gutter_w,
                                     dimmed,
                                     align: TextAlign::Left,
                                     text_color: rgb(p.ink).into(),

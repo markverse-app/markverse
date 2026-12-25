@@ -578,7 +578,7 @@ impl Element for TextBlockElement {
         &mut self,
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
-        _bounds: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _: &mut Self::RequestLayoutState,
         segs: &mut Vec<ShapedSegment>,
         window: &mut Window,
@@ -840,6 +840,46 @@ impl Element for TextBlockElement {
                         border,
                         window,
                     );
+                }
+            }
+        }
+
+        // 2b. Paint aligned line numbers in the left gutter for soft-wrapped code blocks so
+        // logical line numbers stay pinned to the first visual row of each wrapped line.
+        if self.is_code && self.gutter_width > px(0.) {
+            let num_size = self.font_size * crate::typography::CODE_LINE_NUMBER_SCALE;
+            let mut num_font = font(
+                gpui_kit::component::ActiveTheme::theme(cx)
+                    .mono_font_family
+                    .clone(),
+            );
+            num_font.features = crate::desktop::theme::tabular_numerals_features();
+            let num_color = Hsla {
+                a: if self.dimmed { 0.14 } else { 0.36 },
+                ..rgb(p.muted).into()
+            };
+            let right_edge = bounds.origin.x + self.gutter_width - px(10.);
+            let y_pad = (self.line_height - num_size * 1.25).max(px(0.)) / 2.;
+            for (idx, seg) in segs.iter().enumerate() {
+                let label: SharedString = format!("{}", idx + 1).into();
+                let run = TextRun {
+                    len: label.len(),
+                    font: num_font.clone(),
+                    color: num_color,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                if let Ok(lines) =
+                    window
+                        .text_system()
+                        .shape_text(label, num_size, &[run], None, None)
+                    && let Some(shaped) = lines.into_iter().next()
+                {
+                    let w = shaped.size(self.line_height).width;
+                    let origin = point((right_edge - w).max(bounds.origin.x), seg.origin.y + y_pad);
+                    let _ =
+                        shaped.paint(origin, self.line_height, TextAlign::Left, None, window, cx);
                 }
             }
         }
