@@ -231,8 +231,13 @@ impl Workbench {
             ("divider", t.insert_hr, "---", CommandAction::InsertBlock(9)),
             ("file", t.dlg_copy_file, "", CommandAction::CopyFile),
             ("copy", t.copy_as_html, "", CommandAction::CopyAsHtml),
-            ("read", t.cmd_export_pdf, "", CommandAction::ExportPdf),
-            ("file", t.cmd_export_docx, "", CommandAction::ExportDocx),
+            ("export-pdf", t.cmd_export_pdf, "", CommandAction::ExportPdf),
+            (
+                "export-word",
+                t.cmd_export_docx,
+                "",
+                CommandAction::ExportDocx,
+            ),
             ("image", t.cmd_export_image, "", CommandAction::ExportImage),
             (
                 "read",
@@ -241,7 +246,7 @@ impl Workbench {
                 CommandAction::PrintDocument,
             ),
             (
-                "read",
+                "export-html",
                 t.export_themed_html,
                 if mac { "⇧⌘E" } else { "Ctrl+Shift+E" },
                 CommandAction::ExportHtml,

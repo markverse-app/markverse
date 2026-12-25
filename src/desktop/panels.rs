@@ -1051,7 +1051,7 @@ impl Workbench {
                                     .child(
                                         UiMenuRow::new("submenu-export-pdf", t.menu_export_pdf, p)
                                             .compact()
-                                            .icon("file")
+                                            .icon("export-pdf")
                                             .on_click(
                                                 cx.listener(|s, _, w, c| s.open_export_pdf(w, c)),
                                             ),
@@ -1063,7 +1063,7 @@ impl Workbench {
                                             p,
                                         )
                                         .compact()
-                                        .icon("file")
+                                        .icon("export-word")
                                         .on_click(cx.listener(|s, _, w, c| s.export_docx(w, c))),
                                     )
                                     .child(
@@ -1083,7 +1083,7 @@ impl Workbench {
                                             p,
                                         )
                                         .compact()
-                                        .icon("read")
+                                        .icon("export-html")
                                         .shortcut(platform::shift_shortcut("E"))
                                         .on_click(cx.listener(|s, _, w, c| s.export_html(w, c))),
                                     ),
