@@ -298,7 +298,8 @@ pub struct Writer {
     pub(in crate::desktop) caret_downstream: bool,
     last_typing: Option<(std::time::Instant, u64, usize)>,
     pub(in crate::desktop) copied_code: Option<(usize, std::time::Instant)>,
-    pub(in crate::desktop) code_soft_wrap: bool,
+    /// Per-block opt-out set for code blocks toggled to horizontal scroll (default = soft-wrap).
+    pub(in crate::desktop) unwrapped_code_blocks: std::collections::HashSet<usize>,
     pub(in crate::desktop) copied_badge: Option<(SharedString, std::time::Instant)>,
     pub(in crate::desktop) highlights: crate::desktop::highlight::Highlights,
     _blink: Task<()>,
@@ -441,7 +442,7 @@ impl Writer {
             caret_downstream: true,
             last_typing: None,
             copied_code: None,
-            code_soft_wrap: true,
+            unwrapped_code_blocks: std::collections::HashSet::new(),
             copied_badge: None,
             highlights: Default::default(),
             _blink: blink,

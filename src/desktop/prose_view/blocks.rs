@@ -826,7 +826,8 @@ pub(super) fn render_block_node(
                 );
             }
 
-            let soft_wrap = raw_kind.is_some() || writer.code_soft_wrap;
+            let block_soft_wrap = !writer.unwrapped_code_blocks.contains(&block_id);
+            let soft_wrap = raw_kind.is_some() || block_soft_wrap;
             let wrap_gutter_w = if raw_kind.is_none() {
                 if line_count >= 100 { px(38.) } else { px(32.) }
             } else {
@@ -922,14 +923,16 @@ pub(super) fn render_block_node(
                                             .px(px(7.))
                                             .rounded(px(5.))
                                             .text_size(px(11.5))
-                                            .text_color(rgb(if writer.code_soft_wrap {
+                                            .text_color(rgb(if block_soft_wrap {
                                                 p.accent
                                             } else {
                                                 p.muted
                                             }))
                                             .label(wrap_label)
                                             .on_click(cx.listener(move |s, _, w, c| {
-                                                s.code_soft_wrap = !s.code_soft_wrap;
+                                                if !s.unwrapped_code_blocks.remove(&block_id) {
+                                                    s.unwrapped_code_blocks.insert(block_id);
+                                                }
                                                 c.notify();
                                                 s.focus(w, c);
                                             })),
