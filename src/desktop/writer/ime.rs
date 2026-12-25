@@ -262,10 +262,11 @@ impl EntityInputHandler for Writer {
     fn bounds_for_range(
         &mut self,
         range: Range<usize>,
-        _: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
+        let fallback = || Bounds::new(bounds.origin, size(px(1.5), px(22.)));
         if self.is_prose_mode() {
             let target = if let Some((start, end, _)) = self.prose.active_textblock_snapshot() {
                 if let Some(pre) = self.prose.preedit() {
@@ -282,10 +283,11 @@ impl EntityInputHandler for Writer {
             return self
                 .prose_layout
                 .borrow()
-                .ime_bounds_for_pos(target, self.caret_downstream);
+                .ime_bounds_for_pos(target, self.caret_downstream)
+                .or_else(|| Some(fallback()));
         }
         let range = self.editor.byte_range(range);
-        self.caret(range.start)
+        self.caret(range.start).or_else(|| Some(fallback()))
     }
     fn selection_bounds_for_range(
         &mut self,
