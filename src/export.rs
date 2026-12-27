@@ -193,6 +193,54 @@ fn split_highlight(text: &str) -> Option<(&str, &str, &str)> {
     None
 }
 
+fn is_inline_br_html(raw: &str) -> bool {
+    let trimmed = raw.trim_ascii();
+    let Some(inner) = trimmed
+        .strip_prefix('<')
+        .and_then(|rest| rest.strip_suffix('>'))
+    else {
+        return false;
+    };
+    let Some(rest) = inner
+        .get(..2)
+        .filter(|tag| tag.eq_ignore_ascii_case("br"))
+        .and_then(|_| inner.get(2..))
+    else {
+        return false;
+    };
+    let rest = rest.trim_ascii_start();
+    rest.is_empty() || rest == "/"
+}
+
+fn flush_heading_break(
+    heading_text: &mut String,
+    heading_break_pending: &mut bool,
+    next_text: &str,
+) {
+    if !*heading_break_pending || next_text.is_empty() {
+        return;
+    }
+    if !heading_text.is_empty()
+        && !heading_text.ends_with(char::is_whitespace)
+        && !next_text.starts_with(char::is_whitespace)
+    {
+        heading_text.push(' ');
+    }
+    *heading_break_pending = false;
+}
+
+fn push_hard_break(
+    body: &mut String,
+    in_heading: bool,
+    heading_text: &str,
+    heading_break_pending: &mut bool,
+) {
+    if in_heading && !heading_text.is_empty() && !heading_text.ends_with(char::is_whitespace) {
+        *heading_break_pending = true;
+    }
+    body.push_str("<br />\n");
+}
+
 fn push_text_with_highlights(out: &mut String, plain_out: Option<&mut String>, text: &str) {
     let mut rest = text;
     let mut plain_acc = plain_out;
@@ -267,6 +315,7 @@ pub fn to_html_with_options(
     let mut toc: Vec<(u8, String, String)> = Vec::new();
     let mut heading_open: Option<(u8, usize)> = None;
     let mut heading_text = String::new();
+    let mut heading_break_pending = false;
     let mut heading_count = 0usize;
     let mut seen_slugs: HashMap<String, usize> = HashMap::new();
     let mut used_ids: HashSet<String> = HashSet::new();
@@ -391,6 +440,7 @@ pub fn to_html_with_options(
                     };
                     heading_open = Some((n, body.len()));
                     heading_text.clear();
+                    heading_break_pending = false;
                 }
                 Tag::BlockQuote(_) => body.push_str("<blockquote>"),
                 Tag::CodeBlock(kind) => {
@@ -501,6 +551,7 @@ pub fn to_html_with_options(
                             toc.push((n, id, heading_text.trim().to_owned()));
                         }
                         heading_text.clear();
+                        heading_break_pending = false;
                     }
                 }
                 TagEnd::BlockQuote(_) => body.push_str("</blockquote>\n"),
@@ -522,6 +573,7 @@ pub fn to_html_with_options(
             },
             Event::Text(text) => {
                 let heading_acc = if heading_open.is_some() {
+                    flush_heading_break(&mut heading_text, &mut heading_break_pending, &text);
                     Some(&mut heading_text)
                 } else {
                     None
@@ -530,6 +582,7 @@ pub fn to_html_with_options(
             }
             Event::Code(code) => {
                 if heading_open.is_some() {
+                    flush_heading_break(&mut heading_text, &mut heading_break_pending, &code);
                     heading_text.push_str(&code);
                 }
                 body.push_str("<code>");
@@ -569,7 +622,18 @@ pub fn to_html_with_options(
                 body.push_str("</div>\n");
             }
             Event::SoftBreak => body.push('\n'),
-            Event::HardBreak => body.push_str("<br />\n"),
+            Event::HardBreak => push_hard_break(
+                &mut body,
+                heading_open.is_some(),
+                &heading_text,
+                &mut heading_break_pending,
+            ),
+            Event::InlineHtml(html) if is_inline_br_html(&html) => push_hard_break(
+                &mut body,
+                heading_open.is_some(),
+                &heading_text,
+                &mut heading_break_pending,
+            ),
             Event::Rule => body.push_str("<hr />\n"),
             Event::TaskListMarker(checked) => {
                 body.push_str(if checked {
@@ -2270,5 +2334,119 @@ mod tests {
             !html.contains(r#"id="clip1""#),
             "unscoped clip1 ID must not leak into multi-diagram HTML"
         );
+    }
+
+    #[test]
+    fn export_renders_inline_br_in_tables_and_headings_without_allowing_raw_html() {
+        for valid in ["<br>", "<BR>", "<br/>", "<br />", "<br\t/>", "<br >"] {
+            assert!(is_inline_br_html(valid), "expected valid br tag: {valid:?}");
+        }
+        for rejected in [
+            "</br>",
+            "<br onclick=\"alert(1)\">",
+            "<br/onload=alert(1)>",
+            "<br / >",
+            "<br//>",
+            "<break>",
+            "<中>",
+            "<b中>",
+            "<br中>",
+        ] {
+            assert!(
+                !is_inline_br_html(rejected),
+                "expected rejected raw html tag: {rejected:?}"
+            );
+        }
+
+        let md = "# Title<br>Subtitle\n\n## Spaced<br> Subtitle\n\n## Pre <br>Spaced\n\n## Mark<br>==Sub==\n\n## <br>Leading\n\n## Trailing<br>\n\n### Multi<br><br />`Code`\n\n| Col1<br>Unit | Col2 |\n| --- | --- |\n| Line 1<br>Line 2 | A<br />B<br/>C |\n\nInline `<br>` stays escaped; First<BR>Second.\n\nSafe<br onclick=\"alert(1)\">text <script>alert(2)</script>\n";
+        let html = to_html("breaks.md", md, ExportTheme::default());
+        assert!(
+            html.contains("<h1 id=\"title-subtitle\">Title<br />\nSubtitle</h1>"),
+            "expected heading line break and spaced slug in HTML: {html}"
+        );
+        assert!(
+            html.contains("<a href=\"#title-subtitle\">Title Subtitle</a>"),
+            "expected spaced TOC label for multi-line heading: {html}"
+        );
+        assert!(
+            html.contains("<h2 id=\"spaced-subtitle\">Spaced<br />\n Subtitle</h2>"),
+            "expected single hyphen when <br> is followed by space: {html}"
+        );
+        assert!(
+            html.contains("<a href=\"#spaced-subtitle\">Spaced Subtitle</a>"),
+            "expected no double space in TOC when <br> is followed by space: {html}"
+        );
+        assert!(
+            html.contains("<h2 id=\"pre-spaced\">Pre <br />\nSpaced</h2>"),
+            "expected single hyphen when <br> is preceded by space: {html}"
+        );
+        assert!(
+            html.contains("<a href=\"#pre-spaced\">Pre Spaced</a>"),
+            "expected no double space in TOC when <br> is preceded by space: {html}"
+        );
+        assert!(
+            html.contains("<h2 id=\"mark-sub\">Mark<br />\n<mark>Sub</mark></h2>"),
+            "expected heading <br> before highlight to separate slug and preserve <mark>: {html}"
+        );
+        assert!(
+            html.contains("<a href=\"#mark-sub\">Mark Sub</a>"),
+            "expected spaced TOC label before highlight: {html}"
+        );
+        assert!(
+            html.contains("<h2 id=\"leading\"><br />\nLeading</h2>"),
+            "expected leading <br> not to corrupt heading slug: {html}"
+        );
+        assert!(
+            html.contains("<a href=\"#leading\">Leading</a>"),
+            "expected leading <br> omitted from TOC text: {html}"
+        );
+        assert!(
+            html.contains("<h2 id=\"trailing\">Trailing<br />\n</h2>"),
+            "expected trailing <br> not to corrupt heading slug: {html}"
+        );
+        assert!(
+            html.contains("<a href=\"#trailing\">Trailing</a>"),
+            "expected trailing <br> trimmed in TOC: {html}"
+        );
+        assert!(
+            html.contains("<h3 id=\"multi-code\">Multi<br />\n<br />\n<code>Code</code></h3>"),
+            "expected consecutive <br> before inline code to produce single space: {html}"
+        );
+        assert!(
+            html.contains("<a href=\"#multi-code\">Multi Code</a>"),
+            "expected consecutive <br> collapsed to single space in TOC: {html}"
+        );
+        assert!(
+            html.contains("<th>Col1<br />\nUnit</th>"),
+            "expected table header cell <br> rendered in HTML: {html}"
+        );
+        assert!(
+            html.contains("<td>Line 1<br />\nLine 2</td>"),
+            "expected table cell <br> rendered in HTML: {html}"
+        );
+        assert!(
+            html.contains("<td>A<br />\nB<br />\nC</td>"),
+            "expected <br /> and <br/> rendered in HTML: {html}"
+        );
+        assert!(
+            html.contains("<code>&lt;br&gt;</code>"),
+            "code span <br> must remain escaped: {html}"
+        );
+        assert!(
+            html.contains("First<br />\nSecond."),
+            "case-insensitive inline <BR> should render as break: {html}"
+        );
+        let article_start = html.find("<article>").unwrap();
+        let article_end = html.find("</article>").unwrap();
+        let article = &html[article_start..article_end];
+        assert!(
+            article.contains("<p>Safetext "),
+            "attributed <br> tag must be stripped rather than converted to <br />: {article}"
+        );
+        assert!(!article.contains("Safe<br"));
+        assert!(!article.contains("onclick="));
+        assert!(!article.contains("alert(1)"));
+        assert!(!article.contains("<script"));
+        assert!(!article.contains("</script>"));
     }
 }

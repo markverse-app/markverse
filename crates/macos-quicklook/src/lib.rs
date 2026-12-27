@@ -533,4 +533,17 @@ mod tests {
         assert!(out.contains("|是|"));
         assert!(out.contains("<br/>"));
     }
+
+    #[test]
+    fn quicklook_preserves_inline_br_in_tables_and_headings() {
+        let html = render_quicklook_html_with_lang(
+            "breaks",
+            "# Main<br>Sub\n\n| A | B |\n| --- | --- |\n| L1<br>L2 | ok |\n",
+            None,
+            false,
+            UiLanguage::En,
+        );
+        assert!(html.contains("<h1 id=\"main-sub\">Main<br />\nSub</h1>"));
+        assert!(html.contains("<td>L1<br />\nL2</td>"));
+    }
 }
