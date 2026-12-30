@@ -408,19 +408,11 @@ impl Writer {
     }
     fn auto_scroll_on_drag_edge(&mut self, pointer_y: Pixels) {
         let viewport = self.scroll.bounds();
-        if f32::from(viewport.size.height) <= 80.0 {
-            return;
-        }
-        let edge_zone = 28.0_f32;
-        let top_dist = f32::from(viewport.top() + px(edge_zone) - pointer_y);
-        let bot_dist = f32::from(pointer_y - (viewport.bottom() - px(edge_zone)));
-        let delta = if top_dist > 0.0 {
-            -(top_dist * 0.65).clamp(12.0, 56.0)
-        } else if bot_dist > 0.0 {
-            (bot_dist * 0.65).clamp(12.0, 56.0)
-        } else {
-            0.0
-        };
+        let delta = drag_edge_scroll_delta(
+            f32::from(pointer_y),
+            f32::from(viewport.top()),
+            f32::from(viewport.bottom()),
+        );
         if delta.abs() > 0.1 {
             let cur_y = f32::from(-self.scroll.offset().y).max(0.0);
             let max_y = f32::from(self.scroll.max_offset().y).abs();
@@ -748,6 +740,51 @@ impl Writer {
     }
 }
 
+/// Compute the vertical scroll delta (in px) when drag-selecting near or past the
+/// top/bottom viewport lip. Keeps the trigger strip narrower (`12px`) than half a
+/// default prose line (`14px`) with a gentle `3px` minimum step so horizontal word
+/// selection on the top/bottom visible line never triggers runaway scrolling on
+/// high-polling-rate mice.
+fn drag_edge_scroll_delta(pointer_y: f32, viewport_top: f32, viewport_bottom: f32) -> f32 {
+    if viewport_bottom - viewport_top <= 80.0 {
+        return 0.0;
+    }
+    const EDGE_ZONE: f32 = 12.0;
+    let top_dist = (viewport_top + EDGE_ZONE) - pointer_y;
+    let bot_dist = pointer_y - (viewport_bottom - EDGE_ZONE);
+    if top_dist > 0.0 {
+        -(top_dist * 0.5).clamp(3.0, 48.0)
+    } else if bot_dist > 0.0 {
+        (bot_dist * 0.5).clamp(3.0, 48.0)
+    } else {
+        0.0
+    }
+}
+
 pub(super) fn point_fn(x: Pixels, y: Pixels) -> Point<Pixels> {
     point(x, y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::drag_edge_scroll_delta;
+
+    #[::core::prelude::v1::test]
+    fn drag_edge_scroll_ignores_first_and_last_line_centerlines_and_ramps_smoothly() {
+        let (top, bottom) = (100.0_f32, 900.0_f32);
+        // Default 16px * 1.75 = 28px line height -> centerlines sit 14px inside edges.
+        assert_eq!(drag_edge_scroll_delta(top + 14.0, top, bottom), 0.0);
+        assert_eq!(drag_edge_scroll_delta(bottom - 14.0, top, bottom), 0.0);
+        // Grazing the 12px lip uses a gentle 3px minimum step and ramps smoothly past edge.
+        assert_eq!(drag_edge_scroll_delta(bottom - 10.0, top, bottom), 3.0);
+        assert_eq!(drag_edge_scroll_delta(bottom, top, bottom), 6.0);
+        assert_eq!(drag_edge_scroll_delta(bottom + 36.0, top, bottom), 24.0);
+        assert_eq!(drag_edge_scroll_delta(bottom + 200.0, top, bottom), 48.0);
+        // Top edge mirrors bottom edge cleanly.
+        assert_eq!(drag_edge_scroll_delta(top + 10.0, top, bottom), -3.0);
+        assert_eq!(drag_edge_scroll_delta(top, top, bottom), -6.0);
+        assert_eq!(drag_edge_scroll_delta(top - 200.0, top, bottom), -48.0);
+        // Degenerate tiny viewport disables edge scrolling.
+        assert_eq!(drag_edge_scroll_delta(100.0, 100.0, 170.0), 0.0);
+    }
 }
