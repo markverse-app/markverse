@@ -1,3 +1,4 @@
+use super::canvas::should_virtual_reveal_jump;
 use super::layout::ProseLayout;
 use super::preview::compute_table_col_shares;
 use gpui_kit::*;
@@ -94,4 +95,201 @@ fn reconcile_measured_heights_preserves_untouched_blocks_on_insert_and_delete() 
     // Changing font size or column width triggers a full reset.
     layout.reconcile_measured_heights((18.0, 720.0), &doc2);
     assert!(layout.measured_heights.iter().all(|&h| h == 0.0));
+}
+
+#[::core::prelude::v1::test]
+fn virtual_reveal_does_not_yank_scroll_to_top_of_tall_table() {
+    // Tall table spanning y = 3000..6500 (height 3500px), user scrolled to y = 5500
+    // inside a 900px viewport with 1200px overscan: the table intersects the viewport,
+    // so reveal must NOT jump scroll_y back up to block_top (3000).
+    assert!(!should_virtual_reveal_jump(
+        3000.0, 3500.0, 5500.0, 900.0, 1200.0
+    ));
+    // Completely above the active reveal band -> should jump.
+    assert!(should_virtual_reveal_jump(
+        500.0, 400.0, 5500.0, 900.0, 1200.0
+    ));
+    // Completely below the active reveal band -> should jump.
+    assert!(should_virtual_reveal_jump(
+        8000.0, 600.0, 5500.0, 900.0, 1200.0
+    ));
+}
+
+#[::core::prelude::v1::test]
+fn table_cell_hit_stays_in_short_column_padding_instead_of_jumping_to_tall_neighbor() {
+    let mut layout = ProseLayout::default();
+    // Grid table at pos 10 spanning x = 100..700, row 0 y = 100..250 (150px tall).
+    layout.push_table_bounds(
+        10,
+        Bounds::new(point(px(100.), px(100.)), size(px(600.), px(150.))),
+    );
+    layout.push_table_row_bounds(
+        10,
+        0,
+        Bounds::new(point(px(100.), px(100.)), size(px(600.), px(150.))),
+    );
+    layout.push_table_col_bounds(
+        10,
+        0,
+        Bounds::new(point(px(100.), px(100.)), size(px(200.), px(150.))),
+    );
+    layout.push_table_col_bounds(
+        10,
+        1,
+        Bounds::new(point(px(300.), px(100.)), size(px(400.), px(150.))),
+    );
+    // Col 0 has a 1-line block at top (y = 106..132); Col 1 has a tall block (y = 106..244).
+    layout.push(super::layout::TextBlockLayout {
+        content_start: 14,
+        content_end: 18,
+        text: "col0".into(),
+        lines: Vec::new(),
+        bounds: Bounds::new(point(px(111.), px(106.)), size(px(178.), px(26.))),
+        font_size: px(16.),
+        line_height: px(26.),
+    });
+    layout.push(super::layout::TextBlockLayout {
+        content_start: 22,
+        content_end: 30,
+        text: "col1long".into(),
+        lines: Vec::new(),
+        bounds: Bounds::new(point(px(311.), px(106.)), size(px(378.), px(138.))),
+        font_size: px(16.),
+        line_height: px(26.),
+    });
+    // Clicking in the empty bottom half of col 0 (x = 180, y = 220) must resolve
+    // to block 0 inside col 0's cell box, NOT jump horizontally to taller col 1!
+    let cell = layout
+        .table_cell_bounds_at(point(px(180.), px(220.)))
+        .expect("expected col 0 cell bounds");
+    assert_eq!(cell.left(), px(100.));
+    assert_eq!(cell.right(), px(300.));
+    assert_eq!(
+        layout.best_block_index_at(point(px(180.), px(220.))),
+        Some(0)
+    );
+    // Clicking the left inner padding or body of col 1 resolves to block 1.
+    assert_eq!(
+        layout.best_block_index_at(point(px(305.), px(220.))),
+        Some(1)
+    );
+    assert_eq!(
+        layout.best_block_index_at(point(px(500.), px(220.))),
+        Some(1)
+    );
+}
+
+#[::core::prelude::v1::test]
+fn move_vertical_crosses_very_tall_table_row_into_same_column_below() {
+    use super::layout::{ShapedSegment, TextBlockLayout};
+    use std::rc::Rc;
+
+    let mut layout = ProseLayout::default();
+    // 2-row grid table: row 0 is 350px tall (y = 100..450), row 1 is y = 450..500.
+    layout.push_table_bounds(
+        10,
+        Bounds::new(point(px(100.), px(100.)), size(px(600.), px(400.))),
+    );
+    layout.push_table_row_bounds(
+        10,
+        0,
+        Bounds::new(point(px(100.), px(100.)), size(px(600.), px(350.))),
+    );
+    layout.push_table_row_bounds(
+        10,
+        1,
+        Bounds::new(point(px(100.), px(450.)), size(px(600.), px(50.))),
+    );
+    layout.push_table_col_bounds(
+        10,
+        0,
+        Bounds::new(point(px(100.), px(100.)), size(px(200.), px(350.))),
+    );
+    layout.push_table_col_bounds(
+        10,
+        1,
+        Bounds::new(point(px(300.), px(100.)), size(px(400.), px(350.))),
+    );
+    let make_cell = |start: usize, origin: Point<Pixels>, sz: Size<Pixels>| TextBlockLayout {
+        content_start: start,
+        content_end: start,
+        text: String::new(),
+        lines: vec![ShapedSegment {
+            byte_range: 0..0,
+            u16_range: 0..0,
+            pills: Vec::new(),
+            shape: Rc::new(WrappedLine::default()),
+            origin,
+            height: sz.height,
+        }],
+        bounds: Bounds::new(origin, sz),
+        font_size: px(16.),
+        line_height: px(26.),
+    };
+    // Row 0 Col 0 (1 line at top) & Col 1 (338px tall neighbor).
+    layout.push(make_cell(
+        14,
+        point(px(111.), px(106.)),
+        size(px(178.), px(26.)),
+    ));
+    layout.push(make_cell(
+        20,
+        point(px(311.), px(106.)),
+        size(px(378.), px(338.)),
+    ));
+    // Row 1 Col 0 & Col 1.
+    layout.push(make_cell(
+        30,
+        point(px(111.), px(456.)),
+        size(px(178.), px(26.)),
+    ));
+    layout.push(make_cell(
+        36,
+        point(px(311.), px(456.)),
+        size(px(378.), px(26.)),
+    ));
+
+    // Pressing Down from Row 0 Col 0 (pos 14) must step past the 350px tall row and
+    // land cleanly in Row 1 Col 0 (pos 30), NOT get stuck and NOT jump sideways to Col 1!
+    let down = layout.move_vertical(14, true, true, px(120.));
+    assert_eq!(down.map(|(p, _)| p), Some(30));
+    // Pressing Up from Row 1 Col 0 (pos 30) must land back in Row 0 Col 0 (pos 14).
+    let up = layout.move_vertical(30, true, false, px(120.));
+    assert_eq!(up.map(|(p, _)| p), Some(14));
+
+    // EOF tall-last-row guard: if a tall row is the last block in the document (no block
+    // below it), pressing Down in its short column must return None instead of bouncing
+    // back upward into the taller sibling column in the same row.
+    let mut eof_layout = ProseLayout::default();
+    eof_layout.push_table_bounds(
+        10,
+        Bounds::new(point(px(100.), px(100.)), size(px(600.), px(350.))),
+    );
+    eof_layout.push_table_row_bounds(
+        10,
+        0,
+        Bounds::new(point(px(100.), px(100.)), size(px(600.), px(350.))),
+    );
+    eof_layout.push_table_col_bounds(
+        10,
+        0,
+        Bounds::new(point(px(100.), px(100.)), size(px(200.), px(350.))),
+    );
+    eof_layout.push_table_col_bounds(
+        10,
+        1,
+        Bounds::new(point(px(300.), px(100.)), size(px(400.), px(350.))),
+    );
+    // Col 0 has 1 line at top (y = 106..132); Col 1 has a lower line at y = 418..444.
+    eof_layout.push(make_cell(
+        14,
+        point(px(111.), px(106.)),
+        size(px(178.), px(26.)),
+    ));
+    eof_layout.push(make_cell(
+        20,
+        point(px(311.), px(418.)),
+        size(px(378.), px(26.)),
+    ));
+    assert_eq!(eof_layout.move_vertical(14, true, true, px(120.)), None);
 }

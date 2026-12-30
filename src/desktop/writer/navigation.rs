@@ -224,6 +224,23 @@ impl Writer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let deferred = self.handle_mouse_down(event, window, cx);
+        // Direct pointer clicks already target visible text; suppress keyboard
+        // comfort-margin reveal autoscroll underneath the user's cursor (which ruins
+        // drag-to-copy and yanks tall tables back to their top). Clear `reveal` BEFORE
+        // emitting deferred navigation events such as `OpenTarget` so `jump_to_heading`
+        // keeps its own scroll animation / reveal flag.
+        self.reveal = false;
+        if let Some(ev) = deferred {
+            cx.emit(ev);
+        }
+    }
+    fn handle_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Changed> {
         cx.stop_propagation();
         self.scroll_anim = None;
         self.selected_image = None;
@@ -247,7 +264,7 @@ impl Writer {
                 self.drag_anchor = None;
                 self.prose_overlay_dirty = true;
                 self.changed(window, cx);
-                return;
+                return None;
             }
             if !direct_hit && event.click_count >= 2 {
                 // Double/triple-clicking in empty whitespace outside any text block
@@ -263,7 +280,7 @@ impl Writer {
                 self.drag_anchor = None;
                 self.prose_overlay_dirty = true;
                 self.changed(window, cx);
-                return;
+                return None;
             }
             if !direct_hit && !event.modifiers.shift && !self.prose.selection().empty() {
                 // Clicking empty whitespace outside any text block cleanly cancels
@@ -277,7 +294,7 @@ impl Writer {
                 self.drag_anchor = None;
                 self.prose_overlay_dirty = true;
                 self.changed(window, cx);
-                return;
+                return None;
             }
             if let Some((pos, _)) = hit
                 && let Some(target_table) = self.prose.table_pos_at(pos)
@@ -290,7 +307,7 @@ impl Writer {
                 self.drag_anchor = None;
                 self.prose_overlay_dirty = true;
                 self.changed(window, cx);
-                return;
+                return None;
             }
             self.dragging = event.click_count == 1;
             self.drag_anchor = None;
@@ -317,7 +334,7 @@ impl Writer {
                             self.drag_anchor = Some(self.prose.selection().anchor());
                         }
                         self.after_prose_edit(window, cx);
-                        return;
+                        return None;
                     }
                     if self.read_only || event.modifiers.control || event.modifiers.platform {
                         let open_target = if let Some(href) = self.prose.active_link_href() {
@@ -342,15 +359,14 @@ impl Writer {
                             self.dragging = false;
                             self.drag_anchor = None;
                             self.prose_overlay_dirty = true;
-                            cx.emit(Changed::OpenTarget(target));
-                            return;
+                            return Some(Changed::OpenTarget(target));
                         }
                     }
                 }
             }
             self.prose_overlay_dirty = true;
             self.changed(window, cx);
-            return;
+            return None;
         }
         let index = self
             .editor
@@ -387,6 +403,72 @@ impl Writer {
             };
         }
         let _ = self.editor.select(next);
+        self.changed(window, cx);
+        None
+    }
+    fn auto_scroll_on_drag_edge(&mut self, pointer_y: Pixels) {
+        let viewport = self.scroll.bounds();
+        if f32::from(viewport.size.height) <= 80.0 {
+            return;
+        }
+        let edge_zone = 28.0_f32;
+        let top_dist = f32::from(viewport.top() + px(edge_zone) - pointer_y);
+        let bot_dist = f32::from(pointer_y - (viewport.bottom() - px(edge_zone)));
+        let delta = if top_dist > 0.0 {
+            -(top_dist * 0.65).clamp(12.0, 56.0)
+        } else if bot_dist > 0.0 {
+            (bot_dist * 0.65).clamp(12.0, 56.0)
+        } else {
+            0.0
+        };
+        if delta.abs() > 0.1 {
+            let cur_y = f32::from(-self.scroll.offset().y).max(0.0);
+            let max_y = f32::from(self.scroll.max_offset().y).abs();
+            let next_y = (cur_y + delta).clamp(0.0, max_y);
+            if (next_y - cur_y).abs() > 0.5 {
+                self.scroll.set_offset(point(px(0.), px(-next_y)));
+            }
+        }
+    }
+    fn handle_drag_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Edge auto-scroll during multi-screen drag selection works identically in both
+        // Prose and Source modes so dragging past the top/bottom viewport edge smoothly
+        // extends selection across paragraphs without relying on keyboard comfort margins.
+        self.auto_scroll_on_drag_edge(event.position.y);
+        if self.uses_prose_canvas() {
+            let hit = self
+                .prose_layout
+                .borrow()
+                .pos_at_with_affinity(event.position);
+            if let Some((pos, downstream)) = hit {
+                self.caret_downstream = downstream;
+                let anchor = self
+                    .drag_anchor
+                    .unwrap_or_else(|| self.prose.selection_anchor_pos());
+                let prev_rev = self.prose.committed_revision();
+                self.prose.set_text_selection(anchor, pos);
+                if self.prose.committed_revision() != prev_rev {
+                    if self.dragging {
+                        self.drag_anchor = Some(self.prose.selection().anchor());
+                    }
+                    self.after_prose_edit(window, cx);
+                    return;
+                }
+                self.prose_overlay_dirty = true;
+                self.changed(window, cx);
+            }
+            return;
+        }
+        let at = self.hit(event.position);
+        let _ = self.editor.select(Selection {
+            anchor: self.editor.selection().anchor,
+            head: at,
+        });
         self.changed(window, cx);
     }
     pub(super) fn mouse_move(
@@ -471,36 +553,10 @@ impl Writer {
                 self.drag_anchor = None;
                 return;
             }
-            if self.uses_prose_canvas() {
-                let hit = self
-                    .prose_layout
-                    .borrow()
-                    .pos_at_with_affinity(event.position);
-                if let Some((pos, downstream)) = hit {
-                    self.caret_downstream = downstream;
-                    let anchor = self
-                        .drag_anchor
-                        .unwrap_or_else(|| self.prose.selection_anchor_pos());
-                    let prev_rev = self.prose.committed_revision();
-                    self.prose.set_text_selection(anchor, pos);
-                    if self.prose.committed_revision() != prev_rev {
-                        if self.dragging {
-                            self.drag_anchor = Some(self.prose.selection().anchor());
-                        }
-                        self.after_prose_edit(window, cx);
-                        return;
-                    }
-                    self.prose_overlay_dirty = true;
-                    self.changed(window, cx);
-                }
-                return;
-            }
-            let at = self.hit(event.position);
-            let _ = self.editor.select(Selection {
-                anchor: self.editor.selection().anchor,
-                head: at,
-            });
-            self.changed(window, cx);
+            self.handle_drag_move(event, window, cx);
+            // Pointer drag manages edge auto-scrolling directly in `auto_scroll_on_drag_edge`;
+            // keep keyboard comfort-margin reveal off so dragging never fights the cursor.
+            self.reveal = false;
             return;
         }
         // Flicker-free block and table hover tracking directly against measured bounds.

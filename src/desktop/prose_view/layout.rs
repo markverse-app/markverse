@@ -359,6 +359,73 @@ impl ProseLayout {
         self.pos_at_with_affinity(pt).map(|(pos, _)| pos)
     }
 
+    /// If `pt` lands inside a rendered grid table's `(row, col)` cell intersection,
+    /// return that cell's visual rectangle so clicks in the lower padding of a short
+    /// cell stay locked to that cell instead of jumping sideways to a taller neighbor.
+    pub(super) fn table_cell_bounds_at(&self, pt: Point<Pixels>) -> Option<Bounds<Pixels>> {
+        let table_pos = self.table_at(pt)?;
+        let row_bounds = self
+            .table_rows
+            .iter()
+            .rev()
+            .find(|&&(tpos, _, b)| tpos == table_pos && pt.y >= b.top() && pt.y <= b.bottom())
+            .map(|&(_, _, b)| b)?;
+        let col_bounds = self
+            .table_cols
+            .iter()
+            .rev()
+            .find(|&&(tpos, _, b)| tpos == table_pos && pt.x >= b.left() && pt.x <= b.right())
+            .map(|&(_, _, b)| b)?;
+        Some(Bounds::new(
+            point(col_bounds.origin.x, row_bounds.origin.y),
+            size(col_bounds.size.width, row_bounds.size.height),
+        ))
+    }
+
+    /// Resolve which rendered `TextBlockLayout` owns pointer coordinate `pt`:
+    /// 1. Exact bounding-box hit;
+    /// 2. If inside a grid table's `(row, col)` cell box (e.g. clicking the empty lower
+    ///    padding of a 1-line column inside a multi-line row), restrict fallback matching
+    ///    to blocks inside that exact cell first;
+    /// 3. Nearest block globally by `dist_to_bounds`.
+    pub(super) fn best_block_index_at(&self, pt: Point<Pixels>) -> Option<usize> {
+        fn nearest<'a>(
+            pt: Point<Pixels>,
+            iter: impl Iterator<Item = (usize, &'a TextBlockLayout)>,
+        ) -> Option<usize> {
+            iter.min_by(|(_, a), (_, b)| {
+                let da = dist_to_bounds(pt, a.bounds);
+                let db = dist_to_bounds(pt, b.bounds);
+                da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .map(|(idx, _)| idx)
+        }
+
+        if self.blocks.is_empty() {
+            return None;
+        }
+        if let Some(idx) = self.blocks.iter().position(|b| b.bounds.contains(&pt)) {
+            return Some(idx);
+        }
+        if let Some(cell) = self.table_cell_bounds_at(pt) {
+            let left = cell.left() + px(1.);
+            let right = (cell.right() - px(1.)).max(left);
+            if let Some(idx) = nearest(
+                pt,
+                self.blocks.iter().enumerate().filter(|(_, b)| {
+                    let cy = b.bounds.origin.y + b.bounds.size.height / 2.;
+                    b.bounds.right() > left
+                        && b.bounds.left() < right
+                        && cy >= cell.top()
+                        && cy <= cell.bottom()
+                }),
+            ) {
+                return Some(idx);
+            }
+        }
+        nearest(pt, self.blocks.iter().enumerate())
+    }
+
     /// Map a window-space pointer coordinate to `(pos, caret_downstream)`.
     ///
     /// At a soft-wrap boundary (where visual line `k` ends and line `k + 1`
@@ -366,21 +433,7 @@ impl ProseLayout {
     /// caret at the start of line `k + 1`, while `false` places it at the end
     /// of line `k`.
     pub fn pos_at_with_affinity(&self, pt: Point<Pixels>) -> Option<(usize, bool)> {
-        if self.blocks.is_empty() {
-            return None;
-        }
-        // Prefer an exact bounding-box hit (crucial for multi-column table cells!)
-        let best = self
-            .blocks
-            .iter()
-            .find(|b| b.bounds.contains(&pt))
-            .or_else(|| {
-                self.blocks.iter().min_by(|a, b| {
-                    let da = dist_to_bounds(pt, a.bounds);
-                    let db = dist_to_bounds(pt, b.bounds);
-                    da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
-                })
-            })?;
+        let best = self.blocks.get(self.best_block_index_at(pt)?)?;
         // Pick the closest wrapped line inside that textblock
         let seg = best
             .lines
@@ -567,6 +620,34 @@ impl ProseLayout {
     ) -> Option<(usize, bool)> {
         let caret = self.caret_bounds_with_affinity(pos, downstream)?;
         let step = caret.size.height.max(px(18.));
+        let origin_cell =
+            self.table_cell_bounds_at(point(caret.left(), caret.origin.y + caret.size.height / 2.));
+        let try_probe = |probe_y: Pixels| -> Option<(usize, bool)> {
+            let (candidate, cand_downstream) =
+                self.pos_at_with_affinity(point(preferred_x, probe_y))?;
+            if candidate == pos && cand_downstream == downstream {
+                return None;
+            }
+            let c_bounds = self.caret_bounds_with_affinity(candidate, cand_downstream)?;
+            // Once a downward/upward probe leaves the current grid table row past its
+            // outer edge (e.g. pressing Down from a short column in the last row at EOF),
+            // reject global fallback hits that bounce back into a taller sibling column
+            // within the same row.
+            if let Some(cell) = origin_cell {
+                if down && probe_y > cell.bottom() && c_bounds.top() < cell.bottom() - px(2.) {
+                    return None;
+                }
+                if !down && probe_y < cell.top() && c_bounds.bottom() > cell.top() + px(2.) {
+                    return None;
+                }
+            }
+            let moved = if down {
+                c_bounds.top() > caret.top() + px(2.)
+            } else {
+                c_bounds.top() + px(2.) < caret.top()
+            };
+            moved.then_some((candidate, cand_downstream))
+        };
         // Probe vertically in small increments to smoothly cross block margins
         for mult in 1..=12 {
             let dy = step * (mult as f32 * 0.85);
@@ -575,18 +656,19 @@ impl ProseLayout {
             } else {
                 caret.top() - dy * 0.65
             };
-            if let Some((candidate, cand_downstream)) =
-                self.pos_at_with_affinity(point(preferred_x, probe_y))
-                && (candidate != pos || cand_downstream != downstream)
-                && let Some(c_bounds) = self.caret_bounds_with_affinity(candidate, cand_downstream)
-            {
-                let moved = if down {
-                    c_bounds.top() > caret.top() + px(2.)
-                } else {
-                    c_bounds.top() + px(2.) < caret.top()
-                };
-                if moved {
-                    return Some((candidate, cand_downstream));
+            if let Some(hit) = try_probe(probe_y) {
+                return Some(hit);
+            }
+        }
+        // In a tall grid table row (e.g. a 1-line column beside a multi-line neighbor),
+        // cell-locked hit-testing keeps the 12-step probe inside this cell's lower
+        // padding; step directly past the row bottom so Down lands in the next row's
+        // same column (or the block below the last row) instead of getting stuck.
+        if down && let Some(cell) = origin_cell {
+            for mult in 1..=6 {
+                let probe_y = cell.bottom() + step * (mult as f32 * 0.45);
+                if let Some(hit) = try_probe(probe_y) {
+                    return Some(hit);
                 }
             }
         }

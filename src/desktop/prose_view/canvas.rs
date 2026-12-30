@@ -674,12 +674,14 @@ pub(in crate::desktop) fn render_prose_canvas(
             let overscan = (view_h * 1.25).max(1200.0);
             // If caret/search reveal targets a block outside the current virtualized window,
             // shift the scroll offset immediately on this frame so it renders with zero lag.
+            // Check the block's full vertical span `[block_top, block_bottom]` so tall blocks
+            // (large tables, long code blocks, long lists) already visible in the viewport
+            // never get yanked back to their top edge on reveal.
             if writer.reveal && active_top < total_blocks {
-                let target_y: f32 = layout.measured_heights[..active_top].iter().sum();
-                if target_y < (scroll_y - overscan * 0.5).max(0.0)
-                    || target_y > scroll_y + view_h + overscan * 0.5
-                {
-                    scroll_y = (target_y - view_h * 0.35).max(0.0);
+                let block_top: f32 = layout.measured_heights[..active_top].iter().sum();
+                let block_h = layout.measured_heights[active_top].max(0.0);
+                if should_virtual_reveal_jump(block_top, block_h, scroll_y, view_h, overscan) {
+                    scroll_y = (block_top - view_h * 0.35).max(0.0);
                     writer.scroll.set_offset(point(px(0.), px(-scroll_y)));
                 }
             }
@@ -1246,4 +1248,21 @@ pub(in crate::desktop) fn render_prose_canvas(
     });
 
     column.into_any_element()
+}
+
+/// Whether a virtualized block spanning `[block_top, block_top + block_h]` lies
+/// completely outside the active reveal band around `[scroll_y, scroll_y + view_h]`.
+/// Checking the full vertical span prevents tall single blocks (tables, long code
+/// blocks, long lists) from yanking the scroll offset back to their top edge when
+/// the user is working in their lower rows.
+pub(super) fn should_virtual_reveal_jump(
+    block_top: f32,
+    block_h: f32,
+    scroll_y: f32,
+    view_h: f32,
+    overscan: f32,
+) -> bool {
+    let block_bottom = block_top + block_h.max(0.0);
+    block_bottom < (scroll_y - overscan * 0.5).max(0.0)
+        || block_top > scroll_y + view_h + overscan * 0.5
 }
