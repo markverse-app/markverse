@@ -238,7 +238,7 @@ impl Workbench {
         w: &mut Window,
         c: &mut Context<Self>,
     ) {
-        self.load_folder_inner(path, true, w, c);
+        self.load_folder_inner(path, true, None, w, c);
     }
     pub(in crate::desktop) fn load_folder_quiet(
         &mut self,
@@ -246,12 +246,13 @@ impl Workbench {
         w: &mut Window,
         c: &mut Context<Self>,
     ) {
-        self.load_folder_inner(path, false, w, c);
+        self.load_folder_inner(path, false, None, w, c);
     }
     fn load_folder_inner(
         &mut self,
         path: PathBuf,
         reveal: bool,
+        moved_to: Option<PathBuf>,
         w: &mut Window,
         c: &mut Context<Self>,
     ) {
@@ -268,7 +269,10 @@ impl Workbench {
         let prune_empty = self.prefs.prune_empty_dirs;
         let show_hidden = self.prefs.show_hidden_dirs;
         let worker = c.background_executor().spawn(async move {
-            storage::list_folder_with_options(&copy, prune_empty, show_hidden)
+            // Use the same canonical path as storage::open, including Windows short names.
+            let root = std::fs::canonicalize(copy)?;
+            storage::list_folder_with_options(&root, prune_empty, show_hidden)
+                .map(|files| (root, files))
         });
         c.spawn_in(w, async move |this, c| {
             let result = worker.await;
@@ -278,27 +282,32 @@ impl Workbench {
                 }
                 s.loading = false;
                 match result {
-                    Ok(files) => {
-                        // Start with subfolders tidily collapsed, but keep ancestor
-                        // folders of the currently active document expanded.
-                        s.collapsed.clear();
-                        let active_path_key = s
-                            .tabs
-                            .get(s.active)
-                            .and_then(|t| t.path.as_ref())
-                            .map(|ap| crate::desktop::recent_path_key(&ap.to_string_lossy()));
-                        for entry in &files {
-                            if entry.directory {
-                                let mut dir_key =
-                                    crate::desktop::recent_path_key(&entry.path.to_string_lossy());
-                                if !dir_key.ends_with(std::path::MAIN_SEPARATOR) {
-                                    dir_key.push(std::path::MAIN_SEPARATOR);
-                                }
-                                let is_ancestor = active_path_key
-                                    .as_deref()
-                                    .is_some_and(|ak| ak.starts_with(&dir_key));
-                                if !is_ancestor {
-                                    s.collapsed.insert(entry.path.clone());
+                    Ok((path, files)) => {
+                        if let Some(dest) = moved_to {
+                            s.collapsed.retain(|dir| !dest.starts_with(dir));
+                        } else {
+                            // Start with subfolders tidily collapsed, but keep ancestor
+                            // folders of the currently active document expanded.
+                            s.collapsed.clear();
+                            let active_path_key = s
+                                .tabs
+                                .get(s.active)
+                                .and_then(|t| t.path.as_ref())
+                                .map(|ap| crate::desktop::recent_path_key(&ap.to_string_lossy()));
+                            for entry in &files {
+                                if entry.directory {
+                                    let mut dir_key = crate::desktop::recent_path_key(
+                                        &entry.path.to_string_lossy(),
+                                    );
+                                    if !dir_key.ends_with(std::path::MAIN_SEPARATOR) {
+                                        dir_key.push(std::path::MAIN_SEPARATOR);
+                                    }
+                                    let is_ancestor = active_path_key
+                                        .as_deref()
+                                        .is_some_and(|ak| ak.starts_with(&dir_key));
+                                    if !is_ancestor {
+                                        s.collapsed.insert(entry.path.clone());
+                                    }
                                 }
                             }
                         }
@@ -854,6 +863,150 @@ impl Workbench {
             }
         }
     }
+    fn rebind_document_path(
+        &mut self,
+        old_path: &std::path::Path,
+        new_path: &std::path::Path,
+        final_name: &str,
+        c: &mut Context<Self>,
+    ) {
+        let old_key = crate::desktop::recent_path_key(&old_path.to_string_lossy());
+        let old_prefix = format!("{}/", old_key.trim_end_matches('/'));
+        let mut renamed_tab_id = None;
+        for tab in &mut self.tabs {
+            let Some(cur_path) = tab.path.clone() else {
+                continue;
+            };
+            let cur_key = crate::desktop::recent_path_key(&cur_path.to_string_lossy());
+            if cur_key == old_key {
+                renamed_tab_id = Some(tab.id);
+                tab.path = Some(new_path.to_owned());
+                tab.name = final_name.to_owned();
+                if let Some(f) = &mut tab.file {
+                    f.path = new_path.to_owned();
+                }
+                let base = new_path.parent().map(PathBuf::from);
+                tab.writer.update(c, |wr, _| wr.base_dir = base);
+            } else if cur_key.starts_with(&old_prefix) {
+                let updated = if let Ok(rel) = cur_path.strip_prefix(old_path) {
+                    new_path.join(rel)
+                } else {
+                    let clean_cur =
+                        crate::desktop::normalize_recent_path(&cur_path.to_string_lossy());
+                    let rel = clean_cur
+                        .get(old_prefix.len()..)
+                        .unwrap_or(&cur_key[old_prefix.len()..]);
+                    new_path.join(rel)
+                };
+                tab.path = Some(updated.clone());
+                if let Some(f) = &mut tab.file {
+                    f.path = updated.clone();
+                }
+                let base = updated.parent().map(PathBuf::from);
+                tab.writer.update(c, |wr, _| wr.base_dir = base);
+            }
+        }
+        self.rename_recent(old_path, new_path, c);
+        self.rename_recent_folder(old_path, new_path, c);
+        self.sync_ai_session_bound_doc_on_save(
+            renamed_tab_id.unwrap_or(usize::MAX),
+            Some(old_path),
+            new_path,
+            final_name,
+            true,
+            c,
+        );
+    }
+
+    pub(in crate::desktop) fn move_tree_document(
+        &mut self,
+        source: &std::path::Path,
+        folder: &std::path::Path,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        let Some(root) = self.folder.clone() else {
+            return;
+        };
+        if self.ephemeral
+            || self.loading
+            || source.parent() == Some(folder)
+            || !self.files.iter().any(|f| !f.directory && f.path == source)
+            || (folder != root && !self.files.iter().any(|f| f.directory && f.path == folder))
+        {
+            return;
+        }
+        let Some(name) = source.file_name() else {
+            return;
+        };
+        let key = |p: &std::path::Path| crate::desktop::recent_path_key(&p.to_string_lossy());
+        let old_key = key(source);
+        let new_key = key(&folder.join(name));
+        let t = crate::i18n::t(self.prefs.language);
+        if self
+            .tabs
+            .iter()
+            .any(|tab| tab.path.as_deref().is_some_and(|p| key(p) == new_key))
+        {
+            self.notice = Some(t.move_failed(t.err_target_exists));
+            c.notify();
+            return;
+        }
+        let tab = self
+            .tabs
+            .iter_mut()
+            .find(|tab| tab.path.as_deref().is_some_and(|p| key(p) == old_key));
+        if tab.as_ref().is_some_and(|tab| tab.saving) {
+            self.notice = Some(t.status_saving.into());
+            c.notify();
+            return;
+        }
+        // Interlock with autosave, close and the external change watcher.
+        let id = tab.map(|tab| {
+            tab.saving = true;
+            tab.id
+        });
+        let old = source.to_owned();
+        let dest = folder.to_owned();
+        let generation = self.folder_generation;
+        let worker = c.background_executor().spawn(async move {
+            let result = storage::move_document(&root, &old, &dest);
+            (old, dest, result)
+        });
+        c.spawn_in(w, async move |this, c| {
+            let (old, dest, result) = worker.await;
+            let _ = this.update_in(c, |s, w, c| {
+                if let Some(tab) = s.tabs.iter_mut().find(|tab| Some(tab.id) == id) {
+                    tab.saving = false;
+                }
+                match result {
+                    Ok(path) => {
+                        let name = path.file_name().unwrap().to_string_lossy();
+                        s.rebind_document_path(&old, &path, &name, c);
+                        if generation == s.folder_generation
+                            && let Some(root) = s.folder.clone()
+                        {
+                            s.file_tree_cursor = None;
+                            s.sec_folder_collapsed = false;
+                            s.load_folder_inner(root, false, Some(dest), w, c);
+                        }
+                        s.session_changed();
+                    }
+                    Err(error) => {
+                        let t = crate::i18n::t(s.prefs.language);
+                        s.notice = Some(if error.kind() == std::io::ErrorKind::AlreadyExists {
+                            t.move_failed(t.err_target_exists)
+                        } else {
+                            t.move_failed(&error.to_string())
+                        });
+                    }
+                }
+                c.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(in crate::desktop) fn open_rename_file(
         &mut self,
         path: PathBuf,
@@ -975,53 +1128,7 @@ impl Workbench {
             let result = worker.await;
             let _ = this.update_in(c, |s, w, c| match result {
                 Ok(()) => {
-                    let old_key = crate::desktop::recent_path_key(&old_path.to_string_lossy());
-                    let old_prefix = format!("{}/", old_key.trim_end_matches('/'));
-                    let mut renamed_tab_id = None;
-                    for tab in &mut s.tabs {
-                        let Some(cur_path) = tab.path.clone() else {
-                            continue;
-                        };
-                        let cur_key = crate::desktop::recent_path_key(&cur_path.to_string_lossy());
-                        if cur_key == old_key {
-                            renamed_tab_id = Some(tab.id);
-                            tab.path = Some(new_path.clone());
-                            tab.name = final_name.clone();
-                            if let Some(f) = &mut tab.file {
-                                f.path = new_path.clone();
-                            }
-                            let base = new_path.parent().map(PathBuf::from);
-                            tab.writer.update(c, |wr, _| wr.base_dir = base);
-                        } else if cur_key.starts_with(&old_prefix) {
-                            let updated = if let Ok(rel) = cur_path.strip_prefix(&old_path) {
-                                new_path.join(rel)
-                            } else {
-                                let clean_cur = crate::desktop::normalize_recent_path(
-                                    &cur_path.to_string_lossy(),
-                                );
-                                let rel = clean_cur
-                                    .get(old_prefix.len()..)
-                                    .unwrap_or(&cur_key[old_prefix.len()..]);
-                                new_path.join(rel)
-                            };
-                            tab.path = Some(updated.clone());
-                            if let Some(f) = &mut tab.file {
-                                f.path = updated.clone();
-                            }
-                            let base = updated.parent().map(PathBuf::from);
-                            tab.writer.update(c, |wr, _| wr.base_dir = base);
-                        }
-                    }
-                    s.rename_recent(&old_path, &new_path, c);
-                    s.rename_recent_folder(&old_path, &new_path, c);
-                    s.sync_ai_session_bound_doc_on_save(
-                        renamed_tab_id.unwrap_or(usize::MAX),
-                        Some(&old_path),
-                        &new_path,
-                        &final_name,
-                        true,
-                        c,
-                    );
+                    s.rebind_document_path(&old_path, &new_path, &final_name, c);
                     s.panel = None;
                     s.entry_error = None;
                     s.notice = Some(crate::i18n::t(s.prefs.language).renamed_to(&final_name));
@@ -1514,6 +1621,7 @@ accent = "#88c0d0"
                                 let disk_changed = fresh.source != last_disk;
                                 updates.push((
                                     id,
+                                    path,
                                     cur_meta,
                                     if disk_changed { Some(fresh) } else { None },
                                     last_disk,
@@ -1529,7 +1637,7 @@ accent = "#88c0d0"
                 }
                 let ok = this.update_in(cx, |s, w, c| {
                     let mut should_notify = false;
-                    for (id, cur_meta, fresh_opt, last_disk, rev) in changed {
+                    for (id, path, cur_meta, fresh_opt, last_disk, rev) in changed {
                         let Some(idx) = s.tabs.iter().position(|t| t.id == id) else {
                             continue;
                         };
@@ -1541,7 +1649,7 @@ accent = "#88c0d0"
                         if !s.tabs[idx]
                             .file
                             .as_ref()
-                            .is_some_and(|f| f.source == last_disk)
+                            .is_some_and(|f| f.path == path && f.source == last_disk)
                         {
                             continue;
                         }

@@ -113,6 +113,7 @@
 - **Zero-Friction Authoring** — Two-column `/` slash menu with keyboard search & live preview, floating selection bubble bar, paste-URL-to-link, full CJK IME composition, `F8` paragraph focus, and `F9` typewriter mode.
 - **Smart, Restrained &amp; Transparent Writing Agent** — Understands whether you want feedback or edits without mode toggles, stays focused on writing (no chitchat, no hallucinated filler), autonomously checks your open tabs and workspace files with visible lookup traces, applies surgical edits to long documents with **per-change accept/skip** and one-step undo, remembers your team's style via `.markverse/style.md`, and supports Ghost Ink inline rewrites (`Ctrl+Shift+K`).
 - **Local-First Safety, Export & Native Integration** — External `.md` double-clicks open read-only by default to prevent accidental edits; revision-guarded saves, bounded crash-recovery checkpoints, **PDF & standalone themed HTML export**, **macOS Finder Spacebar Quick Look extension**, and dual-source in-app updates.
+- **Move documents.** Drag a document in the sidebar tree onto a folder or the root folder heading. Existing files are never replaced. To show empty folders, turn off automatic hiding of folders without Markdown files in Settings.
 
 ## Download
 

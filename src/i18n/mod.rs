@@ -1681,6 +1681,16 @@ impl I18n {
         }
     }
 
+    pub fn move_failed(self, err: &str) -> String {
+        match self.0 {
+            UiLanguage::ZhCn => format!("移动失败：{err}"),
+            UiLanguage::ZhTw => format!("移動失敗：{err}"),
+            UiLanguage::En => format!("Move failed: {err}"),
+            UiLanguage::Ja => format!("移動に失敗しました：{err}"),
+            UiLanguage::Ko => format!("이동 실패: {err}"),
+        }
+    }
+
     pub fn rename_failed(self, err: &str) -> String {
         match self.0 {
             UiLanguage::ZhCn => format!("重命名失败：{err}"),
