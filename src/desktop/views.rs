@@ -5,7 +5,7 @@ use assets::icon;
 use gpui_kit::base::Selectable;
 use gpui_kit::base::motion::{self, Presence, Transition};
 use gpui_kit::{
-    IntoElement,
+    IntoElement, TestSupportExt,
     component::{
         ActiveTheme, Sizable, TitleBar,
         button::{Button, ButtonVariants},
@@ -18,6 +18,25 @@ use gpui_kit::{
 };
 use std::time::Duration;
 use theme::Palette;
+
+struct TreeDocument(std::path::PathBuf);
+
+struct TreeDragPreview(String, Palette);
+
+impl Render for TreeDragPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(10.))
+            .py(px(5.))
+            .rounded(px(6.5))
+            .bg(rgb(self.1.paper))
+            .border_1()
+            .border_color(rgb(self.1.accent))
+            .text_color(rgb(self.1.accent))
+            .text_size(px(13.))
+            .child(self.0.clone())
+    }
+}
 
 struct ResizeDragPlaceholder;
 
@@ -1436,6 +1455,25 @@ impl Workbench {
             .vertical_scrollbar(&self.toc_scroll)
     }
 
+    fn folder_drop_target(
+        row: Stateful<Div>,
+        folder: std::path::PathBuf,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let hover = folder.clone();
+        row.drag_over::<TreeDocument>(move |style, doc, _, _| {
+            if doc.0.parent() == Some(hover.as_path()) {
+                style
+            } else {
+                style.rounded(px(6.5)).bg(p.accent_soft(0.25))
+            }
+        })
+        .on_drop::<TreeDocument>(cx.listener(move |s, doc: &TreeDocument, w, c| {
+            s.move_tree_document(&doc.0, &folder, w, c);
+        }))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn render_folder_tree_row(
         &self,
@@ -1503,6 +1541,24 @@ impl Workbench {
         let mut row_wrap = div()
             .id(("folder-tree-item", index))
             .group(row_group.clone())
+            .when_else(
+                directory,
+                |row| Self::folder_drop_target(row, path.clone(), p, cx),
+                |row| {
+                    row.on_drag(TreeDocument(path.clone()), move |doc, _, _, c| {
+                        c.new(|_| {
+                            TreeDragPreview(
+                                doc.0
+                                    .file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .into_owned(),
+                                p,
+                            )
+                        })
+                    })
+                },
+            )
             .role(Role::TreeItem)
             .relative()
             .w_full()
@@ -2042,6 +2098,10 @@ impl Workbench {
                 div().h(px(26.)).px(px(4.)).flex().items_center().child(
                     div()
                         .id("sec-folder-toggle")
+                        .when_some(self.folder.clone(), |row, root| {
+                            Self::folder_drop_target(row, root, p, cx)
+                        })
+                        .test_support()
                         .group("sec-folder-hdr")
                         .relative()
                         .w_full()
@@ -5089,4 +5149,89 @@ impl Render for Workbench {
             })
             .children(panel)
     }
+}
+
+#[cfg(all(test, feature = "render-check"))]
+#[::core::prelude::v1::test]
+fn tree_drag_moves_open_document_and_preserves_edits() {
+    use gpui_kit::{AnyWindowHandle, HeadlessAppContext, test::TestWindowExt};
+    use std::{fs, sync::Arc};
+    let root = std::env::temp_dir().join(format!(
+        "markverse-tree-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let dir = root.join("Archive");
+    fs::create_dir_all(&dir).unwrap();
+    let source = root.join("draft.md");
+    let target = dir.join("draft.md");
+    fs::write(&source, "").unwrap();
+    let file = crate::storage::open(&source).unwrap();
+    let platform = gpui_kit::platform::current_platform(!cfg!(target_os = "windows"));
+    let mut cx =
+        HeadlessAppContext::with_asset_source(platform.text_system(), Arc::new(assets::Assets));
+    cx.update(super::init);
+    cx.update(|c| c.set_reduce_motion(true));
+    let mut view = None;
+    let handle = cx
+        .open_window(size(px(960.), px(640.)), |w, c| {
+            let bench = c.new(|c| {
+                let mut s = Workbench::empty_preview(w, c);
+                // Only the temporary tree participates in I/O. No real startup or session workers.
+                s.ephemeral = false;
+                s.recent.clear();
+                s.sidebar = true;
+                s.outline = false;
+                s.prefs.prune_empty_dirs = false;
+                s.tabs[0].path = Some(file.path.clone());
+                s.tabs[0].file = Some(file);
+                s.tabs[0].writer.update(c, |wr, _| {
+                    wr.editor.document.replace(0..0, "unsaved").unwrap();
+                    wr.editor.reproject();
+                    wr.replace_prose_from_source();
+                });
+                s
+            });
+            view = Some(bench.clone());
+            c.new(|c| gpui_kit::base::Root::new(bench, w, c))
+        })
+        .unwrap();
+    let view = view.unwrap();
+    let handle: AnyWindowHandle = handle.into();
+    cx.update_window(handle, |_, w, c| {
+        view.update(c, |s, c| s.load_folder(root.clone(), w, c));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, c| {
+        w.render_frame(c);
+        w.drag_to(("folder-file", 1usize), ("folder-file", 0usize), c);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(!source.exists() && target.exists());
+    cx.update_window(handle, |_, w, c| {
+        let s = view.read(c);
+        let tab = &s.tabs[0];
+        assert_eq!(
+            tab.file.as_ref().unwrap().path,
+            fs::canonicalize(&target).unwrap()
+        );
+        assert!(tab.dirty(c));
+        assert_eq!(s.inspection(c).2, "unsaved");
+        assert_eq!(fs::read(&target).unwrap(), b"");
+        crate::storage::save(tab.file.as_ref().unwrap(), s.inspection(c).2.into()).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"unsaved");
+        assert!(!source.exists());
+        w.render_frame(c);
+        w.drag_to(("folder-file", 1usize), "sec-folder-toggle", c);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(!target.exists());
+    assert_eq!(fs::read(&source).unwrap(), b"unsaved");
+    fs::remove_dir_all(root).unwrap();
 }

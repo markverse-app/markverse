@@ -411,6 +411,29 @@ fn is_markdown_file(path: &Path) -> bool {
         .is_some_and(|s| s.eq_ignore_ascii_case("md") || s.eq_ignore_ascii_case("markdown"))
 }
 
+/// Move a tree document without replacing an existing entry, even if another
+/// process creates it during the drop. Never fall back to a clobbering rename.
+pub fn move_document(root: &Path, source: &Path, folder: &Path) -> io::Result<PathBuf> {
+    let root = fs::canonicalize(root)?;
+    let folder = fs::canonicalize(folder)?;
+    if !source.symlink_metadata()?.is_file() || !is_markdown_file(source) || !folder.is_dir() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let source = fs::canonicalize(source)?;
+    if !source.starts_with(&root) || !folder.starts_with(&root) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let target = folder.join(source.file_name().ok_or(io::ErrorKind::InvalidInput)?);
+    if source != target {
+        fs::hard_link(&source, &target)?;
+        if let Err(error) = fs::remove_file(&source) {
+            fs::remove_file(&target)?;
+            return Err(error);
+        }
+    }
+    Ok(target)
+}
+
 /// Lists a folder recursively for MarkVerse's file shelf:
 /// - Folders first, then Markdown files, sorted naturally (case-insensitive).
 /// - Automatically prunes hidden/build folders (unless `show_hidden` is enabled)
@@ -602,6 +625,38 @@ pub fn move_to_trash(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tree_move_preserves_bytes_and_never_replaces_another_document() {
+        let root = std::env::temp_dir().join(format!(
+            "markverse-move-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let folder = root.join("归档");
+        fs::create_dir_all(&folder).unwrap();
+        let source = root.join("笔记.md");
+        let target = folder.join("笔记.md");
+        fs::write(&source, b"# draft\r\n").unwrap();
+        fs::write(&target, b"existing").unwrap();
+        assert_eq!(
+            move_document(&root, &source, &folder).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(&target).unwrap(), b"existing");
+        assert!(move_document(&root, &source, root.parent().unwrap()).is_err());
+        fs::remove_file(&target).unwrap();
+        let moved = move_document(&root, &source, &folder).unwrap();
+        assert!(!source.exists());
+        assert_eq!(moved, fs::canonicalize(&target).unwrap());
+        move_document(&root, &moved, &root).unwrap();
+        assert!(!target.exists());
+        assert_eq!(fs::read(&source).unwrap(), b"# draft\r\n");
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn list_folder_sorts_dirs_first_and_prunes_non_markdown_subdirs() {
