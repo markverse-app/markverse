@@ -124,6 +124,7 @@ impl AssetSource for Assets {
             "ai-qwen",
             "ai-kimi",
             "ai-openrouter",
+            "ai-aiapi-network",
             "ai-ollama",
             "ai-claude-cli",
             "ai-codex-cli",
@@ -156,6 +157,7 @@ pub fn ai_preset_icon_color(
         P::CodexCli => Some(if dark { 0x8C9EFF } else { 0x6D82FF }),
         P::AntigravityCli => Some(if dark { 0x60A5FA } else { 0x4285F4 }),
         P::OpenRouter => Some(if dark { 0x94A3B8 } else { 0x475569 }),
+        P::AiApiNetwork => Some(if dark { 0x7C99FF } else { 0x2050FF }),
         P::Anthropic | P::OpenAi | P::Moonshot | P::Ollama | P::OpenCodeCli | P::Custom => None,
     }
 }

@@ -1195,6 +1195,7 @@ impl I18n {
             (AiProviderPresetId::Qwen, _) => "Qwen",
             (AiProviderPresetId::Moonshot, _) => "Kimi",
             (AiProviderPresetId::OpenRouter, _) => "OpenRouter",
+            (AiProviderPresetId::AiApiNetwork, _) => "AI API (aiapi.network)",
             (AiProviderPresetId::Ollama, UiLanguage::ZhCn) => "Ollama 本地",
             (AiProviderPresetId::Ollama, UiLanguage::ZhTw) => "Ollama 本機",
             (AiProviderPresetId::Ollama, UiLanguage::En) => "Ollama Local",

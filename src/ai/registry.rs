@@ -108,6 +108,17 @@ pub const AI_PRESETS: &[AiProviderPreset] = &[
         key_placeholder: "sk-or-...",
     },
     AiProviderPreset {
+        id: AiProviderPresetId::AiApiNetwork,
+        label_zh: "AI API (aiapi.network)",
+        label_en: "AI API (aiapi.network)",
+        protocol: AiProtocol::OpenAiCompat,
+        default_base_url: "https://api.aiapi.network/v1",
+        default_model: "gpt-6.1-terra",
+        suggested_models: &["gpt-6.1-terra", "glm-5.3-flash"],
+        requires_api_key: true,
+        key_placeholder: "aiapi_...",
+    },
+    AiProviderPreset {
         id: AiProviderPresetId::Ollama,
         label_zh: "Ollama 本地",
         label_en: "Ollama Local",
