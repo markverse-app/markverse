@@ -713,6 +713,7 @@ pub enum AiProviderPresetId {
     Qwen,
     Moonshot,
     OpenRouter,
+    AiApiNetwork,
     Ollama,
     ClaudeCli,
     CodexCli,
@@ -732,6 +733,7 @@ impl AiProviderPresetId {
             Self::Qwen => "qwen",
             Self::Moonshot => "moonshot",
             Self::OpenRouter => "openrouter",
+            Self::AiApiNetwork => "aiapi-network",
             Self::Ollama => "ollama",
             Self::ClaudeCli => "claude-cli",
             Self::CodexCli => "codex-cli",
@@ -751,6 +753,7 @@ impl AiProviderPresetId {
             "qwen" | "dashscope" => Some(Self::Qwen),
             "moonshot" | "kimi" => Some(Self::Moonshot),
             "openrouter" => Some(Self::OpenRouter),
+            "aiapi-network" => Some(Self::AiApiNetwork),
             "ollama" | "local" => Some(Self::Ollama),
             "claude-cli" | "claude_cli" => Some(Self::ClaudeCli),
             "codex-cli" | "codex_cli" => Some(Self::CodexCli),
@@ -794,6 +797,7 @@ impl AiProviderPresetId {
             Self::Qwen => "ai-qwen",
             Self::Moonshot => "ai-kimi",
             Self::OpenRouter => "ai-openrouter",
+            Self::AiApiNetwork => "ai-aiapi-network",
             Self::Ollama => "ai-ollama",
             Self::ClaudeCli => "ai-claude-cli",
             Self::CodexCli => "ai-codex-cli",
@@ -826,6 +830,7 @@ impl AiProviderPresetId {
             Self::Qwen => "https://dashscope.aliyuncs.com/compatible-mode/v1",
             Self::Moonshot => "https://api.moonshot.cn/v1",
             Self::OpenRouter => "https://openrouter.ai/api/v1",
+            Self::AiApiNetwork => "https://api.aiapi.network/v1",
             Self::Ollama => "http://127.0.0.1:11434/v1",
             Self::ClaudeCli
             | Self::CodexCli
@@ -845,6 +850,7 @@ impl AiProviderPresetId {
             Self::Qwen => "qwen-plus",
             Self::Moonshot => "kimi-k2-0711-preview",
             Self::OpenRouter => "anthropic/claude-sonnet-4",
+            Self::AiApiNetwork => "gpt-6.1-terra",
             Self::Ollama => "qwen2.5:7b",
             Self::ClaudeCli
             | Self::CodexCli
@@ -864,6 +870,7 @@ impl AiProviderPresetId {
             Self::Qwen => "通义千问",
             Self::Moonshot => "Kimi",
             Self::OpenRouter => "OpenRouter",
+            Self::AiApiNetwork => "AI API (aiapi.network)",
             Self::Ollama => "Ollama 本地",
             Self::ClaudeCli => "Claude Code CLI",
             Self::CodexCli => "Codex CLI",
@@ -2669,6 +2676,22 @@ mod tests {
         assert_eq!(parsed.ai.primary_model, "239/qwen4-35b-a3b");
         assert_eq!(parsed.ai.fast_channel_id, "custom");
         assert_eq!(parsed.ai.fast_model, "fast/qwen-mini");
+    }
+
+    #[test]
+    fn aiapi_network_preset_round_trips_with_its_own_address() {
+        let preset = AiProviderPresetId::parse("aiapi-network").unwrap();
+        assert_eq!(preset.as_str(), "aiapi-network");
+        assert_eq!(preset.default_protocol(), AiProtocol::OpenAiCompat);
+        assert!(preset.requires_api_key_by_default());
+        let mut ai = AiPreferences::default();
+        let id = ai
+            .add_channel_from_preset(preset, preset.default_display_name())
+            .unwrap();
+        let channel = ai.channel_mut(&id).unwrap();
+        assert_eq!(channel.preset, preset);
+        assert_eq!(channel.base_url, "https://api.aiapi.network/v1");
+        assert_eq!(ai.primary_channel_id, "deepseek");
     }
 
     #[test]
